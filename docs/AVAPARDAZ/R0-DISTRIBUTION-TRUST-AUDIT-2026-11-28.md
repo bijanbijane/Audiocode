@@ -426,3 +426,35 @@ On Windows, Node.js does not consistently permit opening directory handles for f
 - Local test execution is unavailable because no local repository checkout is mounted.
 
 PR #7 remains OPEN / DRAFT / NOT MERGED. Main and Production are unchanged.
+
+## 8.12. Bun lockfile advisory scan — implemented and CI-verified (2026-11-28)
+
+### Finding
+
+The Level 5 supply-chain gate previously ran `npm audit` only when `package-lock.json` existed. This repository uses `bun.lock`, so the workflow emitted a warning and did not perform a JavaScript dependency advisory scan for the resolved Bun dependency graph.
+
+### Implementation
+
+- Added `oven-sh/setup-bun@v2` to the Level 5 job in `.github/workflows/avapardaz-quality-gates.yml`.
+- Replaced the package-lock conditional and warning-only fallback with:
+  `bun audit --audit-level=high`.
+- The command reads the committed `bun.lock` and does not modify the manifest, lockfile, or installed packages. The gate fails when high or critical advisories are reported by the configured advisory source.
+- No dependency versions, `package.json`, `bun.lock`, product runtime code, or signing behavior changed.
+
+### Validation
+
+- Implementation commit: `18328297c8e8b88d0ea49bac22fda2cc85904e91`.
+- AVAPARDAZ Quality & Release Gates run [46186251657](https://github.com/bijanbijane/Audiocode/actions/runs/46186251657): all three jobs completed SUCCESS on that exact SHA. Level 5 setup of Bun and the `Audit resolved Bun dependencies for high and critical advisories` step both completed SUCCESS.
+- This establishes that the high/critical Bun audit gate executed and returned exit code 0 on that lockfile snapshot. It does not establish the absence of low/moderate advisories.
+- Bun's audit command uses the npm advisory endpoint; packages from scoped registries without a compatible advisory endpoint may be skipped. The scan is not a complete reachability or exploitability analysis.
+- Local audit was NOT RUN because no local repository checkout was available.
+
+### Remaining SCA policy work
+
+- Add explicit production reachability and exploitability assessment rather than treating every advisory as equally reachable.
+- Define severity-based handling for low/moderate findings.
+- Require a named exception owner, justification, and expiry for any accepted advisory.
+- Confirm coverage for any private/scoped registry package sources.
+- Keep SBOM generation distinct from vulnerability scanning; one does not replace the other.
+
+R0 distribution trust remains IN PROGRESS. This closes the missing Bun-lockfile high/critical advisory scan, not the complete SCA policy or end-to-end package authenticity. PR #7 remains OPEN / DRAFT / NOT MERGED; no signing, publishing, deployment, or Production operation was performed.
