@@ -560,3 +560,17 @@ Review of the 8.13 verifier found that lexical `path.resolve` / `path.relative` 
 A fresh Architecture Governance and AVAPARDAZ Quality Gates run must execute after this update and test the new branch source head. Inspect the dedicated component test step and the component hash/path checks for all three extracted target packages. Until then, hosted validation of the symlink hardening remains PENDING. This documentation update does not claim any CI result.
 
 Production signing, trust-root provisioning, package publishing, deployment, physical Windows/macOS installation, and Adobe Audition 25.x acceptance remain separate open gates.
+
+
+## 8.16. Manual Architecture Governance dispatch for R6 package verification — 2026-11-29
+
+- Investigation found that AVAPARDAZ Quality & Release Gates already declares `workflow_dispatch`, but Architecture Governance did not. The latter contained four target-specific jobs guarded exclusively by `github.event_name == 'pull_request'`, so a manual dispatch would otherwise skip the native binary, native runtime, model provenance, and cross-target package build/verification jobs.
+- Updated `.github/workflows/ci-quality-gate.yml` on the R6 feature branch:
+  - Added the `workflow_dispatch` trigger.
+  - Extended all four target-specific job guards to accept either the existing PR event for `feat/r6-target-specific-release-packaging` or a manual dispatch whose ref is exactly `refs/heads/feat/r6-target-specific-release-packaging`.
+  - Existing PR-trigger behavior is preserved; manual runs on other refs do not execute these target-specific jobs.
+- Implementation commit: `80b6baca300dc63db7f2e24ea96670e17038d233` (`ci: enable manual target package validation`).
+- Read-back verification confirmed the workflow contains the dispatch trigger and all four updated guards. AVAPARDAZ Quality & Release Gates already has `workflow_dispatch`.
+- Exact-head CI query immediately after the implementation commit returned no workflow runs. This change enables a manual trigger; it does not itself execute CI or prove the workflow YAML is accepted by GitHub.
+- Remaining validation: dispatch both workflows from the Actions UI using branch `feat/r6-target-specific-release-packaging`; verify the run's checked-out SHA equals the final PR head, and inspect the four target-specific jobs plus all three extracted package component checks. A fresh exact-head run is still required.
+- No merge, rebase, force-push, signing, publishing, deployment, or Production operation performed.
