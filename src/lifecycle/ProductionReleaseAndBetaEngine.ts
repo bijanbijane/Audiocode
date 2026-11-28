@@ -1200,7 +1200,7 @@ export interface UpdateExecutionReport {
 
 /**
  * Atomic Local Update & Rollback Engine (`Phase 1C-H §13..§14` & `Phase 1C-I §11`).
- * Never uses a cloud update server; operates deterministically on local signed/checksummed update packages.
+ * Never uses a cloud update server; operates deterministically on local checksum-verified update packages.
  */
 export class AvapardazPackageUpdateManager {
   constructor(private readonly layout: InstalledDirectoryLayout) {
