@@ -64,6 +64,11 @@ describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, A
 
     try {
       const sources = createTestSourcePaths(tmpRoot);
+      // Keep rollback fixtures isolated from the checked-out CEP source tree.
+      const isolatedCepPluginDir = path.join(tmpRoot, 'cep-plugin-source');
+      fs.cpSync(sources.cepPluginDir, isolatedCepPluginDir, { recursive: true });
+      sources.cepPluginDir = isolatedCepPluginDir;
+
       const installResult = AvapardazProductionInstaller.install({
         installRoot: installTarget,
         sources,
@@ -113,7 +118,12 @@ describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, A
       const previousCepManifest = fs.readFileSync(installedCepManifest, 'utf8');
       const sourceCepManifest = path.join(sources.cepPluginDir, 'CSXS', 'manifest.xml');
       const sourceCepManifestBefore = fs.readFileSync(sourceCepManifest, 'utf8');
-      fs.writeFileSync(sourceCepManifest, sourceCepManifestBefore + '\\n<!-- rollback regression fixture -->', 'utf8');
+      const modifiedCepManifest = sourceCepManifestBefore.replace(
+        '</ExtensionManifest>',
+        '<!-- rollback regression fixture -->\n</ExtensionManifest>',
+      );
+      assert.notStrictEqual(modifiedCepManifest, sourceCepManifestBefore, 'rollback fixture must modify the CEP manifest');
+      fs.writeFileSync(sourceCepManifest, modifiedCepManifest, 'utf8');
       try {
         const failedCepReinstall = AvapardazProductionInstaller.install({
           installRoot: installTarget,
