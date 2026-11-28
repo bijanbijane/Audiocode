@@ -492,3 +492,31 @@ The previous CI step verified the outer tarball hashes and equality between the 
 ### Next action
 
 Resolve the PR #7 base-branch divergence/conflict through a reviewed integration strategy that does not rewrite shared history without authorization, then obtain fresh Architecture Governance and AVAPARDAZ runs on the exact new head. Keep all release packages unsigned and unpublished until trust-root and owner approvals are completed.
+
+
+## 8.14. Reject symlink-mediated package-root escapes — implemented, exact-head CI pending (2026-11-29)
+
+### Finding
+
+Review of the 8.13 verifier found that lexical `path.resolve` / `path.relative` containment plus `lstat` on the final component did not reject a regular file reached through a symlinked parent directory that pointed outside the extracted package root. A crafted package tree could therefore make a manifest path appear lexically in-root while its resolved file was external.
+
+### Implementation
+
+- Commit `2d3fbf16ab00faf61d2d54dc272947824db66ed7`: added `scripts/release-package-component-integrity.mjs`.
+- Commit `a19f17875f12f098365fd306381c79f37afbf0ac`: added `scripts/release-package-component-integrity.spec.mjs`.
+- Commit `d6903a37340357e5a8fc915c88be9a605ed3dae8`: wired the reusable verifier into `.github/workflows/ci-quality-gate.yml` and added a dedicated Node test step before package extraction verification.
+- The verifier now checks the real path of each existing component (including parent-directory symlink resolution) against the real package root. For declared-missing entries, it resolves the nearest existing ancestor so a missing leaf under an external symlink cannot bypass containment. Final-component symlinks remain rejected as non-regular files.
+
+### Validation
+
+- Node.js v22.16.0, isolated harness (not a repository checkout): `node --test` — 6/6 PASS.
+- Covered: valid regular file with matching SHA-256/size; hash mismatch; parent-directory symlink escape; final-component symlink; lexical traversal; declared-absent optional file and unexpected presence.
+- GitHub Actions exact-head validation has not yet been observed. Prior green CI for `3e7da64...` and synthetic harness results do not validate the new commits.
+- No local repository checkout or full target-package artifacts were available for a complete end-to-end re-run.
+
+### Remaining gates
+
+- Confirm the new dedicated test step and all three extracted target package manifests pass in fresh Architecture Governance CI on the resulting exact head.
+- Confirm AVAPARDAZ Quality Gates on the same head.
+- PR #7 remains OPEN / DRAFT / NOT MERGED and GitHub currently reports it as dirty / not mergeable with 189 commits ahead and 11 behind its base. No history rewrite or merge was performed.
+- Package signing, production trust-root provisioning, physical Windows/macOS acceptance and Audition 25.x integration remain out of scope for this CI hardening.
