@@ -2,7 +2,7 @@ name: Architecture Governance, Reliability & Release Quality Gate
 
 on:
   push:
-    branches: [main, release/*, codex/avapardaz-audio-engines]
+    branches: [main, release/*, codex/avapardaz-audio-engines, feat/r6-target-specific-release-packaging]
   pull_request:
     branches: [main, docs/r0-baseline-audit-2026-11-27]
   workflow_dispatch:
