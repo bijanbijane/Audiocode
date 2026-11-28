@@ -271,6 +271,44 @@ jobs:
           import assert from 'node:assert/strict';
           import { execFileSync } from 'node:child_process';
           const root = path.join(process.env.RUNNER_TEMP, 'avapardaz-release-packages');
+          function verifyComponentEntries(value, packageRoot, target) {
+            if (!value || typeof value !== 'object') return;
+            if (Array.isArray(value)) {
+              for (const entry of value) verifyComponentEntries(entry, packageRoot, target);
+              return;
+            }
+            if (typeof value.path === 'string') {
+              const resolved = path.resolve(packageRoot, value.path);
+              const relative = path.relative(packageRoot, resolved);
+              if (relative.startsWith('..') || path.isAbsolute(relative)) {
+                throw new Error('RELEASE_COMPONENT_PATH_ESCAPES_PACKAGE: ' + target + '/' + value.path);
+              }
+              const exists = fs.existsSync(resolved);
+              const hasHash = typeof value.sha256 === 'string';
+              const declaresMissing = Object.prototype.hasOwnProperty.call(value, 'sha256') && value.sha256 === null;
+              if (hasHash) {
+                if (!exists || !fs.lstatSync(resolved).isFile()) {
+                  throw new Error('RELEASE_COMPONENT_FILE_MISSING: ' + target + '/' + value.path);
+                }
+                const stat = fs.statSync(resolved);
+                if (Object.prototype.hasOwnProperty.call(value, 'sizeBytes')
+                  && (!Number.isSafeInteger(value.sizeBytes) || value.sizeBytes <= 0 || stat.size !== value.sizeBytes)) {
+                  throw new Error('RELEASE_COMPONENT_SIZE_MISMATCH: ' + target + '/' + value.path);
+                }
+                const hash = crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');
+                if (hash !== value.sha256) {
+                  throw new Error('RELEASE_COMPONENT_HASH_MISMATCH: ' + target + '/' + value.path);
+                }
+              } else if (declaresMissing) {
+                if (value.sizeBytes !== 0 || exists) {
+                  throw new Error('RELEASE_COMPONENT_MISSING_STATE_MISMATCH: ' + target + '/' + value.path);
+                }
+              } else if (!exists || !fs.lstatSync(resolved).isFile()) {
+                throw new Error('RELEASE_COMPONENT_FILE_MISSING: ' + target + '/' + value.path);
+              }
+            }
+            for (const child of Object.values(value)) verifyComponentEntries(child, packageRoot, target);
+          }
           for (const target of ['darwin-arm64', 'darwin-x64', 'win32-x64']) {
             const manifestPath = path.join(root, target, 'release-artifacts-manifest.json');
             const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -288,7 +326,11 @@ jobs:
             }
             if (primaryModel.revision !== '158e40e9ccf166c3655b7f4cd2abbfc7bbc87f7a'
               || primaryModel.licenseSpdx !== 'Apache-2.0'
-              || product.target?.id !== target) {
+              || product.target?.id !== target
+              || product.gitCommit !== process.env.GITHUB_SHA
+              || product.workingTreeDirty !== false
+              || product.dirtyFileCount !== 0
+              || product.buildStatus !== 'LOCAL_UNRELEASED_WORKTREE_BUILD') {
               throw new Error('RELEASE_PACKAGE_PROVENANCE_MISMATCH: ' + target);
             }
 
@@ -299,6 +341,7 @@ jobs:
               const installerDir = path.join(packageRoot, 'installer');
               const embeddedManifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package-manifest.json'), 'utf8'));
               assert.deepStrictEqual(embeddedManifest, product, 'EMBEDDED_PACKAGE_MANIFEST_MISMATCH: ' + target);
+              verifyComponentEntries(product.components, packageRoot, target);
               for (const script of ['install.mjs', 'uninstall.mjs', 'cpu-feature-preflight.mjs']) {
                 const scriptPath = path.join(installerDir, script);
                 if (!fs.existsSync(scriptPath)) throw new Error('INSTALLER_SCRIPT_MISSING: ' + target + '/' + script);
@@ -314,7 +357,7 @@ jobs:
                 if (!fs.existsSync(wrapper)) throw new Error('MACOS_INSTALLER_WRAPPER_MISSING');
                 execFileSync('bash', ['-n', wrapper], { stdio: 'pipe' });
               }
-              process.stdout.write(target + ': hashes, embedded manifest, installer syntax and provenance PASS\\n');
+              process.stdout.write(target + ': tarball/component hashes, embedded manifest, installer syntax and source provenance PASS\\n');
             } finally {
               fs.rmSync(extractRoot, { recursive: true, force: true });
             }
