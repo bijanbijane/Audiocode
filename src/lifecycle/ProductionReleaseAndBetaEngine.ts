@@ -679,7 +679,7 @@ export class AvapardazProductionInstaller {
     readonly skipModelInstall?: boolean;
     readonly simulatedAvailableDiskBytes?: number;
     readonly requiredDiskBytes?: number;
-    readonly failMidInstallAfterStep?: 'RUNTIME' | 'MODEL' | 'COMPANION';
+    readonly failMidInstallAfterStep?: 'RUNTIME' | 'MODEL' | 'COMPANION' | 'CEP';
   }): InstallationExecutionResult {
     const t0 = performance.now();
     const layout = resolveInstalledDirectoryLayout(params.installRoot, params.customCepExtensionDir);
@@ -804,6 +804,14 @@ export class AvapardazProductionInstaller {
           if (fs.existsSync(existingSub)) {
             copyDirectoryRecursiveSync(existingSub, path.join(rollbackTempDir, sub));
           }
+        }
+        // CEP may live outside installRoot when a custom Adobe extension directory is configured.
+        // Snapshot it by its logical component name so failed reinstalls can restore it as well.
+        if (fs.existsSync(layout.cepExtensionDir)) {
+          copyDirectoryRecursiveSync(
+            layout.cepExtensionDir,
+            path.join(rollbackTempDir, 'cep-extension'),
+          );
         }
       }
 
@@ -991,6 +999,9 @@ export class AvapardazProductionInstaller {
       fs.mkdirSync(path.dirname(layout.cepExtensionDir), { recursive: true, mode: 0o755 });
       fs.rmSync(layout.cepExtensionDir, { recursive: true, force: true });
       copyDirectoryRecursiveSync(stageCepDir, layout.cepExtensionDir);
+      if (params.failMidInstallAfterStep === 'CEP') {
+        throw new Error('SIMULATED_MID_INSTALL_INTERRUPTION_AT_CEP');
+      }
 
       wizardSteps.push({
         stepNumber: 7,
@@ -1114,6 +1125,12 @@ export class AvapardazProductionInstaller {
             fs.rmSync(targetSub, { recursive: true, force: true });
             copyDirectoryRecursiveSync(backupSub, targetSub);
           }
+        }
+        const cepBackup = path.join(rollbackTempDir, 'cep-extension');
+        fs.rmSync(layout.cepExtensionDir, { recursive: true, force: true });
+        if (fs.existsSync(cepBackup)) {
+          fs.mkdirSync(path.dirname(layout.cepExtensionDir), { recursive: true, mode: 0o755 });
+          copyDirectoryRecursiveSync(cepBackup, layout.cepExtensionDir);
         }
       } else {
         // Clean up any partial installation directories so a broken install is never marked active
