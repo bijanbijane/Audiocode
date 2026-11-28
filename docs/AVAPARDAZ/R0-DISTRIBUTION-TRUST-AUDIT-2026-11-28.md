@@ -587,3 +587,24 @@ A focused review of the anti-rollback comparator in `src/lifecycle/ProductDelive
 - The test change is present on the isolated integration branch. No local checkout is available; no local test execution is claimed. Exact-head hosted CI for the resulting branch head must be checked before marking this fix validated.
 
 This is a version-input correctness hardening only. It does not provision a production trust root, sign release packages, or establish end-to-end installer signature verification.
+
+
+## 8.17 Installer rollback must include model payload state — 2026-11-29
+
+### Finding
+
+Review of `AvapardazProductionInstaller.install` found that its pre-install rollback snapshot and restore/cleanup loops covered `app`, `companion`, `runtime`, and `config`, but omitted the `models` directory. Model installation occurs before CEP activation and the final first-run health check. If a later step fails, the catch path restores the old manifest and other components but could leave a newly installed model payload behind. On a fresh installation that had no prior models directory, the failed transaction could leave model bytes in place even though installation reports rollback. This violates exact pre-install state restoration and can leave unreferenced model data.
+
+### Change
+
+- Added `models` to the rollback snapshot, restore, and fresh-install cleanup component sets.
+- Restore now removes each managed target component first, then copies its backup only if that component existed before the transaction. This restores absence as well as presence and avoids retaining newly created components after rollback.
+- Added a regression to `src/lifecycle/__tests__/Phase1CH_1CI_InstallerUpdateAndBeta.test.ts`: start from a successful install with model installation skipped, retry with the valid model payload, inject failure after CEP activation, and assert the newly created models directory is removed by rollback.
+
+### Evidence and validation status
+
+- Source commit: `3e652c0ec1e5db4c81a63be99653e48298f9d0c7`.
+- Regression-test commit: `b008addfd8cb46cf96aca07ad5540d06598ce17f`.
+- Read-back verified all three installer loops include `models`, the restore loop removes the target before optional backup restoration, and the regression assertion is present.
+- No local checkout is available; local test execution is NOT RUN. Exact-head hosted CI is required and has not been observed for these commits. Previous CI evidence on older commits is not transferable.
+- This change is confined to installer rollback state. It does not provide package signature verification or resolve the Production trust-root/key lifecycle.
