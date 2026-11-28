@@ -574,3 +574,16 @@ Production signing, trust-root provisioning, package publishing, deployment, phy
 - Exact-head CI query immediately after the implementation commit returned no workflow runs. This change enables a manual trigger; it does not itself execute CI or prove the workflow YAML is accepted by GitHub.
 - Remaining validation: dispatch both workflows from the Actions UI using branch `feat/r6-target-specific-release-packaging`; verify the run's checked-out SHA equals the final PR head, and inspect the four target-specific jobs plus all three extracted package component checks. A fresh exact-head run is still required.
 - No merge, rebase, force-push, signing, publishing, deployment, or Production operation performed.
+
+
+## 8.16 Strict SemVer prerelease validation — 2026-11-29
+
+A focused review of the anti-rollback comparator in `src/lifecycle/ProductDeliveryAndUpdateEngine.ts` found that the SemVer parser rejected leading zeroes in core version numbers but did not reject numeric prerelease identifiers with leading zeroes (for example, `1.2.0-01`, `1.2.0-alpha.01`, and `1.2.0-00`). SemVer 2.0.0 forbids leading zeroes in numeric prerelease identifiers. Accepting these malformed identifiers weakens the release-version contract and makes precedence dependent on the comparator's fallback string ordering.
+
+- Fixed the parser to fail closed when any all-numeric prerelease identifier has more than one digit and begins with `0`.
+- Added regression cases for the three malformed forms. Each asserts `UPDATE_VERSION_NOT_NEWER` and proves the download callback is not invoked.
+- Source commit: `0d1af7b48844b8e80712fb6af9f04e039250fe79`.
+- Regression-test commit: `21fc539dc715f3cf20a2bc781f6150f1a7d881a3`.
+- The test change is present on the isolated integration branch. No local checkout is available; no local test execution is claimed. Exact-head hosted CI for the resulting branch head must be checked before marking this fix validated.
+
+This is a version-input correctness hardening only. It does not provision a production trust root, sign release packages, or establish end-to-end installer signature verification.
