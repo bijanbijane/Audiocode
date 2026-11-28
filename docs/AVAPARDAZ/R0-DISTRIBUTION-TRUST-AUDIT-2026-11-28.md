@@ -528,3 +528,35 @@ Review of the 8.13 verifier found that lexical `path.resolve` / `path.relative` 
 - Commit `48ea6bf09d9fff9fec82fca1ccdc6f4a8ea124b0`: added a negative test for a declared-missing component beneath a symlinked parent that resolves outside the package root.
 - Re-ran the isolated Node.js v22.16.0 harness after these changes: `node --test` — 7/7 PASS, including existing and missing-leaf symlink escape cases.
 - The latest branch HEAD after this follow-up is `48ea6bf...`; no GitHub Actions run or check-run has appeared for this head. The new tests are wired into Architecture Governance, but hosted CI acceptance remains pending.
+
+
+## 8.15. Exact-head CI reconciliation after symlink-safe component verification — 2026-11-29
+
+### Current source state
+
+- PR #7 source branch: `feat/r6-target-specific-release-packaging`.
+- Source HEAD before this documentation update: `c8b7f7944181b96e11e5da5af9acbbe3b9288e8e`.
+- The verifier implementation, CI test integration, and seven dedicated regression cases are present on that branch. The verifier resolves real paths through parent symlinks, checks the nearest existing ancestor for declared-missing leaves, rejects final-component symlinks, and enforces lexical containment.
+- Isolated Node.js v22.16.0 harness result: `node --test` — 7/7 PASS. This is not a full repository test or extracted package acceptance result.
+
+### Hosted CI reconciliation
+
+- The latest completed branch runs observed are Architecture Governance `46186424906` and AVAPARDAZ Quality & Release Gates `46186424917`.
+- Both runs executed on commit `3e7da64e271d2efd3d04da3f0bde5c958be35526` at 2026-11-28 20:26Z. Architecture Governance completed 10/10 jobs SUCCESS; AVAPARDAZ completed 3/3 jobs SUCCESS.
+- These runs predate the symlink verifier/test integration commits. They do not validate source HEAD `c8b7f794...`.
+- Exact-head query for `c8b7f794...`: zero Actions runs, zero check-runs, and zero commit statuses. The branch's latest green CI must not be presented as current-head validation.
+- The Architecture Governance workflow includes a dedicated `node --test scripts/release-package-component-integrity.spec.mjs` step before extracted-package checks. The extracted-package loop calls `verifyComponentEntries` for each of `darwin-arm64`, `darwin-x64`, and `win32-x64`.
+
+### PR integration state
+
+- PR #7 remains OPEN / DRAFT / NOT MERGED; GitHub reports `mergeable=false`.
+- Compare against `docs/r0-baseline-audit-2026-11-27`: DIVERGED, 196 commits ahead / 11 behind; merge base `4632e84f29221d70bf2a308aefb340ae429f731a`.
+- The 11 base-side commits touch only `.github/workflows/avapardaz-quality-gates.yml` and `.github/workflows/ci-quality-gate.yml`; both are also changed on the feature branch. No history rewrite, merge, retarget, or force-push was performed.
+- PR #6 remains OPEN / DRAFT / NOT MERGED. `main` remains at `e73394f8e00e477f1de0046e04fd233681610563`.
+- No PR review threads or submitted reviews were returned.
+
+### Next gate
+
+A fresh Architecture Governance and AVAPARDAZ Quality Gates run must execute after this update and test the new branch source head. Inspect the dedicated component test step and the component hash/path checks for all three extracted target packages. Until then, hosted validation of the symlink hardening remains PENDING. This documentation update does not claim any CI result.
+
+Production signing, trust-root provisioning, package publishing, deployment, physical Windows/macOS installation, and Adobe Audition 25.x acceptance remain separate open gates.
