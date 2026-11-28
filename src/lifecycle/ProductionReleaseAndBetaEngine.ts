@@ -799,7 +799,7 @@ export class AvapardazProductionInstaller {
     try {
       if (hadPreviousInstall) {
         fs.mkdirSync(rollbackTempDir, { recursive: true, mode: 0o700 });
-        for (const sub of ['app', 'companion', 'runtime', 'config']) {
+        for (const sub of ['app', 'companion', 'runtime', 'models', 'config']) {
           const existingSub = path.join(layout.installRoot, sub);
           if (fs.existsSync(existingSub)) {
             copyDirectoryRecursiveSync(existingSub, path.join(rollbackTempDir, sub));
@@ -1118,11 +1118,13 @@ export class AvapardazProductionInstaller {
       const msg = err instanceof Error ? err.message : String(err);
       // Restore previous valid installation if mid-install failed!
       if (hadPreviousInstall && fs.existsSync(rollbackTempDir)) {
-        for (const sub of ['app', 'companion', 'runtime', 'config']) {
+        for (const sub of ['app', 'companion', 'runtime', 'models', 'config']) {
           const backupSub = path.join(rollbackTempDir, sub);
           const targetSub = path.join(layout.installRoot, sub);
+          // Restore the exact pre-install state, including removing components
+          // created by the failed transaction when no previous directory existed.
+          fs.rmSync(targetSub, { recursive: true, force: true });
           if (fs.existsSync(backupSub)) {
-            fs.rmSync(targetSub, { recursive: true, force: true });
             copyDirectoryRecursiveSync(backupSub, targetSub);
           }
         }
@@ -1134,7 +1136,7 @@ export class AvapardazProductionInstaller {
         }
       } else {
         // Clean up any partial installation directories so a broken install is never marked active
-        for (const sub of ['app', 'companion', 'runtime', 'config']) {
+        for (const sub of ['app', 'companion', 'runtime', 'models', 'config']) {
           fs.rmSync(path.join(layout.installRoot, sub), { recursive: true, force: true });
         }
       }
