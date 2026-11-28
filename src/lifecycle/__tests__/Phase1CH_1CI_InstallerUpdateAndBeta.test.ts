@@ -178,6 +178,22 @@ describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, A
       });
       assert.strictEqual(noModelInstall.status, 'MODEL_MISSING');
 
+      // A failed reinstall that adds a model must restore the exact pre-install
+      // state: the fresh installation had no models directory before this attempt.
+      const failedModelInstall = AvapardazProductionInstaller.install({
+        installRoot: noModelTarget,
+        sources,
+        failMidInstallAfterStep: 'CEP',
+      });
+      assert.strictEqual(failedModelInstall.ok, false);
+      assert.strictEqual(failedModelInstall.errorCode, 'INSTALLATION_FAILED_ROLLED_BACK');
+      assert.strictEqual(
+        fs.existsSync(noModelInstall.layout.modelsDir),
+        false,
+        'failed install must remove a model directory created by the failed transaction',
+      );
+
+
       // 4. Corrupt installed model bytes -> First-Run must report MODEL_INVALID
       const corruptModelTarget = path.join(tmpRoot, 'corrupt-model-install');
       const validInstall = AvapardazProductionInstaller.install({
