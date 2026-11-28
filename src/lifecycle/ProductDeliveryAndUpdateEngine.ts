@@ -78,6 +78,10 @@ function compareReleaseVersions(left: string, right: string): number | null {
       /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/,
     );
     if (!match || ![match[1], match[2], match[3]].every((part) => Number.isSafeInteger(Number(part)))) return null;
+    const prereleaseIdentifiers = match[4]?.split('.') ?? [];
+    if (prereleaseIdentifiers.some((identifier) => /^\d+$/.test(identifier) && identifier.length > 1 && identifier.startsWith('0'))) {
+      return null;
+    }
     return {
       core: [Number(match[1]), Number(match[2]), Number(match[3])] as const,
       prerelease: match[4]?.split('.') ?? null,
