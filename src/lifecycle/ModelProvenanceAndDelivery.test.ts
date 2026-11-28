@@ -313,6 +313,31 @@ test('AVP-P0-007: update orchestration requires real Ed25519 signatures, binds m
     assert.equal(replayDownloaded, false);
   }
 
+  // Invalid SemVer numeric prerelease identifiers (leading zeroes) fail closed before download.
+  for (const invalidVersion of ['1.2.0-01', '1.2.0-alpha.01', '1.2.0-00']) {
+    let invalidVersionDownloaded = false;
+    const invalidVersionRes = await orch.executeSafeUpdate({
+      manifest: signManifest({
+        component: 'NATIVE_COMPANION',
+        version: invalidVersion,
+        sha256Hex: goodHash,
+        sizeBytes: 10_000_000,
+      }),
+      availableDiskBytes: 50_000_000,
+      downloadAndVerifySha256: async () => {
+        invalidVersionDownloaded = true;
+        return { ok: true, actualSha256Hex: goodHash };
+      },
+      stageArtifact: async () => ({ ok: true, stagingDir: '/tmp/invalid-semver-must-not-stage' }),
+      activateArtifact: async () => ({ ok: true }),
+      verifyPostActivationHealth: async () => ({ ok: true }),
+      restorePreviousVersion: async () => true,
+    });
+    assert.equal(invalidVersionRes.ok, false);
+    assert.equal(invalidVersionRes.slot.lastError, 'UPDATE_VERSION_NOT_NEWER');
+    assert.equal(invalidVersionDownloaded, false);
+  }
+
   // A pinned render job defers activation; after release, the staged artifact resumes without re-download.
   const deferredOrch = new ComponentUpdateOrchestrator({
     BROWSER_APP: '1.0.0',
