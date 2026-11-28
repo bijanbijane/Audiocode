@@ -261,6 +261,9 @@ jobs:
           build_target darwin-x64 darwin x64
           build_target win32-x64 win32 x64
 
+      - name: Test release package component integrity verifier
+        run: node --test scripts/release-package-component-integrity.spec.mjs
+
       - name: Verify installer/update hashes, embedded manifests and target installers
         run: |
           node --input-type=module <<'NODE'
@@ -270,45 +273,8 @@ jobs:
           import os from 'node:os';
           import assert from 'node:assert/strict';
           import { execFileSync } from 'node:child_process';
+          import { verifyComponentEntries } from './scripts/release-package-component-integrity.mjs';
           const root = path.join(process.env.RUNNER_TEMP, 'avapardaz-release-packages');
-          function verifyComponentEntries(value, packageRoot, target) {
-            if (!value || typeof value !== 'object') return;
-            if (Array.isArray(value)) {
-              for (const entry of value) verifyComponentEntries(entry, packageRoot, target);
-              return;
-            }
-            if (typeof value.path === 'string') {
-              const resolved = path.resolve(packageRoot, value.path);
-              const relative = path.relative(packageRoot, resolved);
-              if (relative.startsWith('..') || path.isAbsolute(relative)) {
-                throw new Error('RELEASE_COMPONENT_PATH_ESCAPES_PACKAGE: ' + target + '/' + value.path);
-              }
-              const exists = fs.existsSync(resolved);
-              const hasHash = typeof value.sha256 === 'string';
-              const declaresMissing = Object.prototype.hasOwnProperty.call(value, 'sha256') && value.sha256 === null;
-              if (hasHash) {
-                if (!exists || !fs.lstatSync(resolved).isFile()) {
-                  throw new Error('RELEASE_COMPONENT_FILE_MISSING: ' + target + '/' + value.path);
-                }
-                const stat = fs.statSync(resolved);
-                if (Object.prototype.hasOwnProperty.call(value, 'sizeBytes')
-                  && (!Number.isSafeInteger(value.sizeBytes) || value.sizeBytes <= 0 || stat.size !== value.sizeBytes)) {
-                  throw new Error('RELEASE_COMPONENT_SIZE_MISMATCH: ' + target + '/' + value.path);
-                }
-                const hash = crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex');
-                if (hash !== value.sha256) {
-                  throw new Error('RELEASE_COMPONENT_HASH_MISMATCH: ' + target + '/' + value.path);
-                }
-              } else if (declaresMissing) {
-                if (value.sizeBytes !== 0 || exists) {
-                  throw new Error('RELEASE_COMPONENT_MISSING_STATE_MISMATCH: ' + target + '/' + value.path);
-                }
-              } else if (!exists || !fs.lstatSync(resolved).isFile()) {
-                throw new Error('RELEASE_COMPONENT_FILE_MISSING: ' + target + '/' + value.path);
-              }
-            }
-            for (const child of Object.values(value)) verifyComponentEntries(child, packageRoot, target);
-          }
           for (const target of ['darwin-arm64', 'darwin-x64', 'win32-x64']) {
             const manifestPath = path.join(root, target, 'release-artifacts-manifest.json');
             const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
