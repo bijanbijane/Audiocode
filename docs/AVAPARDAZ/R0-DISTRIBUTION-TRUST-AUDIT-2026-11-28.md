@@ -458,3 +458,37 @@ The Level 5 supply-chain gate previously ran `npm audit` only when `package-lock
 - Keep SBOM generation distinct from vulnerability scanning; one does not replace the other.
 
 R0 distribution trust remains IN PROGRESS. This closes the missing Bun-lockfile high/critical advisory scan, not the complete SCA policy or end-to-end package authenticity. PR #7 remains OPEN / DRAFT / NOT MERGED; no signing, publishing, deployment, or Production operation was performed.
+
+
+## 8.13. Target package component integrity and source provenance gate — implemented, awaiting exact-head CI (2026-11-28)
+
+### Prior exact-head package acceptance
+
+- PR #7 source head `3e7da64e271d2efd3d04da3f0bde5c958be35526` completed Architecture Governance run [46186424906](https://github.com/bijanbijane/Audiocode/actions/runs/46186424906): all 10 jobs SUCCESS.
+- Cross-target package build, installer/update tarball SHA-256 and byte-size verification, embedded package-manifest equality, installer syntax checks and target wrapper checks all passed.
+- AVAPARDAZ Quality & Release Gates run [46186424917](https://github.com/bijanbijane/Audiocode/actions/runs/46186424917): all 3 jobs SUCCESS, including `bun audit --audit-level=high`.
+- The uploaded manifest artifact `avapardaz-target-release-manifests` (artifact ID `15280155392`, SHA-256 `3ea21bf8bee0f5c58d6872c68ea1c00d4d05c98a3e12ca2328062617b68e1d6a`) was downloaded and inspected. It contains manifests for `darwin-arm64`, `darwin-x64` and `win32-x64`; all six installer/update tarballs have nonzero sizes and 64-character SHA-256 values.
+- The manifest `gitCommit` value `13daeb186c2c992ff0a35784265be5fbf6515791` is the GitHub pull-request merge commit whose parents are PR #7 head `3e7da64...` and base `4ae7c2f...`; it is not an unexplained source mismatch. The package builder correctly marks these as `LOCAL_UNRELEASED_WORKTREE_BUILD`, not as signed or released packages.
+
+### Gap found during artifact review
+
+The previous CI step verified the outer tarball hashes and equality between the embedded and external package manifests, but it did not recursively verify that every component path recorded in the embedded manifest actually existed with the declared byte size and SHA-256. An internally self-consistent manifest could therefore describe a missing or altered component without that specific verification step detecting it.
+
+### Implementation
+
+- Commit `7de6f0c74bc546f2e75205c0047daffbde238794` updates `.github/workflows/ci-quality-gate.yml`.
+- The cross-target verifier now checks the package manifest's source commit against `GITHUB_SHA`, requires a clean worktree and the explicit unreleased build status, and recursively verifies component entries after extraction.
+- Present components with hashes must be regular files and match their declared SHA-256; declared sizes are checked when present. Paths are constrained to the extracted package root.
+- Entries explicitly represented as absent (`sha256: null`, `sizeBytes: 0`) must actually be absent. Path traversal and unexpected symlink/non-file entries are rejected.
+- This does not sign artifacts, establish a production trust root, or authorize release publication.
+
+### Validation and current limitation
+
+- Read-back of the changed workflow confirms the verifier is present in the intended cross-target job.
+- A local Node.js 22 synthetic harness passed syntax validation and positive/negative cases for correct file hash/size, tamper detection, unexpected files for absent entries, and path traversal rejection.
+- The exact PR head is now `7de6f0c74bc546f2e75205c0047daffbde238794`. GitHub reports PR #7 `mergeable=false`; the PR remains OPEN / DRAFT and has 187 commits ahead / 11 behind its base. No new pull-request workflow run or check-run is currently associated with this commit. The previous green runs on `3e7da64...` do not validate the new verifier.
+- No local repository checkout is available; the synthetic harness is not a substitute for running the actual workflow against the three full target packages.
+
+### Next action
+
+Resolve the PR #7 base-branch divergence/conflict through a reviewed integration strategy that does not rewrite shared history without authorization, then obtain fresh Architecture Governance and AVAPARDAZ runs on the exact new head. Keep all release packages unsigned and unpublished until trust-root and owner approvals are completed.
