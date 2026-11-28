@@ -107,6 +107,28 @@ describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, A
       });
       assert.strictEqual(reinstallResult.ok, true);
       assert.strictEqual(fs.existsSync(userProjectFile), true);
+
+      // A failed reinstall after CEP activation must restore the previously installed extension.
+      const installedCepManifest = path.join(installResult.layout.cepExtensionDir, 'CSXS', 'manifest.xml');
+      const previousCepManifest = fs.readFileSync(installedCepManifest, 'utf8');
+      const sourceCepManifest = path.join(sources.cepPluginDir, 'CSXS', 'manifest.xml');
+      const sourceCepManifestBefore = fs.readFileSync(sourceCepManifest, 'utf8');
+      fs.writeFileSync(sourceCepManifest, sourceCepManifestBefore + '\\n<!-- rollback regression fixture -->', 'utf8');
+      try {
+        const failedCepReinstall = AvapardazProductionInstaller.install({
+          installRoot: installTarget,
+          sources,
+          failMidInstallAfterStep: 'CEP',
+        });
+        assert.strictEqual(failedCepReinstall.ok, false);
+        assert.strictEqual(
+          fs.readFileSync(installedCepManifest, 'utf8'),
+          previousCepManifest,
+          'failed reinstall must restore the previous CEP manifest',
+        );
+      } finally {
+        fs.writeFileSync(sourceCepManifest, sourceCepManifestBefore, 'utf8');
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
