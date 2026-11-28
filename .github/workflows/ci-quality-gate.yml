@@ -2,7 +2,7 @@ name: Architecture Governance, Reliability & Release Quality Gate
 
 on:
   push:
-    branches: [main, release/*, codex/avapardaz-audio-engines, feat/r6-target-specific-release-packaging]
+    branches: [main, release/*, codex/avapardaz-audio-engines, docs/r0-baseline-audit-2026-11-27, feat/r6-target-specific-release-packaging, integration/r6-wp08-reconciled-2026-11-29]
   pull_request:
     branches: [main, docs/r0-baseline-audit-2026-11-27]
   workflow_dispatch:
@@ -70,7 +70,7 @@ jobs:
           ls -la dist/ort/ort-wasm*.wasm
 
   native-binary-format-compatibility:
-    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/feat/r6-target-specific-release-packaging')
+    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/integration/r6-wp08-reconciled-2026-11-29')
     name: Native Binary Format Verification — ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -99,7 +99,7 @@ jobs:
         run: bunx vitest run scripts/verify-native-binary.spec.ts
 
   native-runtime-provisioning:
-    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/feat/r6-target-specific-release-packaging')
+    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/integration/r6-wp08-reconciled-2026-11-29')
     name: Native Sherpa Runtime Provisioning — ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -149,7 +149,7 @@ jobs:
 
 
   koochik-model-provenance:
-    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/feat/r6-target-specific-release-packaging')
+    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/integration/r6-wp08-reconciled-2026-11-29')
     name: Koochik Model Provenance & Apache License Verification
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -191,7 +191,7 @@ jobs:
 
 
   target-specific-release-package-build:
-    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/feat/r6-target-specific-release-packaging')
+    if: (github.event_name == 'pull_request' && github.head_ref == 'feat/r6-target-specific-release-packaging') || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/integration/r6-wp08-reconciled-2026-11-29')
     name: Cross-target Internal Installer Package Build
     needs:
       - native-runtime-provisioning
