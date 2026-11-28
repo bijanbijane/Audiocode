@@ -520,3 +520,11 @@ Review of the 8.13 verifier found that lexical `path.resolve` / `path.relative` 
 - Confirm AVAPARDAZ Quality Gates on the same head.
 - PR #7 remains OPEN / DRAFT / NOT MERGED and GitHub currently reports it as dirty / not mergeable with 189 commits ahead and 11 behind its base. No history rewrite or merge was performed.
 - Package signing, production trust-root provisioning, physical Windows/macOS acceptance and Audition 25.x integration remain out of scope for this CI hardening.
+
+
+### Follow-up hardening and expanded regression coverage
+
+- Commit `0d7e4c918fa7a8fe790fe5f9529686ab71cd7f7c`: tightened lexical containment to distinguish a true parent traversal from a legal filename beginning with two dots.
+- Commit `48ea6bf09d9fff9fec82fca1ccdc6f4a8ea124b0`: added a negative test for a declared-missing component beneath a symlinked parent that resolves outside the package root.
+- Re-ran the isolated Node.js v22.16.0 harness after these changes: `node --test` — 7/7 PASS, including existing and missing-leaf symlink escape cases.
+- The latest branch HEAD after this follow-up is `48ea6bf...`; no GitHub Actions run or check-run has appeared for this head. The new tests are wired into Architecture Governance, but hosted CI acceptance remains pending.
