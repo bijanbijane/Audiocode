@@ -608,3 +608,35 @@ Review of `AvapardazProductionInstaller.install` found that its pre-install roll
 - Read-back verified all three installer loops include `models`, the restore loop removes the target before optional backup restoration, and the regression assertion is present.
 - No local checkout is available; local test execution is NOT RUN. Exact-head hosted CI is required and has not been observed for these commits. Previous CI evidence on older commits is not transferable.
 - This change is confined to installer rollback state. It does not provide package signature verification or resolve the Production trust-root/key lifecycle.
+
+
+## 8.18 Legacy local updater authenticity boundary review — 2026-11-29
+
+### Contract finding
+
+`AvapardazPackageUpdateManager.applyUpdate` in `src/lifecycle/ProductionReleaseAndBetaEngine.ts` accepts `LocalUpdatePackageSpec.expectedSha256` from its caller, computes the package tree SHA-256, and compares the two values before staging/activation. The inspected API does not accept a signature, key identifier, or trusted-key resolver, and this method does not perform Ed25519 verification. This proves byte equality to a caller-supplied digest; it does not authenticate the publisher.
+
+The adjacent `ComponentUpdateOrchestrator.executeSafeUpdate` in `src/lifecycle/ProductDeliveryAndUpdateEngine.ts` has a materially stronger contract: it verifies an Ed25519 signature using constructor-injected trusted public keys before download, then checks the downloaded artifact SHA-256 against the signed manifest.
+
+### Call-graph and reachability review
+
+- Retrieved the complete Git tree for exact branch HEAD `7c7d3557b733fdd21a98b45408344e8b27b8beb9` (1,383 entries; GitHub reported `truncated=false`).
+- Read branch versions of `src/main.tsx`, `src/App.tsx`, `src/ui/bootstrap/StudioRootBootstrapper.tsx`, `src/lifecycle/index.ts`, `src/components/LifecycleManagementModal.tsx`, `src/host-bridge/companion/CompanionIpcBridge.ts`, `src/host-bridge/companion/LocalCompanionService.ts`, `src/host-bridge/companion/CompanionWebClient.ts`, `companion/avapardaz-companion.ts`, `backend/src/main.ts`, `backend/src/server.ts`, `backend/src/BackendApplicationFactory.ts`, and the release-installer builder.
+- No direct `AvapardazPackageUpdateManager`, `applyUpdate(`, or `ProductionReleaseAndBetaEngine` references were found in those inspected production entrypoint/UI/backend/companion files.
+- `src/lifecycle/index.ts` exports `ProductDeliveryAndUpdateEngine` but does not export `ProductionReleaseAndBetaEngine`.
+- The release-installer builder contains generated `UPDATE-GUIDE.md` wording describing SHA-256 validation only; this is documentation, not evidence of a runtime call site.
+- Existing direct imports/instantiations of the legacy manager were found in `src/lifecycle/__tests__/Phase1CH_1CI_InstallerUpdateAndBeta.test.ts`.
+
+### Reachability conclusion and limitation
+
+No production call site was identified in the branch-specific entrypoints and integration files inspected. However, this is not a repository-wide proof that the class is unreachable: the connected code-search endpoint is default-branch scoped, and the reviewed subset is not a full static import graph across every TypeScript/JavaScript source file. Therefore production reachability remains **NOT PROVEN**; do not label the class dead code or assert that the risk is exploitable in Production.
+
+### Safe documentation correction
+
+- Corrected the class-level description from “signed/checksummed” to “checksum-verified” to avoid claiming publisher-authenticity enforcement that the method does not implement.
+- No update behavior, API, trust root, key material, signing configuration, or Production environment was changed.
+- No tests were run because no local checkout is mounted; exact-head hosted CI remains unverified for the documentation-only follow-up.
+
+### Decision / next gate
+
+Do not add an arbitrary signature key or silently change the legacy API. Complete a repository-wide branch-aware call-site/import graph (or run a clean authenticated checkout with `rg`/TypeScript project-reference tracing). If the class is proven unused outside tests, deprecate/remove it in a separately reviewed change. If it is reachable from an update entry point, introduce an explicit fail-closed verifier dependency and define trusted-key ownership/rotation before enabling installation. 
