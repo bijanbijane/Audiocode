@@ -88,3 +88,17 @@ test('accepts a declared absent optional component only when it is absent', (t) 
     /RELEASE_COMPONENT_MISSING_STATE_MISMATCH/,
   );
 });
+
+test('rejects a missing component beneath an external symlink', (t) => {
+  const root = fixture(t);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-component-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.symlinkSync(outside, path.join(root, 'linked-payload'), 'dir');
+
+  assert.throws(
+    () => verifyComponentEntries(
+      { path: 'linked-payload/optional.bin', sha256: null, sizeBytes: 0 }, root, 'test-target',
+    ),
+    /RELEASE_COMPONENT_PATH_ESCAPES_PACKAGE/,
+  );
+});
