@@ -51,7 +51,7 @@ export function verifyComponentEntries(value, packageRoot, target) {
     const packageRootReal = fs.realpathSync(packageRoot);
     const resolved = path.resolve(packageRoot, value.path);
     const relative = path.relative(packageRoot, resolved);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
       throw new Error('RELEASE_COMPONENT_PATH_ESCAPES_PACKAGE: ' + target + '/' + value.path);
     }
 
