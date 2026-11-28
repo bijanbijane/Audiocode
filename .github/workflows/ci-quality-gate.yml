@@ -51,7 +51,7 @@ jobs:
         run: npx vitest run
 
       - name: Run Unit, Reliability & Fault-Injection Tests
-        run: npx tsx --test src/engine/*.test.ts src/audio-engine/*.test.ts src/processing-core/*.test.ts src/project-core/*.test.ts src/runtime/*.test.ts src/security/*.test.ts src/quality-gate/*.test.ts
+        run: npx tsx --test src/engine/*.test.ts src/audio-engine/*.test.ts src/processing-core/*.test.ts src/project-core/*.test.ts src/runtime/*.test.ts src/security/*.test.ts src/quality-gate/*.test.ts src/lifecycle/__tests__/CepInstallerRollback.test.ts
 
       - name: Run End-to-End Quality Gates
         run: npm run test:quality-gates
