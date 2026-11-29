@@ -6,8 +6,8 @@ processing pipeline remains local to the user's device.
 ## Resource names and current state
 
 - D1 database: `audiocode-db` — provisioned in Production.
-- Backend Worker: `audiocode-backend` — not deployed; implementation pending.
-- Frontend Worker: `audiocode-frontend` — not deployed; Vite asset integration pending.
+- Backend Worker: `audiocode-backend` — Worker source, D1 routes, tests and Wrangler configuration prepared; not deployed.
+- Frontend Worker: `audiocode-frontend` — Static Assets Worker, backend Service Binding, tests and Wrangler configuration prepared; not deployed.
 
 Production D1 database ID: `44565b91-1f85-4e6c-8e58-227dc82ced47`.
 
@@ -83,9 +83,9 @@ fail-closed until refund/dispute policy is approved.
 
 ## Backend Worker source foundation
 
-A Worker-compatible backend source foundation now lives in backend/. It ports account registration/login to D1 while retaining the legacy scrypt password-hash format and EdDSA JWT shape. It also exposes public-key discovery only after validating the configured signing key pair.
+A Worker-compatible backend source foundation now lives in `cloudflare/backend/`. It implements D1-backed registration/login, public-key discovery, authenticated offline-license lease issuance with atomic device-seat enforcement, allowlisted usage-event ingestion, and sanitized error reporting. It preserves the legacy scrypt password-hash format, EdDSA JWT shape, and offline-license envelope.
 
-The Worker is not deployed. Authentication remains fail-closed until a Cloudflare Rate Limiting binding and the existing production Ed25519 key material/key identifier are provisioned. Protected license routes, payment, model catalog, telemetry, and error reporting are not yet ported. See backend/README.md for exact gates and limitations.
+The Backend Worker is not deployed or connected to production traffic. Authentication and protected routes fail closed until the declared Rate Limiting binding and the existing production Ed25519 key pair, key identifier, and key version are provisioned and verified. Payment checkout/webhooks and model catalog/manifests remain unimplemented because no payment provider or model-delivery contract has been approved. The browser `PlatformApiClient` now exposes explicit methods for usage events and sanitized error reports; application-level event call sites are not yet wired. See `cloudflare/backend/README.md` for exact gates and limitations.
 
 
 ## Frontend Worker source foundation
