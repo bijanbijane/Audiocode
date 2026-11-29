@@ -57,8 +57,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
       - name: Deploy staging frontend only
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
-        run: npx --yes wrangler@4 deploy --config cloudflare/frontend/wrangler.toml --env staging
+        if: ${{ env.CLOUDFLARE_DEPLOY_TOKEN != '' }}
+        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.toml --env staging
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
