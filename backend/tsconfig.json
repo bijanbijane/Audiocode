@@ -14,7 +14,7 @@
     "src/server.test.ts", "src/PlatformBackendServices.smoke.test.ts",
     "../cloudflare/payment/provider-contract.ts", "../cloudflare/payment/d1-payment-ledger.ts",
     "../cloudflare/payment/d1-payment-ledger.test.ts", "../cloudflare/backend/src/index.ts",
-    "../cloudflare/backend/src/index.test.ts", "src/cloudflare-backend.d1.test.ts"
+    "../cloudflare/backend/src/index.test.ts", "src/cloudflare-backend.d1.test.ts", "src/cloudflare-frontend.test.ts", "../cloudflare/frontend/src/index.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }
