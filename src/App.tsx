@@ -25,6 +25,7 @@ import {
   WorkflowStageBar,
 } from './components/WorkflowStageBar';
 import { ProjectsHubView } from './components/ProjectsHubView';
+import { PlatformAccountMenu } from './platform/PlatformAccountMenu';
 import {
   applyAccessibilityAttributesToDocument,
   applyThemeToDocument,
@@ -4737,6 +4738,7 @@ export default function App() {
           : 'min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[var(--avp-bg)] text-[var(--avp-text)] overflow-x-hidden'
       }
     >
+      <PlatformAccountMenu locale={currentLocale} />
       {appView === 'projects' ? (
         <ProjectsHubView
           locale={currentLocale}
