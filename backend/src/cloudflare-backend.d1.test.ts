@@ -14,6 +14,8 @@ const HASH_D = 'd'.repeat(64);
 
 async function createHarness() {
   const mf = new Miniflare({
+    script: 'export default { fetch() { return new Response("test"); } };',
+    modules: true,
     d1Databases: { DB: 'audiocode-license-integration' },
     compatibilityDate: '2026-11-29',
     compatibilityFlags: ['nodejs_compat'],
