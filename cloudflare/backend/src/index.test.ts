@@ -6,6 +6,7 @@ interface User { user_id: string; email: string; password_hash: string; status: 
 function harness() {
   const users = new Map<string, User>();
   const batchQueries: string[][] = [];
+  let authenticatedUserStatus = 'ACTIVE';
   let batchLeaseRow: Record<string, unknown> | null = {
     licenseId: 'lease-test-001',
     userId: 'usr_test',
@@ -30,6 +31,12 @@ function harness() {
           return { success: true, meta: { changes: 1 } };
         },
         async first<T>() {
+          if (query.includes('FROM users WHERE user_id')) {
+            const [userId] = values as [string];
+            return (userId === 'usr_test'
+              ? { user_id: userId, status: authenticatedUserStatus }
+              : null) as T | null;
+          }
           if (!query.includes('FROM users WHERE email')) throw new Error('Unexpected D1 first');
           const [email] = values as [string];
           const found = [...users.values()].find((u) => u.email.toLowerCase() === email.toLowerCase());
@@ -54,6 +61,7 @@ function harness() {
   return {
     env, users, publicPem, privatePem, batchQueries,
     setBatchLeaseRow(row: Record<string, unknown> | null) { batchLeaseRow = row; },
+    setAuthenticatedUserStatus(status: string) { authenticatedUserStatus = status; },
   };
 }
 function post(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
@@ -62,12 +70,15 @@ function post(path: string, body: unknown, extraHeaders: Record<string, string> 
     body: JSON.stringify(body),
   });
 }
-function signedToken(privatePem: string, sub = 'usr_test', exp?: number): string {
+function signedTokenWithClaims(privatePem: string, claims: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
-  const now = Math.floor(Date.now() / 1000);
-  const payload = Buffer.from(JSON.stringify({ sub, email: 'test@example.com', iat: now, exp: exp ?? now + 3600 })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   const input = `${header}.${payload}`;
   return `${input}.${crypto.sign(null, Buffer.from(input), crypto.createPrivateKey(privatePem)).toString('base64url')}`;
+}
+function signedToken(privatePem: string, sub = 'usr_test', exp?: number): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signedTokenWithClaims(privatePem, { sub, email: 'test@example.com', iat: now, exp: exp ?? now + 3600 });
 }
 test('registration retains legacy scrypt storage and EdDSA JWT claims', async () => {
   const { env, users, publicPem } = harness();
@@ -224,6 +235,40 @@ test('request bodies larger than the limit are rejected without creating an acco
   assert.equal(users.size, 0);
 });
 
+
+test('JWT verifier rejects missing, future, inconsistent and malformed temporal claims', () => {
+  const { publicPem, privatePem } = harness();
+  const now = Math.floor(Date.now() / 1000);
+  const invalidClaims = [
+    { sub: 'usr_test', email: 'test@example.com', exp: now + 3600 },
+    { sub: 'usr_test', email: 'test@example.com', iat: now + 60, exp: now + 3600 },
+    { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now },
+    { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now + 3600, nbf: 'later' },
+  ];
+  for (const claims of invalidClaims) {
+    assert.throws(
+      () => verifyAccessToken(signedTokenWithClaims(privatePem, claims), publicPem, now),
+      /JWT_INVALID_CLAIMS/,
+    );
+  }
+});
+
+test('protected routes immediately reject inactive accounts and do not write data', async () => {
+  const { env, privatePem, batchQueries, setAuthenticatedUserStatus } = harness();
+  setAuthenticatedUserStatus('SUSPENDED');
+  const token = signedToken(privatePem);
+  const routes = [
+    ['/api/v1/usage/events', { eventType: 'APP_LAUNCH', idempotencyKey: 'app-launch-001', appVersion: '1.0.0', platform: 'linux' }],
+    ['/api/v1/errors/report', { errorCode: 'RENDER_FAILED', component: 'renderer', severity: 'ERROR', appVersion: '1.0.0', platform: 'linux' }],
+    ['/api/v1/license/lease', { deviceFingerprintHash: 'a'.repeat(64) }],
+  ] as const;
+  for (const [path, body] of routes) {
+    const response = await worker.fetch(post(path, body, { Authorization: `Bearer ${token}` }), env);
+    assert.equal(response.status, 401, path);
+    assert.deepEqual(await response.json(), { error: 'ACCOUNT_INACTIVE' });
+  }
+  assert.equal(batchQueries.length, 0);
+});
 
 test('JWT expiration is exclusive at the exp boundary', () => {
   const { publicPem, privatePem } = harness();
