@@ -184,12 +184,20 @@ async function login(request: Request, env: Env): Promise<Response> {
       body.password.length > 1024) {
     return json({ error: 'INVALID_CREDENTIALS_PAYLOAD' }, 400);
   }
+  // Apply a second bucket keyed by a one-way email digest so distributed clients
+  // cannot bypass the per-IP login throttle by rotating source addresses.
+  const normalizedEmail = body.email.trim().toLowerCase();
+  const emailRateKey = crypto.createHash('sha256').update(normalizedEmail, 'utf8').digest('hex');
+  const accountRateError = rateLimitResponse(
+    await checkRateLimit(env.AUTH_RATE_LIMITER, 'auth:login:email:' + emailRateKey),
+  );
+  if (accountRateError) return accountRateError;
   try { signingKeys(env); parseTtl(env.ACCESS_TOKEN_TTL_SECONDS); }
   catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
   let user: UserRow | null;
   try {
     user = await env.DB.prepare('SELECT user_id, email, password_hash, status FROM users WHERE email = ? LIMIT 1')
-      .bind(body.email.trim().toLowerCase()).first<UserRow>();
+      .bind(normalizedEmail).first<UserRow>();
   } catch { return json({ error: 'LOGIN_FAILED' }, 500); }
   if (!user || user.status !== 'ACTIVE') return json({ error: 'INVALID_CREDENTIALS' }, 401);
   try { if (!await verifyPassword(body.password, user.password_hash)) return json({ error: 'INVALID_CREDENTIALS' }, 401); }
