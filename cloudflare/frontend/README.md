@@ -11,12 +11,12 @@ Status: source and Wrangler configuration prepared; not created or deployed.
 
 ## Build and deployment prerequisites
 
-1. Build the web application from the repository root with `npm run build`; Vite emits `dist/`, including the release manifest and self-hosted ONNX Runtime assets.
+1. Build the Cloudflare-specific web bundle from the repository root with `npm run build:cloudflare`; Vite emits `dist-cloudflare/`, including the release manifest, self-hosted ONNX Runtime `.mjs` files, and gzip-compressed `.wasm.gz` runtime files. The ordinary `npm run build` remains unchanged and emits the uncompressed `dist/` output for non-Cloudflare targets.
 2. Create/deploy `audiocode-backend` first and provision its required D1, Rate Limiting and existing Ed25519 bindings/secrets.
 3. Deploy this Worker with the `BACKEND` service binding resolving to `audiocode-backend`.
 4. Configure the production custom domain/route only after explicit deployment approval.
 
-Wrangler resolves `assets.directory = "../../dist"` relative to this file. The Vite production build gzip-compresses every ONNX Runtime `.wasm` file to `.wasm.gz`; the Worker maps the original `.wasm` URL to that compressed asset and returns `Content-Encoding: gzip`. This keeps each uploaded static asset below Cloudflare's 25 MiB per-file limit without changing the browser-facing WASM URL. The Vite production build now fails if known model-weight formats (ONNX, GGUF, GGML, safetensors, PyTorch, TFLite, CoreML, or model binaries under model/weights directories) appear in `dist/`. ONNX Runtime WASM/MJS runtime code is application code, not a model. No user uploads, audio, transcripts, projects, model weights, or application data are written to Cloudflare storage.
+Wrangler resolves `assets.directory = "../../dist-cloudflare"` relative to this file. The Vite production build gzip-compresses every ONNX Runtime `.wasm` file to `.wasm.gz`; the Worker maps the original `.wasm` URL to that compressed asset and returns `Content-Encoding: gzip`. This keeps each uploaded static asset below Cloudflare's 25 MiB per-file limit without changing the browser-facing WASM URL. The Vite production build now fails if known model-weight formats (ONNX, GGUF, GGML, safetensors, PyTorch, TFLite, CoreML, or model binaries under model/weights directories) appear in `dist/`. ONNX Runtime WASM/MJS runtime code is application code, not a model. No user uploads, audio, transcripts, projects, model weights, or application data are written to Cloudflare storage.
 
 ## Security headers
 
