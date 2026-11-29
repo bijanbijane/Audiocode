@@ -130,3 +130,17 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - These are source/build/contract validations only. They do not prove deployed Workers, production secrets, live service binding, browser login, or D1 request flow.
 - Live account audit remains unchanged: `audiocode-backend` and `audiocode-frontend` are absent; `audiocode-db` exists with migration `0001_platform_core` only and zero application rows in the audited tables. The Studio entrypoint does not instantiate `PlatformApiClient`.
 - No Worker deployment, route/domain change, secret mutation, D1 migration, or application-data write was performed. Production activation remains blocked on the existing Ed25519 key pair/key ID/version being recovered and matched, a product-approved account/login UI integration, and operation-specific deployment approval.
+
+## Isolated staging environment — 2026-11-29
+
+- D1 database `audiocode-staging-db` exists independently of Production:
+  - UUID: `bdfee758-d69a-4242-99bf-c27b283396b6`
+  - Jurisdiction: `us`; primary region: `WNAM`; read replication: disabled.
+- Migrations `0001_platform_core` and `0002_license_seat_index` were applied to this staging D1 only. A catalog read confirmed all application tables and the new active-lease index.
+- A staging-only D1 write/read/delete round-trip against `schema_migrations` succeeded; a final SELECT confirmed the probe row was removed.
+- Worker `audiocode-backend-staging` was created through the Cloudflare API with a D1 binding to the staging UUID and four independent staging Rate Limiting bindings. Deployment ID: `6ba71d51e2864d4abca68c3b67b60546`.
+- The deployed entrypoint is deliberately a temporary health/bootstrap module (`backend/staging-bootstrap.js`). It only exposes `GET /healthz`, which performs `SELECT 1` against D1; it does not expose registration, login, license, telemetry, or user-write routes. The Worker upload API rejected the raw TypeScript backend source because it had not been compiled; no TypeScript source was deployed as JavaScript.
+- Frontend Worker `audiocode-frontend-staging` is not deployed. The Cloudflare-specific static asset build succeeded in GitHub Actions, but the staging deployment workflow could not authenticate because the repository Actions secret `CLOUDFLARE_API_TOKEN` is absent/empty. No token was added or exposed.
+- The bootstrap Worker's public URL is `https://audiocode-backend-staging.bijanbijane-1.workers.dev`. The connected execution environment blocks direct outbound requests to this Worker hostname, so its public HTTP health response has not been observed in this session. Deployment metadata is confirmed; runtime HTTP smoke is NOT VERIFIED.
+- The full backend remains fail-closed for authentication until the existing Ed25519 key pair, key ID and key version are recovered and matched to the Desktop trust root. No substitute key was generated.
+- No Production Worker, D1 database, route, domain, secret, or traffic setting was changed.
