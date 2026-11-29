@@ -56,28 +56,28 @@ async function createHarness() {
   };
     return { mf, db, env };
   } catch (error) {
-    await mf.dispose();
+    await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
     throw error;
   }
 }
 
 async function register(env: Env) {
-  const response = await worker.fetch(new Request('https://worker.test/api/v1/auth/register', {
+  const response = await withTimeout('registration request', worker.fetch(new Request('https://worker.test/api/v1/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.20' },
     body: JSON.stringify({ email: `integration-${crypto.randomUUID()}@example.test`, password: 'StrongPassword2026!' }),
-  }), env);
+  }), env));
   assert.equal(response.status, 201);
   return await response.json() as { userId: string; accessToken: string };
 }
 
 async function seedSubscription(db: Awaited<ReturnType<Miniflare['getD1Database']>>, userId: string, planTier: string) {
   const subscriptionId = crypto.randomUUID();
-  await db.prepare(`
+  await withTimeout('seed subscription', db.prepare(`
     INSERT INTO subscriptions (
       subscription_id, user_id, plan_tier, status, current_period_start, current_period_end
     ) VALUES (?, ?, ?, 'ACTIVE', ?, ?)
-  `).bind(subscriptionId, userId, planTier, NOW.toISOString(), PERIOD_END).run();
+  `).bind(subscriptionId, userId, planTier, NOW.toISOString(), PERIOD_END).run());
   return subscriptionId;
 }
 
@@ -88,7 +88,7 @@ async function seedLease(
   fingerprint: string,
   issuedAt: string,
 ) {
-  await db.batch([
+  await withTimeout('seed active device lease', db.batch([
     db.prepare(`
       INSERT INTO device_seats (user_id, device_fingerprint_hash, created_at, last_seen_at, revoked_at)
       VALUES (?, ?, ?, ?, NULL)
@@ -98,7 +98,7 @@ async function seedLease(
         lease_id, user_id, subscription_id, device_fingerprint_hash, signing_key_id, issued_at, expires_at, revoked_at
       ) VALUES (?, ?, ?, ?, 'integration-test-key-v1', ?, ?, NULL)
     `).bind(crypto.randomUUID(), userId, subscriptionId, fingerprint, issuedAt, PERIOD_END),
-  ]);
+  ]));
 }
 
 function leaseRequest(token: string, fingerprint: string) {
@@ -114,12 +114,12 @@ function leaseRequest(token: string, fingerprint: string) {
 }
 
 async function activeFingerprints(db: Awaited<ReturnType<Miniflare['getD1Database']>>, userId: string) {
-  const result = await db.prepare(`
+  const result = await withTimeout('read active fingerprints', db.prepare(`
     SELECT DISTINCT lower(device_fingerprint_hash) AS fingerprint
     FROM offline_license_leases
     WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
     ORDER BY fingerprint
-  `).bind(userId, new Date().toISOString()).all<{ fingerprint: string }>();
+  `).bind(userId, new Date().toISOString()).all<{ fingerprint: string }>());
   return result.results.map((row: { fingerprint: string }) => row.fingerprint);
 }
 
@@ -131,10 +131,10 @@ test('D1 serializes concurrent lease issuance and evicts oldest distinct devices
     await seedLease(db, account.userId, subscriptionId, HASH_A, '2026-11-01T00:00:00.000Z');
     await seedLease(db, account.userId, subscriptionId, HASH_B, '2026-11-02T00:00:00.000Z');
 
-    const responses = await Promise.all([
+    const responses = await withTimeout('concurrent lease requests', Promise.all([
       worker.fetch(leaseRequest(account.accessToken, HASH_C), env),
       worker.fetch(leaseRequest(account.accessToken, HASH_D), env),
-    ]);
+    ]), 20_000);
     assert.deepEqual(responses.map((response) => response.status), [200, 200]);
     assert.deepEqual(await activeFingerprints(db, account.userId), [HASH_C, HASH_D]);
 
@@ -156,10 +156,10 @@ test('D1 keeps the current device when a subscription tier is downgraded', async
     const subscriptionId = await seedSubscription(db, account.userId, 'PRO_MONTHLY');
     await seedLease(db, account.userId, subscriptionId, HASH_A, '2026-11-01T00:00:00.000Z');
     await seedLease(db, account.userId, subscriptionId, HASH_B, '2026-11-02T00:00:00.000Z');
-    await db.prepare("UPDATE subscriptions SET plan_tier = 'FREE_TRIAL' WHERE subscription_id = ?")
-      .bind(subscriptionId).run();
+    await withTimeout('downgrade subscription', db.prepare("UPDATE subscriptions SET plan_tier = 'FREE_TRIAL' WHERE subscription_id = ?")
+      .bind(subscriptionId).run());
 
-    const response = await worker.fetch(leaseRequest(account.accessToken, HASH_B), env);
+    const response = await withTimeout('downgrade lease request', worker.fetch(leaseRequest(account.accessToken, HASH_B), env));
     assert.equal(response.status, 200);
     assert.deepEqual(await activeFingerprints(db, account.userId), [HASH_B]);
   } finally {
@@ -174,23 +174,23 @@ test('D1 rolls back lease revocation and seat changes when lease insertion fails
     const subscriptionId = await seedSubscription(db, account.userId, 'PRO_MONTHLY');
     await seedLease(db, account.userId, subscriptionId, HASH_A, '2026-11-01T00:00:00.000Z');
     await seedLease(db, account.userId, subscriptionId, HASH_B, '2026-11-02T00:00:00.000Z');
-    await db.prepare(`
+    await withTimeout('create rollback trigger', db.prepare(`
       CREATE TRIGGER fail_license_insert
       BEFORE INSERT ON offline_license_leases
       BEGIN SELECT RAISE(ABORT, 'intentional integration rollback'); END
-    `).run();
+    `).run());
 
-    const response = await worker.fetch(leaseRequest(account.accessToken, HASH_C), env);
+    const response = await withTimeout('rollback lease request', worker.fetch(leaseRequest(account.accessToken, HASH_C), env));
     assert.equal(response.status, 500);
     assert.deepEqual(await activeFingerprints(db, account.userId), [HASH_A, HASH_B]);
 
-    const currentSeat = await db.prepare(`
+    const currentSeat = await withTimeout('read rolled-back existing seat', db.prepare(`
       SELECT revoked_at FROM device_seats WHERE user_id = ? AND device_fingerprint_hash = ?
-    `).bind(account.userId, HASH_A).first<{ revoked_at: string | null }>();
+    `).bind(account.userId, HASH_A).first<{ revoked_at: string | null }>());
     assert.equal(currentSeat?.revoked_at, null);
-    const newSeat = await db.prepare(`
+    const newSeat = await withTimeout('read rolled-back new seat', db.prepare(`
       SELECT device_fingerprint_hash FROM device_seats WHERE user_id = ? AND device_fingerprint_hash = ?
-    `).bind(account.userId, HASH_C).first<{ device_fingerprint_hash: string }>();
+    `).bind(account.userId, HASH_C).first<{ device_fingerprint_hash: string }>());
     assert.equal(newSeat, null);
   } finally {
     await mf.dispose();
