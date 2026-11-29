@@ -14,6 +14,9 @@ interface RateLimitBinding { limit(options: { readonly key: string }): Promise<{
 export interface Env {
   readonly DB: D1Database;
   readonly AUTH_RATE_LIMITER: RateLimitBinding;
+  readonly USAGE_RATE_LIMITER: RateLimitBinding;
+  readonly ERROR_RATE_LIMITER: RateLimitBinding;
+  readonly LICENSE_RATE_LIMITER: RateLimitBinding;
   readonly ED25519_PRIVATE_KEY_PEM?: string;
   readonly ED25519_PUBLIC_KEY_PEM?: string;
   readonly ED25519_KEY_ID?: string;
@@ -128,10 +131,10 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
   }
 }
 type RateLimitDecision = 'allowed' | 'limited' | 'unavailable';
-async function checkRateLimit(env: Env, key: string): Promise<RateLimitDecision> {
-  if (!env.AUTH_RATE_LIMITER) return 'unavailable';
+async function checkRateLimit(binding: RateLimitBinding | undefined, key: string): Promise<RateLimitDecision> {
+  if (!binding) return 'unavailable';
   try {
-    return (await env.AUTH_RATE_LIMITER.limit({ key })).success ? 'allowed' : 'limited';
+    return (await binding.limit({ key })).success ? 'allowed' : 'limited';
   } catch {
     return 'unavailable';
   }
@@ -145,7 +148,7 @@ function clientIpKey(request: Request): string {
   return request.headers.get('CF-Connecting-IP') ?? 'unknown';
 }
 async function register(request: Request, env: Env): Promise<Response> {
-  const rateError = rateLimitResponse(await checkRateLimit(env, 'auth:register:' + clientIpKey(request)));
+  const rateError = rateLimitResponse(await checkRateLimit(env.AUTH_RATE_LIMITER, 'auth:register:' + clientIpKey(request)));
   if (rateError) return rateError;
   const body = await readJson(request);
   const emailRaw = body?.email, password = body?.password;
@@ -166,7 +169,7 @@ async function register(request: Request, env: Env): Promise<Response> {
   return json({ userId, accessToken: issueAccessToken(env, { sub: userId, email }) }, 201);
 }
 async function login(request: Request, env: Env): Promise<Response> {
-  const rateError = rateLimitResponse(await checkRateLimit(env, 'auth:login:' + clientIpKey(request)));
+  const rateError = rateLimitResponse(await checkRateLimit(env.AUTH_RATE_LIMITER, 'auth:login:' + clientIpKey(request)));
   if (rateError) return rateError;
   const body = await readJson(request);
   if (typeof body?.email !== 'string' || !body.email.trim() || typeof body.password !== 'string') return json({ error: 'INVALID_CREDENTIALS_PAYLOAD' }, 400);
@@ -534,7 +537,7 @@ export default {
       let principal: { sub: string; email: string };
       try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
       catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
-      const rateError = rateLimitResponse(await checkRateLimit(env, 'usage-events:' + principal.sub));
+      const rateError = rateLimitResponse(await checkRateLimit(env.USAGE_RATE_LIMITER, 'usage-events:' + principal.sub));
       if (rateError) return rateError;
       return recordUsageEvent(request, env, principal.sub);
     }
@@ -545,7 +548,7 @@ export default {
       let principal: { sub: string; email: string };
       try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
       catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
-      const rateError = rateLimitResponse(await checkRateLimit(env, 'error-report:' + principal.sub));
+      const rateError = rateLimitResponse(await checkRateLimit(env.ERROR_RATE_LIMITER, 'error-report:' + principal.sub));
       if (rateError) return rateError;
       return recordSanitizedError(request, env, principal.sub);
     }
@@ -556,7 +559,7 @@ export default {
       let principal: { sub: string; email: string };
       try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
       catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
-      const rateError = rateLimitResponse(await checkRateLimit(env, 'license-lease:' + principal.sub));
+      const rateError = rateLimitResponse(await checkRateLimit(env.LICENSE_RATE_LIMITER, 'license-lease:' + principal.sub));
       if (rateError) return rateError;
       return issueOfflineLicenseLease(request, env, principal.sub);
     }
