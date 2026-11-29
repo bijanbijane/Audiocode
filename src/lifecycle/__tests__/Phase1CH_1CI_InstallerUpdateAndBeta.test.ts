@@ -302,9 +302,10 @@ describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, A
         path.join(oldMovedBackupDir, 'manifest.backup.json'),
       );
       fs.mkdirSync(path.join(oldMovedBackupDir, 'activation-journal', 'OLD_MOVED'), { recursive: true });
+      const oldMovedBackupToken = oldMovedBackupId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const displacedCompanion = path.join(
         path.dirname(installed.layout.companionDir),
-        '.' + path.basename(installed.layout.companionDir) + '.' + oldMovedBackupId + '.displaced',
+        '.' + path.basename(installed.layout.companionDir) + '.' + oldMovedBackupToken + '.displaced',
       );
       fs.renameSync(installed.layout.companionDir, displacedCompanion);
       new AvapardazPackageUpdateManager(installed.layout);

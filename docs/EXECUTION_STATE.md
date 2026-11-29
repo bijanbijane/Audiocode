@@ -207,3 +207,36 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - These are source/build/contract validations only. They do not prove deployed Workers, production secrets, live service binding, browser login, or D1 request flow.
 - Live account audit remains unchanged: `audiocode-backend` and `audiocode-frontend` are absent; `audiocode-db` exists with migration `0001_platform_core` only and zero application rows in the audited tables. The Studio entrypoint does not instantiate `PlatformApiClient`.
 - No Worker deployment, route/domain change, secret mutation, D1 migration, or application-data write was performed. Production activation remains blocked on the existing Ed25519 key pair/key ID/version being recovered and matched, a product-approved account/login UI integration, and operation-specific deployment approval.
+
+
+## Main consolidation and test-harness repair — 2026-11-29
+
+- **Owner-directed integration:** the owner explicitly instructed consolidating all outstanding remote branch work onto `main`, then continuing development on `main`. This one-time instruction authorized the required checkout/integration operation; the standing single-developer/main-only policy remains in force after consolidation.
+- **Repository:** `bijanbijane/Audiocode`. All remote branch refs were fetched and inspected before integration. Three remote branch tips contained commits not already represented in main and were merged with non-fast-forward merge commits:
+  - `origin/feat/platform-auth-session-integration` → merge `235b56d`.
+  - `origin/feat/staging-platform-integration` → merge `3ec59a0`.
+  - `origin/docs/readme-mission-quickstart` → merge `7b3d651` (the README tree content was already equivalent; this incorporates the branch history).
+- All other fetched remote branch tips were already ancestors of main and required no additional merge. A post-merge ancestry check confirmed every fetched remote branch tip is contained in main.
+- **Published main:** `7b3d6519fb7bca78d64f0e9afa229989280b5d88`; pushed successfully to `origin/main`. A subsequent fetch confirmed local main and origin/main matched exactly and the working tree was clean at that point. No Production deployment or live infrastructure operation occurred.
+
+### Mainline validation and test-harness repairs
+
+- The first full local unit run surfaced four stale test/harness issues outside the newly merged auth source changes. They were corrected without weakening assertions or changing runtime product behavior:
+  - IDOR lease route assertion now matches its specific `FORBIDDEN_USER_IDOR_MISMATCH` response; the separate device-seat route retains its generic mismatch contract.
+  - Companion IPC handshake fixture now supplies the required ASR and CEP schema versions, and the IPC envelope declares `execution_mode: audition-cep` for an Adobe Audition session.
+  - Installer recovery fixture now uses the same sanitized backup token used by the production recovery path when constructing the displaced-directory path.
+  - Vitest metadata test was renamed from `.test.ts` to `.spec.ts` so it runs under Vitest rather than being incorrectly loaded by Node's `node:test` runner.
+  - Vitest now loads `scripts/test-env.cjs`, ensuring the pinned static FFmpeg/FFprobe binaries are available to Vitest integration tests.
+  - `test:unit` now prunes `node_modules`, `dist`, and `coverage` directories before enumerating tests, preventing third-party dependency tests from being executed as project tests.
+- **Validation on merged main plus these uncommitted test-only fixes:**
+  - `npm run test:separation`: 35 passed, 0 failed.
+  - `npm run test:unit`: 859 tests, 836 passed, 0 failed, 23 skipped (model/audio fixtures intentionally provisioned by model-smoke workflows).
+  - `npx vitest run`: 32 files, 135 tests passed, 0 failed.
+  - `npm run test:quality-gates`: 32 passed, 0 failed.
+  - `npm run lint` (TypeScript no-emit): PASS.
+  - `npm run build`: PASS.
+  - `npm run build:cloudflare`: PASS.
+  - Targeted Cloudflare D1 integration: 8 passed, 0 failed after installing the backend's declared Miniflare dependency using the same standalone npm install path as its workflow.
+- Build output still reports the existing Vite `__dirname` config-loader warning and large-chunk warning; neither failed the builds.
+- No runtime updater/trust-root code was changed in this work package. R6 recovery-lock crash recovery remains open: the secondary recovery mutex lacks an owner lease, and automatic stale-lock reclamation must not use a check-then-rename race. Next priority remains a race-safe ownership design with a real subprocess kill/restart and concurrency regression.
+- Current code/test-harness changes are on `main` and are pending final review/commit/push at the time of this note. Re-read Git status and exact HEAD before recording a final commit SHA.

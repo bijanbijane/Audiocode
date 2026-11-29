@@ -28,6 +28,8 @@ import {
   COMPANION_IPC_PROTOCOL_VERSION,
   CompanionIpcBridge,
 } from '../../host-bridge/companion/CompanionIpcBridge';
+import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../../asr-core/AsrContractVersion';
+import { CEP_TRANSCRIPT_SCHEMA_VERSION } from '../../host-bridge/companion/CepTranscriptDto';
 
 async function startTestServer(remoteAddressOverride?: () => string | undefined) {
   const app = express();
@@ -529,6 +531,8 @@ test('AVP-ARCH-001 Backend v2: Companion IPC Loopback Security, Version Handshak
         panel_version: '1.0.0',
         host_adapter_version: '1.0.0',
         expected_contract_version: CANONICAL_CONTRACT_VERSION,
+        expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+        expected_cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
       }),
     });
     assert.equal(okHandshake.status, 200);
@@ -546,6 +550,7 @@ test('AVP-ARCH-001 Backend v2: Companion IPC Loopback Security, Version Handshak
       session_id: hs.session_id,
       nonce: 'nonce_unique_001',
       timestamp_ms: Date.now(),
+      execution_mode: 'audition-cep',
       command: 'HOST_CAPABILITY_MATRIX',
       payload: {},
     };

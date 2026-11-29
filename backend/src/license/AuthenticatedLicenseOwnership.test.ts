@@ -531,7 +531,7 @@ test('A. IDOR prevention: JWT route guards (including sync-state & query strings
     payload: { userId: 'user_b', deviceFingerprintHash: FP_DEV_1 },
   });
   assert.equal(spoofLease.statusCode, 403);
-  assert.equal(spoofLease.json().error, 'FORBIDDEN_USER_MISMATCH');
+  assert.equal(spoofLease.json().error, 'FORBIDDEN_USER_IDOR_MISMATCH');
   assert.equal(sim.connectCount, connectsBefore);
   assert.equal(sim.poolQueryCount, queriesBefore);
 
