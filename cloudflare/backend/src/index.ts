@@ -266,7 +266,13 @@ async function issueOfflineLicenseLease(
             FROM offline_license_leases
             WHERE user_id = ? AND revoked_at = ? AND expires_at > ?
           )
-      `).bind(nowIso, userId, userId, nowIso, nowIso),
+          AND NOT EXISTS (
+            SELECT 1 FROM offline_license_leases active
+            WHERE active.user_id = device_seats.user_id
+              AND lower(active.device_fingerprint_hash) = lower(device_seats.device_fingerprint_hash)
+              AND active.revoked_at IS NULL AND active.expires_at > ?
+          )
+      `).bind(nowIso, userId, userId, nowIso, nowIso, nowIso),
       env.DB.prepare(`
         INSERT INTO device_seats (
           user_id, device_fingerprint_hash, created_at, last_seen_at, revoked_at
