@@ -614,6 +614,11 @@ export default {
       if (rateError) return rateError;
       return issueOfflineLicenseLease(request, env, auth.principal.sub);
     }
+    if (request.method === 'GET' && path === '/api/v1/auth/me') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return json({ userId: auth.principal.sub, email: auth.principal.email, status: 'ACTIVE' });
+    }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
     return json({ error: 'NOT_FOUND' }, 404);
