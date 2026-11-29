@@ -169,6 +169,122 @@ async function login(request: Request, env: Env): Promise<Response> {
   return json({ userId: user.user_id, accessToken: issueAccessToken(env, { sub: user.user_id, email: user.email }) });
 }
 
+
+const USAGE_EVENT_TYPES = new Set([
+  'APP_LAUNCH',
+  'TRANSCRIPTION_COMPLETED',
+  'EDIT_COMPLETED',
+  'RENDER_COMPLETED',
+  'EXPORT_COMPLETED',
+]);
+const SEVERITIES = new Set(['INFO', 'WARNING', 'ERROR', 'FATAL']);
+const APP_VERSION_PATTERN = /^[A-Za-z0-9.+_-]{1,64}$/;
+const PLATFORM_PATTERN = /^[A-Za-z0-9_.-]{1,32}$/;
+const ERROR_CODE_PATTERN = /^[A-Z0-9_.:-]{1,96}$/;
+const COMPONENT_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+function hasOnlyKeys(body: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(body).every((key) => allowed.includes(key));
+}
+async function recordUsageEvent(request: Request, env: Env, userId: string): Promise<Response> {
+  const body = await readJson(request);
+  if (!body || !hasOnlyKeys(body, ['eventType', 'idempotencyKey', 'quantity', 'durationMs', 'appVersion', 'platform'])) {
+    return json({ error: 'INVALID_USAGE_EVENT' }, 400);
+  }
+  if (typeof body.eventType !== 'string' || !USAGE_EVENT_TYPES.has(body.eventType)) {
+    return json({ error: 'INVALID_USAGE_EVENT_TYPE' }, 400);
+  }
+  if (typeof body.idempotencyKey !== 'string' || !IDEMPOTENCY_PATTERN.test(body.idempotencyKey)) {
+    return json({ error: 'INVALID_IDEMPOTENCY_KEY' }, 400);
+  }
+  const quantity = body.quantity === undefined ? 1 : body.quantity;
+  if (typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000) {
+    return json({ error: 'INVALID_USAGE_QUANTITY' }, 400);
+  }
+  const durationMs = body.durationMs === undefined || body.durationMs === null ? null : body.durationMs;
+  if (durationMs !== null && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0 || durationMs > 604_800_000)) {
+    return json({ error: 'INVALID_USAGE_DURATION' }, 400);
+  }
+  if (typeof body.appVersion !== 'string' || !APP_VERSION_PATTERN.test(body.appVersion) ||
+      typeof body.platform !== 'string' || !PLATFORM_PATTERN.test(body.platform)) {
+    return json({ error: 'INVALID_CLIENT_VERSION_OR_PLATFORM' }, 400);
+  }
+  const eventId = crypto.randomUUID();
+  try {
+    const results = await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO usage_events (
+          event_id, user_id, idempotency_key, event_type, quantity, duration_ms, app_version, platform
+        )
+        SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?
+        FROM users u
+        WHERE u.user_id = ? AND u.status = 'ACTIVE'
+        ON CONFLICT(user_id, idempotency_key) DO NOTHING
+      `).bind(eventId, body.idempotencyKey, body.eventType, quantity, durationMs, body.appVersion, body.platform, userId),
+      env.DB.prepare(`
+        SELECT event_id AS eventId, event_type AS eventType, quantity,
+               duration_ms AS durationMs, app_version AS appVersion, platform
+        FROM usage_events
+        WHERE user_id = ? AND idempotency_key = ?
+        LIMIT 1
+      `).bind(userId, body.idempotencyKey),
+    ]);
+    if (results.some((result) => !result.success)) throw new Error('D1_USAGE_EVENT_BATCH_FAILED');
+    const existing = results[1]?.results?.[0] as {
+      eventId: string; eventType: string; quantity: number;
+      durationMs: number | null; appVersion: string; platform: string;
+    } | undefined;
+    if (!existing) return json({ error: 'ACCOUNT_NOT_ACTIVE' }, 403);
+    if (existing.eventType !== body.eventType || existing.quantity !== quantity ||
+        existing.durationMs !== durationMs || existing.appVersion !== body.appVersion ||
+        existing.platform !== body.platform) {
+      return json({ error: 'IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_EVENT' }, 409);
+    }
+    const created = (results[0]?.meta?.changes ?? 0) === 1;
+    return json({ eventId: existing.eventId, accepted: true, duplicate: !created }, created ? 201 : 200);
+  } catch {
+    return json({ error: 'USAGE_EVENT_RECORDING_FAILED' }, 500);
+  }
+}
+async function recordSanitizedError(request: Request, env: Env, userId: string): Promise<Response> {
+  const body = await readJson(request);
+  if (!body || !hasOnlyKeys(body, ['errorCode', 'component', 'severity', 'appVersion', 'platform'])) {
+    return json({ error: 'INVALID_ERROR_REPORT' }, 400);
+  }
+  if (typeof body.errorCode !== 'string' || !ERROR_CODE_PATTERN.test(body.errorCode) ||
+      typeof body.component !== 'string' || !COMPONENT_PATTERN.test(body.component) ||
+      typeof body.severity !== 'string' || !SEVERITIES.has(body.severity) ||
+      typeof body.appVersion !== 'string' || !APP_VERSION_PATTERN.test(body.appVersion) ||
+      typeof body.platform !== 'string' || !PLATFORM_PATTERN.test(body.platform)) {
+    return json({ error: 'INVALID_ERROR_REPORT_FIELDS' }, 400);
+  }
+  const reportId = crypto.randomUUID();
+  const fingerprint = crypto.createHash('sha256')
+    .update(`${body.component.toLowerCase()}:${body.errorCode}`, 'utf8')
+    .digest('hex');
+  // Never persist caller-provided messages, stack traces, file paths or project content.
+  const sanitizedMessage = `${body.component} reported ${body.errorCode}`;
+  try {
+    const result = await env.DB.prepare(`
+      INSERT INTO error_reports (
+        report_id, user_id, error_code, component, severity,
+        app_version, platform, sanitized_message, fingerprint
+      )
+      SELECT ?, u.user_id, ?, ?, ?, ?, ?, ?, ?
+      FROM users u
+      WHERE u.user_id = ? AND u.status = 'ACTIVE'
+    `).bind(
+      reportId, body.errorCode, body.component, body.severity,
+      body.appVersion, body.platform, sanitizedMessage, fingerprint, userId,
+    ).run();
+    if (!result.success) throw new Error('D1_ERROR_REPORT_INSERT_FAILED');
+    if ((result.meta?.changes ?? 0) !== 1) return json({ error: 'ACCOUNT_NOT_ACTIVE' }, 403);
+    return json({ reportId, accepted: true }, 201);
+  } catch {
+    return json({ error: 'ERROR_REPORT_RECORDING_FAILED' }, 500);
+  }
+}
+
 interface D1LeaseRow {
   readonly licenseId: string;
   readonly userId: string;
@@ -395,6 +511,31 @@ export default {
         const keys = signingKeys(env);
         return json({ publicKeySpkiBase64: keys.publicKeySpkiBase64, algorithm: 'Ed25519', keyVersion: keys.keyVersion, keyId: keys.keyId });
       } catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
+    }
+
+    if (request.method === 'POST' && path === '/api/v1/usage/events') {
+      if (!await rateAllowed(request, env, 'usage-events')) {
+        return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
+      }
+      const authorization = request.headers.get('authorization') ?? '';
+      if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
+      if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
+      let principal: { sub: string; email: string };
+      try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
+      catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
+      return recordUsageEvent(request, env, principal.sub);
+    }
+    if (request.method === 'POST' && path === '/api/v1/errors/report') {
+      if (!await rateAllowed(request, env, 'error-report')) {
+        return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
+      }
+      const authorization = request.headers.get('authorization') ?? '';
+      if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
+      if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
+      let principal: { sub: string; email: string };
+      try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
+      catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
+      return recordSanitizedError(request, env, principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/license/lease') {
       if (!await rateAllowed(request, env, 'license-lease')) {
