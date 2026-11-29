@@ -71,3 +71,11 @@ or unauthenticated telemetry Worker is not a production-ready platform API.
 The provider-neutral payment boundary is documented in `payment/README.md` and typed in `payment/provider-contract.ts`. No provider has been selected or enabled. The contract requires raw-body webhook verification, order reconciliation against server-owned amount/currency/plan facts, event idempotency, and atomic entitlement updates.
 
 The existing D1 `payment_orders` and `payment_webhook_events` tables are the initial provider-neutral ledger. No provider-specific schema or Production migration is required yet. Checkout and webhook endpoints remain disabled until a concrete provider adapter, official signature contract, sandbox tests, and required Worker secrets are configured.
+
+
+The provider-neutral D1 ledger implementation and its test suite live under
+`payment/d1-payment-ledger.ts`. It provides pending-order creation with
+per-user idempotency, validated checkout-reference persistence, exact raw-body
+SHA-256 support, and atomic webhook-event/order/subscription reconciliation.
+It exposes no routes and is not enabled in a Worker yet. Refund events remain
+fail-closed until refund/dispute policy is approved.
