@@ -12,6 +12,20 @@ const HASH_B = 'b'.repeat(64);
 const HASH_C = 'c'.repeat(64);
 const HASH_D = 'd'.repeat(64);
 
+async function withTimeout<T>(label: string, operation: Promise<T>, timeoutMs = 12_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function createHarness() {
   const mf = new Miniflare({
     script: 'export default { fetch() { return new Response("test"); } };',
@@ -20,11 +34,12 @@ async function createHarness() {
     compatibilityDate: '2026-11-29',
     compatibilityFlags: ['nodejs_compat'],
   });
-  const db = await mf.getD1Database('DB');
-  for (const file of ['0001_platform_core.sql', '0002_license_seat_index.sql']) {
+  try {
+    const db = await withTimeout('Miniflare getD1Database', mf.getD1Database('DB'));
+    for (const file of ['0001_platform_core.sql', '0002_license_seat_index.sql']) {
     const sql = await readFile(new URL(`../../cloudflare/migrations/${file}`, import.meta.url), 'utf8');
     for (const statement of sql.split(';').map((part) => part.trim()).filter(Boolean)) {
-      const result = await db.prepare(statement).run();
+      const result = await withTimeout(`D1 migration ${file}`, db.prepare(statement).run());
       assert.equal(result.success, true, `migration statement failed: ${statement.slice(0, 80)}`);
     }
   }
@@ -39,7 +54,11 @@ async function createHarness() {
     ED25519_KEY_ID: 'integration-test-key-v1',
     ED25519_KEY_VERSION: '1',
   };
-  return { mf, db, env };
+    return { mf, db, env };
+  } catch (error) {
+    await mf.dispose();
+    throw error;
+  }
 }
 
 async function register(env: Env) {
