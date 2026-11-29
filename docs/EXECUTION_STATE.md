@@ -195,3 +195,15 @@ This section is the current remote-state record and supersedes any earlier state
 - **Test evidence:** `backend/src/cloudflare-frontend.test.ts` exercises mocked Assets/Service bindings (API proxy preservation, SPA fallback, security headers, WASM and backend-unavailable behavior). `backend/src/cloudflare-backend.d1.test.ts` exercises isolated Miniflare D1 atomic lease/concurrency behavior. These are local simulation/contract tests, not production Worker connectivity tests.
 - **Status:** Cloudflare app deployment and integration are **SOURCE IMPLEMENTED / NOT DEPLOYED / NOT LIVE-VERIFIED**. No Worker, route, custom domain, secret, or Production setting was changed. Required gates: explicit approval for Production deployment; recover and verify the existing production Ed25519 key pair/key ID/version; validate scrypt CPU latency and bindings; wire the approved UI auth flow to PlatformApiClient; then deploy backend first, frontend second, and run browser + live D1 smoke tests.
 - **Latest documentation evidence:** `cloudflare/README.md` now records this live account reconciliation. Current mainline commit for this Cloudflare audit is `48a2db1b4b334402a705b3be5304f5e6796be97d` (Cloudflare README); this execution-state update follows it.
+
+
+## Exact-HEAD Cloudflare source validation — 2026-11-29
+
+For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
+
+- AVAPARDAZ Quality & Release Gates run [46275433407](https://github.com/bijanbijane/Audiocode/actions/runs/46275433407): COMPLETED / SUCCESS. Level 1 lint/typecheck/production build, Levels 2–4 real ONNX/WASM and regression suites, and Level 5 CEP/supply-chain checks passed. Both backend and frontend Wrangler dry-runs passed; the Cloudflare-specific static-assets build and compressed WASM budget checks passed.
+- Architecture Governance run [46275433396](https://github.com/bijanbijane/Audiocode/actions/runs/46275433396): COMPLETED / SUCCESS. Typecheck, Vitest integration/quality suites, unit/reliability/fault-injection tests, E2E quality gates, production build and runtime manifest checks passed.
+- Four conditional native/installer/model-provenance checks were SKIPPED by workflow conditions; they are not counted as passed.
+- These are source/build/contract validations only. They do not prove deployed Workers, production secrets, live service binding, browser login, or D1 request flow.
+- Live account audit remains unchanged: `audiocode-backend` and `audiocode-frontend` are absent; `audiocode-db` exists with migration `0001_platform_core` only and zero application rows in the audited tables. The Studio entrypoint does not instantiate `PlatformApiClient`.
+- No Worker deployment, route/domain change, secret mutation, D1 migration, or application-data write was performed. Production activation remains blocked on the existing Ed25519 key pair/key ID/version being recovered and matched, a product-approved account/login UI integration, and operation-specific deployment approval.
