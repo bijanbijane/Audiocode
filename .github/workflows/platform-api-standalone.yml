@@ -9,14 +9,16 @@ on:
       - 'backend/src/**'
       - 'backend/db/**'
       - 'backend/Dockerfile.platform-api'
+      - 'cloudflare/payment/**'
   push:
-    branches: [refactor/separate-web-platform-local-runtime]
+    branches: [main, refactor/separate-web-platform-local-runtime]
     paths:
       - 'backend/package.json'
       - 'backend/tsconfig.json'
       - 'backend/src/**'
       - 'backend/db/**'
       - 'backend/Dockerfile.platform-api'
+      - 'cloudflare/payment/**'
 
 permissions:
   contents: read
