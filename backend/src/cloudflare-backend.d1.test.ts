@@ -52,6 +52,9 @@ async function createHarness() {
   const env: Env = {
     DB: db,
     AUTH_RATE_LIMITER: { async limit({ key }) { rateLimitKeys.push(key); return { success: true }; } },
+    USAGE_RATE_LIMITER: { async limit({ key }) { rateLimitKeys.push(key); return { success: true }; } },
+    ERROR_RATE_LIMITER: { async limit({ key }) { rateLimitKeys.push(key); return { success: true }; } },
+    LICENSE_RATE_LIMITER: { async limit({ key }) { rateLimitKeys.push(key); return { success: true }; } },
     ED25519_PRIVATE_KEY_PEM: privatePem,
     ED25519_PUBLIC_KEY_PEM: publicPem,
     ED25519_KEY_ID: 'integration-test-key-v1',
