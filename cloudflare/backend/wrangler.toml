@@ -20,19 +20,27 @@ namespace_id = "2026112901"
 [[ratelimits]]
 name = "AUTH_RATE_LIMITER"
 namespace_id = "61402973"
-simple = { limit = 10, period = 60 }
+[ratelimits.simple]
+limit = 10
+period = 60
 
 [[ratelimits]]
 name = "USAGE_RATE_LIMITER"
 namespace_id = "61402974"
-simple = { limit = 120, period = 60 }
+[ratelimits.simple]
+limit = 120
+period = 60
 
 [[ratelimits]]
 name = "ERROR_RATE_LIMITER"
 namespace_id = "61402975"
-simple = { limit = 20, period = 60 }
+[ratelimits.simple]
+limit = 20
+period = 60
 
 [[ratelimits]]
 name = "LICENSE_RATE_LIMITER"
 namespace_id = "61402976"
-simple = { limit = 20, period = 60 }
+[ratelimits.simple]
+limit = 20
+period = 60
