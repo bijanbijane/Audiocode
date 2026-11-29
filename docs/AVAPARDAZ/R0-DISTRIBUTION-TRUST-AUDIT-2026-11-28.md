@@ -757,3 +757,33 @@ Each manifest was inspected locally:
 5. Add CI assertions that the release candidate cannot be marked distributable unless signatures, trusted key identity, target/version binding and artifact hashes all verify.
 
 WP09C remains PARTIAL. The missing publisher trust root and release-signing ownership are governance blockers; no arbitrary key or silent trust bootstrap is acceptable.
+
+## 2026-11-29 — Mainline exact-push CI reconciliation and recovery-lock recheck
+
+### Exact-main CI evidence
+
+The current mainline documentation commit `6ecb602fda7539af25f94451001228f5b0c60c51` was checked through the raw GitHub Actions API, filtered by exact `head_sha`:
+
+- Architecture Governance, Reliability & Release Quality Gate — run [46239216385](https://github.com/bijanbijane/Audiocode/actions/runs/46239216385): COMPLETED / SUCCESS. The TypeScript, reliability fault-injection, quality-gate and production-build job passed. Four conditional jobs were SKIPPED on this documentation-only push: cross-target installer package build, native binary verification, native Sherpa runtime provisioning, and Koochik model provenance/license verification.
+- AVAPARDAZ Quality & Release Gates — run [46239216393](https://github.com/bijanbijane/Audiocode/actions/runs/46239216393): COMPLETED / SUCCESS. Level 1 lint/typecheck/build, Levels 2–4 test suites, and Level 5 CEP packaging/supply-chain audit passed.
+- Exact SHA check-runs: 8 total; 4 SUCCESS and 4 SKIPPED. No FAILED or IN_PROGRESS checks. The four skipped Architecture jobs are not platform/package acceptance evidence.
+
+This corrects the earlier convenience-wrapper limitation: `fetch_commit_workflow_runs` is PR-trigger-only, but the raw Actions API `actions/runs?head_sha=...` and commit `check-runs` endpoints expose push runs. Use exact `head_sha`, event, terminal conclusion, and per-job results for future CI claims.
+
+### Recovery-lock source recheck
+
+Re-read `AvapardazPackageUpdateManager.withOperationLock` and its lifecycle regression on exact `main`:
+
+- The primary operation lock has PID, hostname, acquisition timestamp and random ownership token; only a provably dead same-host owner can be reclaimed.
+- The secondary `.update-operation-lock.recovery` lock is acquired by atomic directory creation but has no owner lease. A process crash while holding it leaves a persistent lock and causes future recovery attempts to fail closed with `UPDATE_OPERATION_LOCKED`.
+- Existing regression coverage exercises a live primary owner, dead primary PID reclamation and a competing manager; it does not simulate a crash while holding the secondary recovery lock.
+- Do not delete an unknown recovery lock automatically. Reclaiming it safely requires a concurrency-safe ownership protocol; a naive PID check + rename has a check/rename race and can steal a newly acquired recovery lease.
+
+Disposition: this is a confirmed recovery-availability limitation, not a confirmed data-corruption defect. No runtime patch was made because no verified local checkout/test environment was available to validate a lock-protocol change. A clone attempt of the public official repository failed before checkout with DNS resolution error `Could not resolve host: github.com`; no local files or branches were created. Preserve fail-closed behavior until a race-safe protocol and process-kill regression can be tested.
+
+### Scope and status
+
+- No Production trust root, signing key, release artifact, or Production setting was changed.
+- R6-WP09C remains PARTIAL: owner-approved trust-root/key lifecycle and publisher-authenticated installer/update activation remain open.
+- Mainline CI above validates commit `6ecb602` only. It must not be inherited by later commits.
+- Local tests/build and physical Windows/macOS + Adobe Audition acceptance remain NOT RUN.
