@@ -131,6 +131,21 @@ async function activeFingerprints(db: Awaited<ReturnType<Miniflare['getD1Databas
   return rows.map((row) => row.fingerprint);
 }
 
+test('health endpoint verifies the bound D1 database is queryable', async () => {
+  const { mf, env } = await createHarness();
+  try {
+    const response = await worker.fetch(new Request('https://worker.test/healthz'), env);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      service: 'audiocode-backend',
+      status: 'ok',
+      database: 'connected',
+    });
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test('authenticated account profile returns only active identity fields', async () => {
   const { mf, env } = await createHarness();
   try {
