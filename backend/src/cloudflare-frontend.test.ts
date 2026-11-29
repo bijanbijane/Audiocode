@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {gunzipSync, gzipSync} from 'node:zlib';
 import worker, { type Env } from '../../cloudflare/frontend/src/index';
 
 function harness() {
   const calls: { asset?: Request; backend?: Request } = {};
+  const wasmBytes = Buffer.from('audiocode-test-wasm-runtime-bytes', 'utf8');
+  const compressedWasm = gzipSync(wasmBytes);
   const env: Env = {
     ASSETS: {
       async fetch(request) {
         calls.asset = request;
+        if (new URL(request.url).pathname.endsWith('.wasm.gz')) {
+          return new Response(compressedWasm, {
+            headers: { 'Content-Type': 'application/gzip', 'Content-Length': String(compressedWasm.byteLength) },
+          });
+        }
         return new Response('<!doctype html><title>AudioCode</title>', {
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         });
@@ -77,4 +85,17 @@ test('frontend Worker fails closed when backend service binding is unavailable',
   const response = await worker.fetch(new Request('https://app.example.test/platform-api/api/v1/auth/login'), unavailable);
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: 'PLATFORM_BACKEND_UNAVAILABLE' });
+});
+
+test('frontend Worker restores gzip Content-Encoding for oversized ONNX WASM assets', async () => {
+  const { env, calls } = harness();
+  const response = await worker.fetch(new Request(
+    'https://app.example.test/ort/ort-wasm-simd-threaded.jsep.wasm',
+  ), env);
+  assert.equal(response.status, 200);
+  assert.equal(calls.asset?.url, 'https://app.example.test/ort/ort-wasm-simd-threaded.jsep.wasm.gz');
+  assert.equal(response.headers.get('Content-Type'), 'application/wasm');
+  assert.equal(response.headers.get('Content-Encoding'), 'gzip');
+  assert.equal(response.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+  assert.deepEqual(gunzipSync(Buffer.from(await response.arrayBuffer())), Buffer.from('audiocode-test-wasm-runtime-bytes'));
 });
