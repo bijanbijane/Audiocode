@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
 
-interface D1Result { readonly success: boolean; readonly meta?: { readonly changes?: number } }
+interface D1Result { readonly success: boolean; readonly meta?: { readonly changes?: number }; readonly results?: unknown[] }
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
   run<T = unknown>(): Promise<D1Result & { readonly results?: T[] }>;
   first<T = unknown>(): Promise<T | null>;
 }
-interface D1Database { prepare(query: string): D1Statement }
+interface D1Database {
+  prepare(query: string): D1Statement;
+  batch(statements: D1Statement[]): Promise<D1Result[]>;
+}
 interface RateLimitBinding { limit(options: { readonly key: string }): Promise<{ readonly success: boolean }> }
 export interface Env {
   readonly DB: D1Database;
@@ -143,6 +146,221 @@ async function login(request: Request, env: Env): Promise<Response> {
   catch { return json({ error: 'LOGIN_FAILED' }, 500); }
   return json({ userId: user.user_id, accessToken: issueAccessToken(env, { sub: user.user_id, email: user.email }) });
 }
+
+interface D1LeaseRow {
+  readonly licenseId: string;
+  readonly userId: string;
+  readonly planTier: string;
+  readonly expiresAt: string;
+  readonly deviceFingerprintHash: string;
+}
+interface OfflineLicensePayload {
+  readonly licenseId: string;
+  readonly userId: string;
+  readonly planTier: 'FREE_TRIAL' | 'PRO_MONTHLY' | 'PRO_ANNUAL' | 'STUDIO_ENTERPRISE';
+  readonly issuedAtUnixSec: number;
+  readonly offlineGraceExpiresAtUnixSec: number;
+  readonly subscriptionExpiresAtUnixSec: number;
+  readonly allowedModelTiers: readonly ('GROUP_A' | 'GROUP_B')[];
+  readonly displayName: string;
+  readonly plan: 'FREE' | 'PRO' | 'ENTERPRISE';
+  readonly issuedAtMs: number;
+  readonly offlineGraceExpiresAtMs: number;
+  readonly deviceFingerprint: string;
+}
+function normalizeDeviceFingerprint(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/i.test(value)) throw new Error('INVALID_DEVICE_FINGERPRINT');
+  return value.toLowerCase();
+}
+function planLimits(planTier: string): number {
+  switch (planTier) {
+    case 'FREE_TRIAL': return 1;
+    case 'PRO_MONTHLY': return 2;
+    case 'PRO_ANNUAL': return 3;
+    case 'STUDIO_ENTERPRISE': return 10;
+    default: throw new Error('UNSUPPORTED_SUBSCRIPTION_PLAN');
+  }
+}
+function legacyPlan(planTier: OfflineLicensePayload['planTier']): OfflineLicensePayload['plan'] {
+  if (planTier === 'FREE_TRIAL') return 'FREE';
+  if (planTier === 'STUDIO_ENTERPRISE') return 'ENTERPRISE';
+  return 'PRO';
+}
+async function issueOfflineLicenseLease(
+  request: Request,
+  env: Env,
+  userId: string,
+): Promise<Response> {
+  const body = await readJson(request);
+  if (!body) return json({ error: 'INVALID_LICENSE_REQUEST' }, 400);
+  if (body.userId !== undefined && body.userId !== userId) {
+    return json({ error: 'FORBIDDEN_USER_IDOR_MISMATCH' }, 403);
+  }
+  let fingerprint: string;
+  try { fingerprint = normalizeDeviceFingerprint(body.deviceFingerprintHash); }
+  catch { return json({ error: 'INVALID_DEVICE_FINGERPRINT' }, 400); }
+  let legacyFingerprint: string | null = null;
+  if (body.deviceFingerprint !== undefined) {
+    if (typeof body.deviceFingerprint !== 'string' || !body.deviceFingerprint.trim() || body.deviceFingerprint.trim().length > 512) {
+      return json({ error: 'INVALID_DEVICE_FINGERPRINT' }, 400);
+    }
+    legacyFingerprint = body.deviceFingerprint.trim();
+    const digest = crypto.createHash('sha256').update(legacyFingerprint, 'utf8').digest('hex');
+    const expected = Buffer.from(fingerprint, 'utf8');
+    const actual = Buffer.from(digest, 'utf8');
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      return json({ error: 'DEVICE_FINGERPRINT_HASH_MISMATCH' }, 403);
+    }
+  }
+  let keys: ReturnType<typeof signingKeys>;
+  try { keys = signingKeys(env); }
+  catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const leaseId = crypto.randomUUID();
+  try {
+    // The seat eviction, seat upsert and lease insert are one D1 transaction.
+    // D1 batch executes sequentially and rolls the entire batch back on failure.
+    const results = await env.DB.batch([
+      env.DB.prepare(`
+        UPDATE offline_license_leases
+        SET revoked_at = ?
+        WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
+          AND lower(device_fingerprint_hash) IN (
+            SELECT lower(l.device_fingerprint_hash)
+            FROM offline_license_leases l
+            WHERE l.user_id = ? AND l.revoked_at IS NULL AND l.expires_at > ?
+            GROUP BY lower(l.device_fingerprint_hash)
+            HAVING lower(l.device_fingerprint_hash) <> ?
+            ORDER BY MIN(l.issued_at) ASC, lower(l.device_fingerprint_hash) ASC
+            LIMIT COALESCE((
+              SELECT MAX(
+                0,
+                COUNT(DISTINCT lower(active.device_fingerprint_hash)) -
+                CASE s.plan_tier
+                  WHEN 'FREE_TRIAL' THEN 1
+                  WHEN 'PRO_MONTHLY' THEN 2
+                  WHEN 'PRO_ANNUAL' THEN 3
+                  WHEN 'STUDIO_ENTERPRISE' THEN 10
+                END +
+                CASE WHEN EXISTS (
+                  SELECT 1 FROM offline_license_leases known
+                  WHERE known.user_id = s.user_id
+                    AND known.revoked_at IS NULL
+                    AND known.expires_at > ?
+                    AND lower(known.device_fingerprint_hash) = ?
+                ) THEN 0 ELSE 1 END
+              )
+              FROM subscriptions s
+              JOIN users u ON u.user_id = s.user_id
+              LEFT JOIN offline_license_leases active
+                ON active.user_id = s.user_id
+               AND active.revoked_at IS NULL
+               AND active.expires_at > ?
+              WHERE s.user_id = ? AND u.status = 'ACTIVE'
+                AND s.status = 'ACTIVE' AND s.current_period_end > ?
+              GROUP BY s.subscription_id
+              ORDER BY s.current_period_end DESC
+              LIMIT 1
+            ), 0)
+          )
+      `).bind(nowIso, userId, nowIso, userId, nowIso, fingerprint, nowIso, fingerprint, nowIso, userId, nowIso),
+      env.DB.prepare(`
+        UPDATE device_seats
+        SET revoked_at = ?
+        WHERE user_id = ? AND revoked_at IS NULL
+          AND lower(device_fingerprint_hash) IN (
+            SELECT lower(device_fingerprint_hash)
+            FROM offline_license_leases
+            WHERE user_id = ? AND revoked_at = ? AND expires_at > ?
+          )
+      `).bind(nowIso, userId, userId, nowIso, nowIso),
+      env.DB.prepare(`
+        INSERT INTO device_seats (
+          user_id, device_fingerprint_hash, created_at, last_seen_at, revoked_at
+        )
+        SELECT u.user_id, ?, ?, ?, NULL
+        FROM users u
+        WHERE u.user_id = ? AND u.status = 'ACTIVE'
+          AND EXISTS (
+            SELECT 1 FROM subscriptions s
+            WHERE s.user_id = u.user_id AND s.status = 'ACTIVE'
+              AND s.current_period_end > ?
+          )
+        ON CONFLICT(user_id, device_fingerprint_hash) DO UPDATE SET
+          last_seen_at = excluded.last_seen_at,
+          revoked_at = NULL
+      `).bind(fingerprint, nowIso, nowIso, userId, nowIso),
+      env.DB.prepare(`
+        INSERT INTO offline_license_leases (
+          lease_id, user_id, subscription_id, device_fingerprint_hash,
+          signing_key_id, issued_at, expires_at, revoked_at
+        )
+        SELECT ?, u.user_id, s.subscription_id, ?, ?, ?, s.current_period_end, NULL
+        FROM users u
+        JOIN subscriptions s ON s.user_id = u.user_id
+        WHERE u.user_id = ? AND u.status = 'ACTIVE'
+          AND s.status = 'ACTIVE' AND s.current_period_end > ?
+        ORDER BY s.current_period_end DESC
+        LIMIT 1
+      `).bind(leaseId, fingerprint, keys.keyId, nowIso, userId, nowIso),
+      env.DB.prepare(`
+        SELECT l.lease_id AS licenseId, l.user_id AS userId,
+               s.plan_tier AS planTier, l.expires_at AS expiresAt,
+               l.device_fingerprint_hash AS deviceFingerprintHash
+        FROM offline_license_leases l
+        JOIN subscriptions s ON s.subscription_id = l.subscription_id
+        WHERE l.lease_id = ? AND l.user_id = ? AND l.revoked_at IS NULL
+        LIMIT 1
+      `).bind(leaseId, userId),
+    ]);
+    if (results.some((result) => !result.success)) throw new Error('D1_LICENSE_BATCH_FAILED');
+    const lease = results[4]?.results?.[0] as D1LeaseRow | undefined;
+    if (!lease) return json({ error: 'NO_ACTIVE_SUBSCRIPTION' }, 403);
+    if (!['FREE_TRIAL', 'PRO_MONTHLY', 'PRO_ANNUAL', 'STUDIO_ENTERPRISE'].includes(lease.planTier)) {
+      throw new Error('UNSUPPORTED_SUBSCRIPTION_PLAN');
+    }
+    const expiryMs = Date.parse(lease.expiresAt);
+    if (!Number.isFinite(expiryMs) || expiryMs <= now.getTime()) throw new Error('INVALID_SUBSCRIPTION_EXPIRY');
+    const planTier = lease.planTier as OfflineLicensePayload['planTier'];
+    const plan = legacyPlan(planTier);
+    const issuedAtMs = Date.now();
+    const expirySec = Math.floor(expiryMs / 1000);
+    const payload: OfflineLicensePayload = {
+      licenseId: lease.licenseId,
+      userId: lease.userId,
+      planTier,
+      issuedAtUnixSec: Math.floor(issuedAtMs / 1000),
+      offlineGraceExpiresAtUnixSec: expirySec,
+      subscriptionExpiresAtUnixSec: expirySec,
+      allowedModelTiers: plan === 'FREE' ? ['GROUP_A'] : ['GROUP_A', 'GROUP_B'],
+      displayName: typeof body.displayName === 'string' && body.displayName.trim()
+        ? body.displayName.trim().slice(0, 128)
+        : userId,
+      plan,
+      issuedAtMs,
+      offlineGraceExpiresAtMs: expiryMs,
+      deviceFingerprint: legacyFingerprint ?? fingerprint,
+    };
+    const payloadBase64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+    const signature = crypto.sign(null, Buffer.from(payloadBase64, 'utf8'), keys.privateKey);
+    return json({
+      payload,
+      payloadCanonicalBase64: payloadBase64,
+      ed25519SignatureHex: signature.toString('hex'),
+      keyId: keys.keyId,
+      payloadBase64,
+      signatureBase64: signature.toString('base64'),
+      algorithm: 'Ed25519',
+      keyVersion: keys.keyVersion,
+      decodedPreview: payload,
+    });
+  } catch {
+    return json({ error: 'LICENSE_ISSUANCE_FAILED' }, 500);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const path = normalizePath(new URL(request.url).pathname);
@@ -152,6 +370,18 @@ export default {
         const keys = signingKeys(env);
         return json({ publicKeySpkiBase64: keys.publicKeySpkiBase64, algorithm: 'Ed25519', keyVersion: keys.keyVersion, keyId: keys.keyId });
       } catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
+    }
+    if (request.method === 'POST' && path === '/api/v1/license/lease') {
+      if (!await rateAllowed(request, env, 'license-lease')) {
+        return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
+      }
+      const authorization = request.headers.get('authorization') ?? '';
+      if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
+      if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
+      let principal: { sub: string; email: string };
+      try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
+      catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
+      return issueOfflineLicenseLease(request, env, principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
