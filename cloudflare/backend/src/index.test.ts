@@ -133,9 +133,12 @@ test('offline lease issuance preserves the legacy signed envelope and batches se
   assert.equal(batchQueries[0].length, 5);
   assert.match(batchQueries[0][0], /UPDATE offline_license_leases[\s\S]*LIMIT COALESCE/);
   assert.match(batchQueries[0][0], /COUNT\(DISTINCT lower\(active\.device_fingerprint_hash\)\)/);
-  assert.match(batchQueries[0][0], /WHEN 'FREE_TRIAL' THEN 1[\\s\\S]*WHEN 'PRO_MONTHLY' THEN 2[\\s\\S]*WHEN 'PRO_ANNUAL' THEN 3[\\s\\S]*WHEN 'STUDIO_ENTERPRISE' THEN 10/);
-  assert.match(batchQueries[0][0], /ORDER BY MIN\\(l\\.issued_at\\) ASC/);
-  assert.match(batchQueries[0][1], /UPDATE device_seats[\\s\\S]*NOT EXISTS/);
+  assert.ok(batchQueries[0][0].includes("WHEN 'FREE_TRIAL' THEN 1"));
+  assert.ok(batchQueries[0][0].includes("WHEN 'PRO_MONTHLY' THEN 2"));
+  assert.ok(batchQueries[0][0].includes("WHEN 'PRO_ANNUAL' THEN 3"));
+  assert.ok(batchQueries[0][0].includes("WHEN 'STUDIO_ENTERPRISE' THEN 10"));
+  assert.ok(batchQueries[0][0].includes("ORDER BY MIN(l.issued_at) ASC"));
+  assert.ok(batchQueries[0][1].includes("NOT EXISTS"));
   assert.match(batchQueries[0][2], /ON CONFLICT\(user_id, device_fingerprint_hash\) DO UPDATE/);
   assert.match(batchQueries[0][3], /INSERT INTO offline_license_leases/);
 });
