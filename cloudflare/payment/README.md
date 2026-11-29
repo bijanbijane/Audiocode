@@ -6,7 +6,7 @@ Status: provider-neutral foundation only. No payment provider is selected or ena
 
 This layer prepares the payment integration without coupling AudioCode to a gateway. The future Cloudflare Platform Worker will own checkout creation, webhook verification, payment reconciliation, and subscription entitlement changes. The browser only receives a provider-hosted checkout URL and may display the return result; it is never authoritative for payment state.
 
-The TypeScript contract is in `provider-contract.ts`. It defines the adapter boundary and a strict reconciliation check. It intentionally contains no provider SDK, credentials, live endpoint, or default gateway.
+The TypeScript contract is in `provider-contract.ts`. It defines the adapter boundary and a strict reconciliation check. It intentionally contains no provider SDK, credentials, live endpoint, or default gateway. The existing Fastify `/api/v1/payments/webhook` handler is legacy generic HMAC code, not a selected provider adapter; do not treat it as a production-ready provider integration or expose it as the future Worker webhook route.
 
 ## Required lifecycle
 
