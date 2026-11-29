@@ -99,7 +99,7 @@ async function activeFingerprints(db: Awaited<ReturnType<Miniflare['getD1Databas
     WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
     ORDER BY fingerprint
   `).bind(userId, new Date().toISOString()).all<{ fingerprint: string }>();
-  return result.results.map((row) => row.fingerprint);
+  return result.results.map((row: { fingerprint: string }) => row.fingerprint);
 }
 
 test('D1 serializes concurrent lease issuance and evicts oldest distinct devices without exceeding plan seats', async () => {
@@ -121,8 +121,8 @@ test('D1 serializes concurrent lease issuance and evicts oldest distinct devices
       SELECT device_fingerprint_hash AS fingerprint, revoked_at
       FROM offline_license_leases WHERE user_id = ? ORDER BY issued_at ASC
     `).bind(account.userId).all<{ fingerprint: string; revoked_at: string | null }>();
-    assert.ok(rows.results.some((row) => row.fingerprint === HASH_A && row.revoked_at !== null));
-    assert.ok(rows.results.some((row) => row.fingerprint === HASH_B && row.revoked_at !== null));
+    assert.ok(rows.results.some((row: { fingerprint: string; revoked_at: string | null }) => row.fingerprint === HASH_A && row.revoked_at !== null));
+    assert.ok(rows.results.some((row: { fingerprint: string; revoked_at: string | null }) => row.fingerprint === HASH_B && row.revoked_at !== null));
   } finally {
     await mf.dispose();
   }
