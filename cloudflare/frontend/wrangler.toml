@@ -4,7 +4,7 @@ compatibility_date = "2026-11-29"
 upload_source_maps = true
 
 [assets]
-directory = "../../dist"
+directory = "../../dist-cloudflare"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/platform-api", "/platform-api/*", "/healthz", "/ort/*"]
