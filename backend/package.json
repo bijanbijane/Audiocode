@@ -10,7 +10,7 @@
     "start": "node --import tsx src/main.ts",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --import tsx --test src/BackendAuthAndPaymentService.test.ts src/BackendLicenseAndModelRevocationService.test.ts src/server.test.ts src/PlatformBackendServices.smoke.test.ts"
+    "test": "node --import tsx --test src/BackendAuthAndPaymentService.test.ts src/BackendLicenseAndModelRevocationService.test.ts src/server.test.ts src/PlatformBackendServices.smoke.test.ts ../cloudflare/payment/d1-payment-ledger.test.ts"
   },
   "dependencies": {
     "fastify": "5.12.8",
