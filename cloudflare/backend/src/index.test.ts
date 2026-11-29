@@ -137,6 +137,7 @@ test('offline lease issuance preserves the legacy signed envelope and batches se
   assert.ok(batchQueries[0][0].includes("WHEN 'PRO_MONTHLY' THEN 2"));
   assert.ok(batchQueries[0][0].includes("WHEN 'PRO_ANNUAL' THEN 3"));
   assert.ok(batchQueries[0][0].includes("WHEN 'STUDIO_ENTERPRISE' THEN 10"));
+  assert.ok(batchQueries[0][0].includes("s.plan_tier IN ('FREE_TRIAL', 'PRO_MONTHLY', 'PRO_ANNUAL', 'STUDIO_ENTERPRISE')"));
   assert.ok(batchQueries[0][0].includes("ORDER BY MIN(l.issued_at) ASC"));
   assert.ok(batchQueries[0][1].includes("NOT EXISTS"));
   assert.match(batchQueries[0][2], /ON CONFLICT\(user_id, device_fingerprint_hash\) DO UPDATE/);
