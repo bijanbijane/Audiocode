@@ -306,4 +306,23 @@ export class BackendAuthAndPaymentService {
     if (nowSec >= decoded.exp) throw new Error('JWT_EXPIRED');
     return { sub: decoded.sub, email: decoded.email };
   }
+
+  private verifyWebhookHmac(rawPayload: string, providedHex: string): boolean {
+    if (
+      typeof this.config.paymentWebhookHmacSecret !== 'string' ||
+      this.config.paymentWebhookHmacSecret.trim().length === 0
+    ) {
+      return false;
+    }
+    if (!providedHex || !/^[0-9a-fA-F]+$/.test(providedHex) || providedHex.length % 2 !== 0) {
+      return false;
+    }
+    const expectedHex = crypto
+      .createHmac('sha256', this.config.paymentWebhookHmacSecret)
+      .update(rawPayload, 'utf8')
+      .digest('hex');
+    const expected = Buffer.from(expectedHex, 'hex');
+    const provided = Buffer.from(providedHex, 'hex');
+    return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+  }
 }
