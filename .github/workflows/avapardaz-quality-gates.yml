@@ -40,6 +40,12 @@ jobs:
           # Vite serves development assets directly from node_modules and copies
           # the packaged runtime into dist/ort during production builds.
           test -f dist/ort/ort-wasm-simd-threaded.wasm
+      - name: Validate backend Worker with Wrangler dry-run (no deployment)
+        if: success()
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/backend/wrangler.toml
+      - name: Validate frontend Static Assets and service binding with Wrangler dry-run (no deployment)
+        if: success()
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.toml
       - name: Run linter
         if: always()
         run: npm run lint
