@@ -240,3 +240,15 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - Build output still reports the existing Vite `__dirname` config-loader warning and large-chunk warning; neither failed the builds.
 - No runtime updater/trust-root code was changed in this work package. R6 recovery-lock crash recovery remains open: the secondary recovery mutex lacks an owner lease, and automatic stale-lock reclamation must not use a check-then-rename race. Next priority remains a race-safe ownership design with a real subprocess kill/restart and concurrency regression.
 - Current code/test-harness changes are on `main` and are pending final review/commit/push at the time of this note. Re-read Git status and exact HEAD before recording a final commit SHA.
+
+
+## Follow-up branch-tip reconciliation — 2026-11-29
+
+- A final live `git ls-remote` check found that the staging PR head had advanced beyond the previously cached tracking ref. The refreshed branch tip was `e8f4bc350b3cc2f6539661c0682d9028a3c2f51a`, containing two additional commits not yet in main:
+  - `9ba20f8` — include `PlatformSessionStore` source/tests and `PlatformAccountMenu` / `App.tsx` in standalone Platform API workflow path filters; execute the session-store test in that workflow.
+  - `e8f4bc3` — clarify the conflict between Cloudflare D1 paid database count on pricing vs limits pages and remove unsupported account-wide count claims.
+- Both commits were reviewed; merge-tree preview was clean. The latest staging tip was merged to main in `a3e948b3ddbea63f594ab1fddadd97145bde8f7b` and pushed successfully to origin/main.
+- Refreshed all remote heads again and verified all 11 remote branch tips are ancestors of main. The open Draft PR #9 was subsequently no longer returned by the open-PR search (GitHub closed it after the head became an ancestor of main).
+- Exact standalone Platform API client/session-store workflow command: 16 tests passed, 0 failed.
+- Current local main and origin/main both equal `a3e948b3ddbea63f594ab1fddadd97145bde8f7b`; working tree clean at verification time.
+- The test-harness repair commit `ba0d6ae1f7115ea46de6c25ffd42cdfe670c2ba0` is included in main. Earlier full local validation remains applicable to code/test-harness changes; the two final staging commits only alter workflow test selection and Cloudflare documentation. The exact push-triggered CI for `a3e948b` has not yet been independently retrieved; do not mark hosted CI PASS without exact-SHA evidence.
