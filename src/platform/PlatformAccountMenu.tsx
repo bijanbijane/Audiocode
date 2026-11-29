@@ -48,8 +48,12 @@ export const PlatformAccountMenu: React.FC<PlatformAccountMenuProps> = ({ locale
     setError('');
     client.getCurrentAccount(session.accessToken).then((result) => {
       if (active) {
-        setAccount(result);
         setAccountLoading(false);
+        if (result.userId !== session.userId) {
+          onUnauthorized();
+          return;
+        }
+        setAccount(result);
       }
     }).catch((cause: unknown) => {
       if (!active) return;
