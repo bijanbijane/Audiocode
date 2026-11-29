@@ -199,3 +199,31 @@ test('JWT expiration is exclusive at the exp boundary', () => {
     /JWT_EXPIRED/,
   );
 });
+
+test('rate limiting returns 429 for a limit and 503 for a binding outage', async () => {
+  const { env } = harness();
+  const limitedEnv = {
+    ...env,
+    AUTH_RATE_LIMITER: {
+      async limit({ key }: { key: string }) {
+        assert.equal(key, 'auth:login:203.0.113.10');
+        return { success: false };
+      },
+    },
+  } as Env;
+  const limited = await worker.fetch(post('/api/v1/auth/login', {
+    email: 'person@example.com', password: 'StrongPassword2026!',
+  }), limitedEnv);
+  assert.equal(limited.status, 429);
+  assert.deepEqual(await limited.json(), { error: 'RATE_LIMITED' });
+
+  const unavailableEnv = {
+    ...env,
+    AUTH_RATE_LIMITER: { async limit() { throw new Error('rate limiter unavailable'); } },
+  } as Env;
+  const unavailable = await worker.fetch(post('/api/v1/auth/login', {
+    email: 'person@example.com', password: 'StrongPassword2026!',
+  }), unavailableEnv);
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { error: 'RATE_LIMIT_UNAVAILABLE' });
+});
