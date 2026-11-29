@@ -99,6 +99,14 @@ function validatePeriodSeconds(value: unknown): number {
   return value;
 }
 
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+    throw new Error('PAYMENT_PAYLOAD_INVALID');
+  }
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function assertD1Success(result: D1RunResult | undefined): void {
   if (!result?.success) throw new Error('PAYMENT_LEDGER_DATABASE_ERROR');
 }
@@ -170,6 +178,43 @@ export class D1PaymentLedger {
     if (!existingMatches) throw new Error('PAYMENT_IDEMPOTENCY_KEY_REUSED');
 
     return row;
+  }
+
+  async attachCheckoutSession(
+    orderId: string,
+    session: { readonly providerCheckoutId: string; readonly checkoutUrl: string; readonly expiresAtUnixMs: number },
+  ): Promise<PaymentOrderRecord> {
+    const normalizedId = requireBoundedString(orderId, 8, 128, 'PAYMENT_ORDER_ID_INVALID');
+    const checkoutId = requireBoundedString(session.providerCheckoutId, 1, 160, 'PAYMENT_CHECKOUT_ID_INVALID');
+    let checkoutUrl: URL;
+    try {
+      checkoutUrl = new URL(session.checkoutUrl);
+    } catch {
+      throw new Error('PAYMENT_CHECKOUT_URL_INVALID');
+    }
+    if (
+      checkoutUrl.protocol !== 'https:' ||
+      !checkoutUrl.hostname ||
+      checkoutUrl.username.length > 0 ||
+      checkoutUrl.password.length > 0 ||
+      !Number.isSafeInteger(session.expiresAtUnixMs) ||
+      session.expiresAtUnixMs <= Date.now()
+    ) {
+      throw new Error('PAYMENT_CHECKOUT_SESSION_INVALID');
+    }
+
+    const update = await this.db.prepare(`
+      UPDATE payment_orders
+      SET provider_checkout_id = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE order_id = ? AND status = 'PENDING'
+        AND (provider_checkout_id IS NULL OR provider_checkout_id = ?)
+    `).bind(checkoutId, normalizedId, checkoutId).run();
+    assertD1Success(update);
+    const order = await this.getOrder(normalizedId);
+    if (!order || order.providerCheckoutId !== checkoutId) {
+      throw new Error('PAYMENT_CHECKOUT_SESSION_CONFLICT');
+    }
+    return order;
   }
 
   async getOrder(orderId: string): Promise<PaymentOrderRecord | null> {
