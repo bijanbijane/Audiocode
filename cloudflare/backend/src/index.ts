@@ -75,12 +75,26 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
     header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: unknown };
     claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as Partial<JwtClaims> & { nbf?: unknown };
   } catch { throw new Error('JWT_MALFORMED'); }
-  if (header.alg !== 'EdDSA') throw new Error('JWT_UNSUPPORTED_ALG');
+  if (header.alg !== 'EdDSA' || header.typ !== 'JWT') throw new Error('JWT_UNSUPPORTED_ALG');
+  if (!claims || typeof claims !== 'object' || Array.isArray(claims)) throw new Error('JWT_INVALID_CLAIMS');
   const key = crypto.createPublicKey(publicKeyPem);
   if (key.asymmetricKeyType !== 'ed25519') throw new Error('JWT_PUBLIC_KEY_INVALID');
-  if (!crypto.verify(null, Buffer.from(`${h}.${p}`, 'utf8'), key, Buffer.from(s, 'base64url'))) throw new Error('JWT_INVALID_SIGNATURE');
-  if (typeof claims.sub !== 'string' || !claims.sub || typeof claims.email !== 'string' || typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) throw new Error('JWT_INVALID_CLAIMS');
-  if (typeof claims.nbf === 'number' && Number.isFinite(claims.nbf) && nowSeconds < claims.nbf) throw new Error('JWT_NOT_YET_VALID');
+  const signature = Buffer.from(s, 'base64url');
+  if (signature.length !== 64 || !crypto.verify(null, Buffer.from(`${h}.${p}`, 'utf8'), key, signature)) {
+    throw new Error('JWT_INVALID_SIGNATURE');
+  }
+  if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 128 ||
+      typeof claims.email !== 'string' || claims.email.length > 254 || !EMAIL_PATTERN.test(claims.email) ||
+      typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat) ||
+      typeof claims.exp !== 'number' || !Number.isSafeInteger(claims.exp) || claims.exp <= claims.iat ||
+      claims.iat > nowSeconds) {
+    throw new Error('JWT_INVALID_CLAIMS');
+  }
+  if (claims.nbf !== undefined &&
+      (typeof claims.nbf !== 'number' || !Number.isSafeInteger(claims.nbf))) {
+    throw new Error('JWT_INVALID_CLAIMS');
+  }
+  if (typeof claims.nbf === 'number' && nowSeconds < claims.nbf) throw new Error('JWT_NOT_YET_VALID');
   if (nowSeconds >= claims.exp) throw new Error('JWT_EXPIRED');
   return { sub: claims.sub, email: claims.email };
 }
@@ -143,6 +157,30 @@ function rateLimitResponse(decision: RateLimitDecision): Response | null {
   if (decision === 'limited') return json({ error: 'RATE_LIMITED' }, 429);
   if (decision === 'unavailable') return json({ error: 'RATE_LIMIT_UNAVAILABLE' }, 503);
   return null;
+}
+type AuthResult = { readonly principal: { readonly sub: string; readonly email: string } } | { readonly response: Response };
+async function authenticateBearer(request: Request, env: Env): Promise<AuthResult> {
+  const authorization = request.headers.get('authorization') ?? '';
+  if (!authorization.startsWith('Bearer ')) return { response: json({ error: 'MISSING_BEARER_TOKEN' }, 401) };
+  if (!env.ED25519_PUBLIC_KEY_PEM) return { response: json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503) };
+  let principal: { sub: string; email: string };
+  try {
+    principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM);
+  } catch {
+    return { response: json({ error: 'INVALID_BEARER_TOKEN' }, 401) };
+  }
+  // JWTs remain short-lived, but account suspension/deactivation takes effect immediately.
+  try {
+    const account = await env.DB.prepare(
+      "SELECT user_id, status FROM users WHERE user_id = ? LIMIT 1",
+    ).bind(principal.sub).first<{ user_id: string; status: string }>();
+    if (!account || account.status !== 'ACTIVE') {
+      return { response: json({ error: 'ACCOUNT_INACTIVE' }, 401) };
+    }
+  } catch {
+    return { response: json({ error: 'AUTHENTICATION_UNAVAILABLE' }, 503) };
+  }
+  return { principal };
 }
 function clientIpKey(request: Request): string {
   return request.headers.get('CF-Connecting-IP') ?? 'unknown';
@@ -556,37 +594,25 @@ export default {
     }
 
     if (request.method === 'POST' && path === '/api/v1/usage/events') {
-      const authorization = request.headers.get('authorization') ?? '';
-      if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
-      if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
-      let principal: { sub: string; email: string };
-      try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
-      catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
-      const rateError = rateLimitResponse(await checkRateLimit(env.USAGE_RATE_LIMITER, 'usage-events:' + principal.sub));
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const rateError = rateLimitResponse(await checkRateLimit(env.USAGE_RATE_LIMITER, 'usage-events:' + auth.principal.sub));
       if (rateError) return rateError;
-      return recordUsageEvent(request, env, principal.sub);
+      return recordUsageEvent(request, env, auth.principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/errors/report') {
-      const authorization = request.headers.get('authorization') ?? '';
-      if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
-      if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
-      let principal: { sub: string; email: string };
-      try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
-      catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
-      const rateError = rateLimitResponse(await checkRateLimit(env.ERROR_RATE_LIMITER, 'error-report:' + principal.sub));
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const rateError = rateLimitResponse(await checkRateLimit(env.ERROR_RATE_LIMITER, 'error-report:' + auth.principal.sub));
       if (rateError) return rateError;
-      return recordSanitizedError(request, env, principal.sub);
+      return recordSanitizedError(request, env, auth.principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/license/lease') {
-      const authorization = request.headers.get('authorization') ?? '';
-      if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
-      if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
-      let principal: { sub: string; email: string };
-      try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
-      catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
-      const rateError = rateLimitResponse(await checkRateLimit(env.LICENSE_RATE_LIMITER, 'license-lease:' + principal.sub));
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const rateError = rateLimitResponse(await checkRateLimit(env.LICENSE_RATE_LIMITER, 'license-lease:' + auth.principal.sub));
       if (rateError) return rateError;
-      return issueOfflineLicenseLease(request, env, principal.sub);
+      return issueOfflineLicenseLease(request, env, auth.principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
