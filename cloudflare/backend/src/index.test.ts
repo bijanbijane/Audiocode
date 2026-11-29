@@ -173,3 +173,20 @@ test('offline lease route fails closed when no active subscription is returned',
   assert.equal(response.status, 403);
   assert.equal(batchQueries.length, 1);
 });
+
+test('request bodies larger than the limit are rejected without creating an account', async () => {
+  const { env, users } = harness();
+  const oversized = JSON.stringify({
+    email: 'oversized@example.com',
+    password: 'StrongPassword2026!',
+    padding: 'x'.repeat(9000),
+  });
+  const response = await worker.fetch(new Request('https://worker.test/api/v1/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+    body: oversized,
+  }), env);
+  assert.equal(response.status, 400);
+  assert.equal(users.size, 0);
+});
+
