@@ -140,7 +140,7 @@ Non-blocking observations from the production build:
 This section is the current remote-state record and supersedes any earlier statement in this document that the latest documentation commit's push CI was pending or unavailable.
 
 - **Repository:** `bijanbijane/Audiocode` (public); default branch / only authorized development branch: `main`.
-- **Current observed main HEAD:** `dd93aa8a8585c976f7ccd25dad2b95cf8c1615cc` — `docs(state): record exact push CI and recovery lock findings`.
+- **Previous observed main HEAD:** `dd93aa8a8585c976f7ccd25dad2b95cf8c1615cc` — `docs(state): record exact push CI and recovery lock findings`. Superseded by the current-main continuation below.
 - **Recent mainline sequence:** consolidation `c3b778b68c280b51c7417e9ae27de1fd5cfbed27`; reconciliation `79197820f1c43abb18d24df69c9b420961ad0785`, `b1f61935f66cb0265e5f15427eb6003015614b5d`, `6ecb602fda7539af25f94451001228f5b0c60c51`; R0 audit `ed3901ab73d652f5865a6ad6f3527737e984cbb3`; current execution-state update `dd93aa8a8585c976f7ccd25dad2b95cf8c1615cc`. No branch or worktree was created for this main-only continuation.
 - **Exact-SHA push CI for `dd93aa8`: PASS.** Raw GitHub Actions REST query filtered by exact `head_sha` returned:
   - Architecture Governance, Reliability & Release Quality Gate — [run 46239726962](https://github.com/bijanbijane/Audiocode/actions/runs/46239726962): COMPLETED / SUCCESS. Core job completed frozen Bun install, Rust license/supply-chain audit, zero-circular-dependency check, SBOM generation, TypeScript compilation, Vitest integration/quality suites, unit/reliability/fault-injection tests, E2E quality gates, production bundle and release-manifest verification.
@@ -151,3 +151,17 @@ This section is the current remote-state record and supersedes any earlier state
 - **R6-WP09C:** PARTIAL. Production trust-root ownership/key custody and lifecycle, publisher-authenticated installer/update artifacts, exhaustive legacy updater production reachability, and physical platform acceptance remain open. No trust key, signing, publishing, deployment or Production setting was changed.
 - **Recovery-lock risk:** secondary `.update-operation-lock.recovery` has no owner lease. A process crash can leave it fail-closed; naive stale-PID check/rename has a race. Keep the current fail-closed behavior until a race-safe protocol and process-kill/concurrency regression can be tested in a content-complete checkout.
 - **Next safe action:** restore a content-complete `main` checkout in an environment with working DNS; then implement and test the recovery-lock lease protocol with crash/concurrency regressions. In parallel, prepare the owner decision packet for the remaining signing/trust-root lifecycle. Do not fabricate owner policy or promote skipped platform jobs to PASS.
+
+
+## Mainline continuation — 2026-11-29 — cdb3620 exact CI terminal result
+
+- **Current observed main HEAD:** `cdb362070d4520a60c598049b509b1357366638e` — `docs(state): reconcile exact main CI and resume gates`. Parent: `dd93aa8a8585c976f7ccd25dad2b95cf8c1615cc`.
+- Repository metadata re-read: public `bijanbijane/Audiocode`; default branch `main`; linked GitHub account permissions include `push=true`. No alternate branch, worktree, or PR was used.
+- **Exact-SHA push CI for cdb3620: PASS.**
+  - Architecture Governance, Reliability & Release Quality Gate — [run 46240135840](https://github.com/bijanbijane/Audiocode/actions/runs/46240135840): COMPLETED / SUCCESS.
+  - AVAPARDAZ Quality & Release Gates — [run 46240135853](https://github.com/bijanbijane/Audiocode/actions/runs/46240135853): COMPLETED / SUCCESS.
+  - Exact commit check-runs: 8 total; 4 SUCCESS, 4 SKIPPED, 0 FAILED, 0 IN_PROGRESS. Skipped jobs are cross-target installer build, native binary verification, Sherpa provisioning, and Koochik model provenance/license verification. Do not treat skips as platform acceptance.
+- Source review at exact main confirmed the SemVer numeric-prerelease leading-zero guard remains present. Updater recovery mutex remains a plain atomic `mkdir` directory without owner lease; process termination while holding it can leave a fail-closed stale mutex. Existing regression verifies live-lock refusal and competing update serialization but does not kill a process while it owns the recovery mutex.
+- **No runtime code changed in this continuation.** Recovery-lock redesign remains gated on a race-safe ownership protocol and process-kill/concurrency tests. The prior clone failure FR-013 remains: local checkout/build/test/lint NOT AVAILABLE / NOT RUN; do not repeat the same clone without a material DNS/network change.
+- R6-WP09C remains PARTIAL: Production trust-root ownership/key lifecycle, publisher-authenticated installer/update artifacts, exhaustive production reachability, and physical Windows/macOS/Audition acceptance remain open. No Production key, signing, publication, deployment, or live configuration was changed.
+- **Next action:** obtain a testable content-complete `main` checkout through a materially different, authorized environment; then implement the recovery-mutex owner/lease protocol and process-kill regression. Continue owner-independent WP09C reachability evidence; do not invent Production trust policy.
