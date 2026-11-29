@@ -98,3 +98,8 @@ The Worker is not deployed. The Vite build must exist before publication, and th
 ### Local-only model build guard
 
 The Vite production build now scans the completed `dist/` output and fails if recognized model-weight formats or model binaries under model/weights directories are present. The Cloudflare frontend Worker can therefore publish the application shell and ONNX Runtime WASM/MJS runtime assets without silently bundling model weights. User audio, transcripts, project files, model weights and user data remain local.
+
+
+### ONNX Runtime asset-size adaptation
+
+Cloudflare Static Assets enforces a 25 MiB per-file limit. The Vite build now gzip-compresses ONNX Runtime WASM binaries, and the frontend Worker restores the original `.wasm` URL with the correct `Content-Encoding: gzip` response header. This keeps the runtime browser-compatible while keeping each stored static asset under the Workers upload limit; model weights remain excluded.
