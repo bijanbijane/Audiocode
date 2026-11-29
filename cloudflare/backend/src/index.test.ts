@@ -20,8 +20,7 @@ function harness() {
     DB: {
       prepare(query: string) {
       let values: unknown[] = [];
-      return {
-        query,
+      return Object.assign({
         bind(...args: unknown[]) { values = args; return this; },
         async run() {
           if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run');
@@ -36,7 +35,7 @@ function harness() {
           const found = [...users.values()].find((u) => u.email.toLowerCase() === email.toLowerCase());
           return (found ? { ...found } : null) as T | null;
         },
-      };
+      }, { query });
     },
     async batch(statements) {
       batchQueries.push(statements.map((statement) => (statement as unknown as { query: string }).query));
