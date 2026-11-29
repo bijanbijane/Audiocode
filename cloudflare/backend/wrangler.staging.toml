@@ -1,0 +1,39 @@
+name = "audiocode-backend-staging"
+main = "src/index.ts"
+compatibility_date = "2026-11-29"
+compatibility_flags = ["nodejs_compat"]
+upload_source_maps = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "audiocode-staging-db"
+database_id = "bdfee758-d69a-4242-99bf-c27b283396b6"
+migrations_dir = "../migrations"
+
+[[ratelimits]]
+name = "AUTH_RATE_LIMITER"
+namespace_id = "20261129011"
+  [ratelimits.simple]
+  limit = 10
+  period = 60
+
+[[ratelimits]]
+name = "USAGE_RATE_LIMITER"
+namespace_id = "20261129012"
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
+[[ratelimits]]
+name = "ERROR_RATE_LIMITER"
+namespace_id = "20261129013"
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+[[ratelimits]]
+name = "LICENSE_RATE_LIMITER"
+namespace_id = "20261129014"
+  [ratelimits.simple]
+  limit = 20
+  period = 60
