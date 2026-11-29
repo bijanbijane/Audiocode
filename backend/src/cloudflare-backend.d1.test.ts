@@ -31,7 +31,7 @@ async function createHarness() {
     script: 'export default { fetch() { return new Response("test"); } };',
     modules: true,
     d1Databases: { DB: 'audiocode-license-integration' },
-    compatibilityDate: '2026-11-29',
+    compatibilityDate: '2026-08-06', // Maximum compatibility date supported by the pinned Miniflare workerd binary.
     compatibilityFlags: ['nodejs_compat'],
   });
   try {
