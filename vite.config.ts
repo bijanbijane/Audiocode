@@ -55,7 +55,8 @@ export default defineConfig(({mode}) => {
   // In separate mode, the browser UI runs on its own Vite origin while API
   // requests are reverse-proxied to the independently running local/API server.
   // Keep this disabled in the legacy embedded-Vite mode to prevent proxy loops.
-  let resolvedBuildOutDir = path.resolve(__dirname, 'dist');
+  const cloudflareStaticAssetsBuild = process.env.AUDIOCODE_CLOUDFLARE_STATIC_ASSETS === 'true';
+  let resolvedBuildOutDir = path.resolve(__dirname, cloudflareStaticAssetsBuild ? 'dist-cloudflare' : 'dist');
   const apiProxy = mode === 'separate'
     ? {
         '/api': {
@@ -143,16 +144,21 @@ export default defineConfig(({mode}) => {
             if (!entry.startsWith('ort-wasm')) continue;
             const sourcePath = path.join(ortDistDir, entry);
             if (entry.endsWith('.wasm')) {
-              // Workers Static Assets has a 25 MiB per-file limit. Ship gzip-compressed
-              // WASM bytes and let the frontend Worker restore Content-Encoding: gzip.
-              const compressed = gzipSync(fs.readFileSync(sourcePath), {level: 9});
-              const maxStaticAssetBytes = 24 * 1024 * 1024;
-              if (compressed.byteLength > maxStaticAssetBytes) {
-                throw new Error(
-                  `Compressed ONNX Runtime asset still exceeds the Cloudflare static asset budget: ${entry} (${compressed.byteLength} bytes)`,
-                );
+              if (cloudflareStaticAssetsBuild) {
+                // Workers Static Assets has a 25 MiB per-file limit. Ship gzip-compressed
+                // WASM bytes and let the frontend Worker restore Content-Encoding: gzip.
+                const compressed = gzipSync(fs.readFileSync(sourcePath), {level: 9});
+                const maxStaticAssetBytes = 24 * 1024 * 1024;
+                if (compressed.byteLength > maxStaticAssetBytes) {
+                  throw new Error(
+                    `Compressed ONNX Runtime asset still exceeds the Cloudflare static asset budget: ${entry} (${compressed.byteLength} bytes)`,
+                  );
+                }
+                fs.writeFileSync(path.join(distOrtDir, `${entry}.gz`), compressed);
+              } else {
+                // Preserve the ordinary Vite output for non-Cloudflare web/desktop packaging.
+                fs.copyFileSync(sourcePath, path.join(distOrtDir, entry));
               }
-              fs.writeFileSync(path.join(distOrtDir, `${entry}.gz`), compressed);
             } else if (entry.endsWith('.mjs')) {
               fs.copyFileSync(sourcePath, path.join(distOrtDir, entry));
             }
@@ -211,6 +217,9 @@ export default defineConfig(({mode}) => {
         },
       },
     ],
+    build: {
+      outDir: cloudflareStaticAssetsBuild ? 'dist-cloudflare' : 'dist',
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
