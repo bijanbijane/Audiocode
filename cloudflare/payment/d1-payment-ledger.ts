@@ -103,7 +103,9 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
     throw new Error('PAYMENT_PAYLOAD_INVALID');
   }
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -225,7 +227,7 @@ export class D1PaymentLedger {
   async processVerifiedEvent(
     event: VerifiedProviderPaymentEvent,
     payloadSha256: string,
-    nowIso: string,
+    processedAt: string,
     policy: PaymentEntitlementPolicy,
   ): Promise<ProcessVerifiedPaymentResult> {
     if (event.eventType === 'PAYMENT_REFUNDED') {
@@ -235,6 +237,10 @@ export class D1PaymentLedger {
     }
     if (!/^[a-f0-9]{64}$/i.test(payloadSha256)) throw new Error('PAYMENT_PAYLOAD_DIGEST_INVALID');
     if (Number.isNaN(Date.parse(nowIso))) throw new Error('PAYMENT_TIMESTAMP_INVALID');
+    const processedAt = new Date(nowIso).toISOString();
+    const providerId = requireBoundedString(event.provider, 2, 32, 'PAYMENT_PROVIDER_ID_INVALID').toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(providerId)) throw new Error('PAYMENT_PROVIDER_ID_INVALID');
+    requireBoundedString(event.providerEventId, 1, 200, 'PAYMENT_EVENT_ID_INVALID');
 
     const order = await this.getOrder(event.merchantOrderId);
     if (!order) throw new Error('PAYMENT_ORDER_NOT_FOUND');
@@ -257,7 +263,7 @@ export class D1PaymentLedger {
           provider, provider_event_id, payload_sha256, processing_status, received_at
         ) VALUES (?, ?, ?, 'RECEIVED', ?)
         ON CONFLICT(provider, provider_event_id) DO NOTHING
-      `).bind(event.provider.toLowerCase(), event.providerEventId, payloadSha256.toLowerCase(), nowIso),
+      `).bind(providerId, event.providerEventId, payloadSha256.toLowerCase(), nowIso),
 
       this.db.prepare(`
         UPDATE payment_orders
