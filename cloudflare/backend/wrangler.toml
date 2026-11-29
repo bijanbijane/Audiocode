@@ -9,3 +9,11 @@ binding = "DB"
 database_name = "audiocode-db"
 database_id = "44565b91-1f85-4e6c-8e58-227dc82ced47"
 migrations_dir = "../migrations"
+
+[[ratelimits]]
+name = "AUTH_RATE_LIMITER"
+namespace_id = "2026112901"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60
