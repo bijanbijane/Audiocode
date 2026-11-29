@@ -15,6 +15,7 @@ Status: source foundation implemented; not deployed and not connected to product
 - Auth endpoints fail closed unless a Cloudflare Rate Limiting binding is configured.
 - Health endpoint exposes no secrets or account data.
 - JSON request bodies are streamed with an 8 KiB hard cap; oversized or malformed UTF-8 bodies are rejected before D1 writes.
+- Registration and login accept only `email` and `password`; email values are bounded to 254 characters. Offline-license requests accept only the documented identity-compatibility, device-fingerprint, and optional display-name fields; unknown properties and display names over 128 characters are rejected before D1 writes.
 - Protected `POST /api/v1/license/lease` verifies the existing EdDSA JWT, binds ownership to its `sub`, validates the SHA-256 device fingerprint, and issues the legacy-compatible Ed25519 offline-license envelope.
 - Device-seat enforcement, oldest-device eviction, seat upsert, and lease insertion execute in one D1 `batch()` transaction. Paid offline entitlement ends at the subscription's `current_period_end`, matching the existing PostgreSQL implementation; `offline_grace_hours` does not truncate already-paid access.
 - The lease envelope preserves the exact legacy field set and signing input: base64(JSON payload) signed as UTF-8 bytes, with both base64 and hex signature representations.
