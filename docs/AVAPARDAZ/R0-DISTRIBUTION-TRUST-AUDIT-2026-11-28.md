@@ -706,3 +706,54 @@ A 45-file exact-ref fetch attempt exceeded the Code Mode tool-call ceiling befor
 - No runtime change is justified by this continuation. The model-manifest helper already fails closed when a signed manifest lacks a trusted verifier, while current catalog entries declare checksum-only authenticity. The Production update trust-root owner and end-to-end installer signing path remain unprovisioned/unwired.
 - No key, signing configuration, installer behavior, PR, release, Production setting or user data was changed.
 - WP09C remains PARTIAL. Full 550-candidate import/call graph, Production reachability, owner-approved trust-root lifecycle and physical Windows/macOS install acceptance remain open.
+
+
+## Resume continuation — 2026-11-29 — exact CI artifact and installer publication boundary
+
+### Exact-SHA CI completion
+
+- Source HEAD: `6e64151ee1108c99353b2cbedf8d1720604c1a28` on `integration/r6-wp08-reconciled-2026-11-29`.
+- Exact-SHA check-runs: 13/13 SUCCESS, zero pending, zero failures.
+- Workflow [AVAPARDAZ Quality & Release Gates](https://github.com/bijanbijane/Audiocode/actions/runs/46230786339) completed successfully. Jobs included lint/typecheck/production build, focused VAD/speaker regressions, real ONNX/WASM CPU inference, SHAHAB parity, 30 canonical P0 tests, bundle secret/model-weight checks, CEP hygiene and dependency audit.
+- Workflow [Architecture Governance, Reliability & Release Quality Gate](https://github.com/bijanbijane/Audiocode/actions/runs/46230786377) completed successfully. Its cross-target installer job `141246060797` succeeded.
+
+### Installer build output versus uploaded CI artifacts
+
+Exact completed job log for `141246060797` was retrieved after completion. It reports:
+- unsigned installer and update packages built for `darwin-arm64`, `darwin-x64` and `win32-x64`;
+- all three targets passed tarball/component hash, embedded manifest, installer syntax and source provenance checks;
+- upload step is explicitly named `Upload target package manifests (unsigned artifacts remain in the runner workspace)`;
+- upload path is only `${RUNNER_TEMP}/avapardaz-release-packages/**/release-artifacts-manifest.json`;
+- upload completed with exactly 3 files, 8,043 bytes, artifact ID `15298340163`, retention 3 days. No installer/update tarball was uploaded.
+
+The artifact ZIP `avapardaz-target-release-manifests.zip` was downloaded and inspected. It contains exactly:
+- `darwin-arm64/release-artifacts-manifest.json`
+- `darwin-x64/release-artifacts-manifest.json`
+- `win32-x64/release-artifacts-manifest.json`
+
+Each manifest was inspected locally:
+- `gitCommit` exactly matches `6e64151ee1108c99353b2cbedf8d1720604c1a28`;
+- `workingTreeDirty=false`, `dirtyFileCount=0`;
+- `buildStatus=LOCAL_UNRELEASED_WORKTREE_BUILD`;
+- installer and update tarball SHA-256 and byte sizes are present;
+- package manifest contains no signing, signature, trusted-key, or authenticity fields;
+- each manifest contains absolute ephemeral GitHub runner paths, not a portable package download location.
+- Installer tarball sizes are approximately 463–468 MB; update tarball sizes are approximately 463–468 MB. The actual tarballs are not present in the downloaded CI artifact.
+
+### Interpretation and decision
+
+- The CI proves cross-target package construction and integrity checks. It does not provide distributable installer/update payloads, publisher authenticity, a signed release manifest, or end-user update delivery.
+- Keeping unsigned packages in ephemeral runner storage is the correct containment boundary while the Production signing trust root and signing ceremony remain unprovisioned. Do not change this workflow to upload or publish unsigned installers.
+- The three manifest-only artifacts are useful audit evidence but cannot be treated as downloadable installers or update packages.
+- No key was generated, no signing operation was performed, no installer was published, and no Production setting or data was changed.
+- The artifact ZIP inspection was performed from the downloaded CI artifact in the working container; the ZIP contained exactly three JSON manifests and no tarballs.
+
+### Next gate
+
+1. Define owner-approved release signing authority, protected key custody/HSM or equivalent, key ID, bootstrap trust anchor, rotation, revocation, emergency recovery and release authorization.
+2. Implement signing of package manifests and detached installer/update artifact signatures only after that policy is approved.
+3. Upload signed installer/update payloads and signatures as immutable versioned release artifacts only after verification and release approval.
+4. Wire the real installer/update acquisition and activation path to a fail-closed trusted signature verifier; keep SHA-256 as integrity verification, never publisher authentication.
+5. Add CI assertions that the release candidate cannot be marked distributable unless signatures, trusted key identity, target/version binding and artifact hashes all verify.
+
+WP09C remains PARTIAL. The missing publisher trust root and release-signing ownership are governance blockers; no arbitrary key or silent trust bootstrap is acceptable.
