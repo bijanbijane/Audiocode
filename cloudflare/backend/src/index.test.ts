@@ -5,13 +5,23 @@ import worker, { verifyAccessToken, type Env } from './index';
 interface User { user_id: string; email: string; password_hash: string; status: string }
 function harness() {
   const users = new Map<string, User>();
+  const batchQueries: string[][] = [];
+  let batchLeaseRow: Record<string, unknown> | null = {
+    licenseId: 'lease-test-001',
+    userId: 'usr_test',
+    planTier: 'PRO_MONTHLY',
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    deviceFingerprintHash: 'a'.repeat(64),
+  };
   const pair = crypto.generateKeyPairSync('ed25519');
   const privatePem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const publicPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const env: Env = {
-    DB: { prepare(query: string) {
+    DB: {
+      prepare(query: string) {
       let values: unknown[] = [];
       return {
+        query,
         bind(...args: unknown[]) { values = args; return this; },
         async run() {
           if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run');
@@ -27,18 +37,35 @@ function harness() {
           return (found ? { ...found } : null) as T | null;
         },
       };
-    } },
+    },
+    async batch(statements) {
+      batchQueries.push(statements.map((statement) => (statement as unknown as { query: string }).query));
+      return statements.map((_statement, index) => index === 4
+        ? { success: true, results: batchLeaseRow ? [batchLeaseRow] : [] }
+        : { success: true, meta: { changes: 1 } });
+    },
+    },
     AUTH_RATE_LIMITER: { async limit() { return { success: true }; } },
     ED25519_PRIVATE_KEY_PEM: privatePem, ED25519_PUBLIC_KEY_PEM: publicPem,
     ED25519_KEY_ID: 'test-ed25519-v1', ED25519_KEY_VERSION: '1',
   };
-  return { env, users, publicPem };
+  return {
+    env, users, publicPem, privatePem, batchQueries,
+    setBatchLeaseRow(row: Record<string, unknown> | null) { batchLeaseRow = row; },
+  };
 }
-function post(path: string, body: unknown) {
+function post(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
   return new Request(`https://worker.test${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10', ...extraHeaders },
     body: JSON.stringify(body),
   });
+}
+function signedToken(privatePem: string, sub = 'usr_test'): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const payload = Buffer.from(JSON.stringify({ sub, email: 'test@example.com', iat: now, exp: now + 3600 })).toString('base64url');
+  const input = `${header}.${payload}`;
+  return `${input}.${crypto.sign(null, Buffer.from(input), crypto.createPrivateKey(privatePem)).toString('base64url')}`;
 }
 test('registration retains legacy scrypt storage and EdDSA JWT claims', async () => {
   const { env, users, publicPem } = harness();
@@ -78,4 +105,66 @@ test('public key discovery rejects mismatched signing keys', async () => {
 });
 test('health is independent of secrets and D1', async () => {
   assert.equal((await worker.fetch(new Request('https://worker.test/healthz'), {} as Env)).status, 200);
+});
+
+test('offline lease issuance preserves the legacy signed envelope and batches seat enforcement atomically', async () => {
+  const { env, publicPem, privatePem, batchQueries } = harness();
+  const token = signedToken(privatePem);
+  const response = await worker.fetch(post('/api/v1/license/lease', {
+    deviceFingerprintHash: 'a'.repeat(64),
+    displayName: 'AudioCode Studio',
+  }, { Authorization: `Bearer ${token}` }), env);
+  assert.equal(response.status, 200);
+  const envelope = await response.json() as {
+    payload: { licenseId: string; userId: string; planTier: string; plan: string; offlineGraceExpiresAtUnixSec: number; subscriptionExpiresAtUnixSec: number };
+    payloadBase64: string; payloadCanonicalBase64: string; signatureBase64: string;
+    ed25519SignatureHex: string; algorithm: string; keyVersion: number; keyId: string;
+  };
+  assert.equal(envelope.algorithm, 'Ed25519');
+  assert.equal(envelope.keyVersion, 1);
+  assert.equal(envelope.keyId, 'test-ed25519-v1');
+  assert.equal(envelope.payload.userId, 'usr_test');
+  assert.equal(envelope.payload.planTier, 'PRO_MONTHLY');
+  assert.equal(envelope.payload.plan, 'PRO');
+  assert.equal(envelope.payload.offlineGraceExpiresAtUnixSec, envelope.payload.subscriptionExpiresAtUnixSec);
+  assert.equal(envelope.payloadBase64, envelope.payloadCanonicalBase64);
+  assert.equal(envelope.ed25519SignatureHex, Buffer.from(envelope.signatureBase64, 'base64').toString('hex'));
+  assert.equal(crypto.verify(null, Buffer.from(envelope.payloadBase64), crypto.createPublicKey(publicPem), Buffer.from(envelope.signatureBase64, 'base64')), true);
+  assert.equal(batchQueries.length, 1);
+  assert.equal(batchQueries[0].length, 5);
+  assert.match(batchQueries[0][0], /UPDATE offline_license_leases[\s\S]*LIMIT COALESCE/);
+  assert.match(batchQueries[0][0], /COUNT\(DISTINCT lower\(active\.device_fingerprint_hash\)\)/);
+  assert.match(batchQueries[0][1], /UPDATE device_seats/);
+  assert.match(batchQueries[0][2], /ON CONFLICT\(user_id, device_fingerprint_hash\) DO UPDATE/);
+  assert.match(batchQueries[0][3], /INSERT INTO offline_license_leases/);
+});
+
+test('offline lease route requires a valid bearer token and binds ownership to its subject', async () => {
+  const { env, privatePem, batchQueries } = harness();
+  const noToken = await worker.fetch(post('/api/v1/license/lease', { deviceFingerprintHash: 'a'.repeat(64) }), env);
+  assert.equal(noToken.status, 401);
+  const mismatch = await worker.fetch(post('/api/v1/license/lease', {
+    userId: 'usr_other', deviceFingerprintHash: 'a'.repeat(64),
+  }, { Authorization: `Bearer ${signedToken(privatePem)}` }), env);
+  assert.equal(mismatch.status, 403);
+  assert.equal(batchQueries.length, 0);
+});
+
+test('offline lease route rejects legacy fingerprint hash mismatch before D1 writes', async () => {
+  const { env, privatePem, batchQueries } = harness();
+  const response = await worker.fetch(post('/api/v1/license/lease', {
+    deviceFingerprintHash: 'a'.repeat(64), deviceFingerprint: 'unrelated-device-fingerprint',
+  }, { Authorization: `Bearer ${signedToken(privatePem)}` }), env);
+  assert.equal(response.status, 403);
+  assert.equal(batchQueries.length, 0);
+});
+
+test('offline lease route fails closed when no active subscription is returned', async () => {
+  const { env, privatePem, batchQueries, setBatchLeaseRow } = harness();
+  setBatchLeaseRow(null);
+  const response = await worker.fetch(post('/api/v1/license/lease', {
+    deviceFingerprintHash: 'a'.repeat(64),
+  }, { Authorization: `Bearer ${signedToken(privatePem)}` }), env);
+  assert.equal(response.status, 403);
+  assert.equal(batchQueries.length, 1);
 });
