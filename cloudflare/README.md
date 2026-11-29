@@ -79,3 +79,10 @@ per-user idempotency, validated checkout-reference persistence, exact raw-body
 SHA-256 support, and atomic webhook-event/order/subscription reconciliation.
 It exposes no routes and is not enabled in a Worker yet. Refund events remain
 fail-closed until refund/dispute policy is approved.
+
+
+## Backend Worker source foundation
+
+A Worker-compatible backend source foundation now lives in backend/. It ports account registration/login to D1 while retaining the legacy scrypt password-hash format and EdDSA JWT shape. It also exposes public-key discovery only after validating the configured signing key pair.
+
+The Worker is not deployed. Authentication remains fail-closed until a Cloudflare Rate Limiting binding and the existing production Ed25519 key material/key identifier are provisioned. Protected license routes, payment, model catalog, telemetry, and error reporting are not yet ported. See backend/README.md for exact gates and limitations.
