@@ -64,3 +64,10 @@ In particular:
 The Worker entrypoints and bindings must preserve authentication, payment,
 and license contracts before production traffic is routed to them. A health-only
 or unauthenticated telemetry Worker is not a production-ready platform API.
+
+
+## Payment provider foundation
+
+The provider-neutral payment boundary is documented in `payment/README.md` and typed in `payment/provider-contract.ts`. No provider has been selected or enabled. The contract requires raw-body webhook verification, order reconciliation against server-owned amount/currency/plan facts, event idempotency, and atomic entitlement updates.
+
+The existing D1 `payment_orders` and `payment_webhook_events` tables are the initial provider-neutral ledger. No provider-specific schema or Production migration is required yet. Checkout and webhook endpoints remain disabled until a concrete provider adapter, official signature contract, sandbox tests, and required Worker secrets are configured.
