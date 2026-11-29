@@ -23,7 +23,7 @@ export interface Env {
 interface UserRow { readonly user_id: string; readonly email: string; readonly password_hash: string; readonly status: string }
 interface JwtClaims { readonly sub: string; readonly email: string; readonly iat: number; readonly exp: number }
 const MAX_BODY_BYTES = 8 * 1024;
-const EMAIL_PATTERN = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SCRYPT_HASH_PATTERN = /^([a-f0-9]{32}):([a-f0-9]{128})$/i;
 function json(payload: unknown, status = 200): Response {
   return Response.json(payload, { status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
