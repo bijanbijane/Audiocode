@@ -12,7 +12,7 @@ Status: source foundation implemented; not deployed and not connected to product
 - Legacy EdDSA JWT header and claims: alg=EdDSA, typ=JWT, sub, email, iat, exp.
 - Public-key discovery validates the configured Ed25519 private/public key pair before returning SPKI, key ID and version.
 - Accepts direct API paths and the existing /platform-api prefix.
-- Auth endpoints fail closed unless a Cloudflare Rate Limiting binding is configured.
+- Auth endpoints fail closed unless a Cloudflare Rate Limiting binding is configured. Login is throttled independently by source IP and by a SHA-256 digest of the normalized email, reducing distributed password-guessing against a single account without placing raw email addresses in rate-limit keys.
 - Health endpoint exposes no secrets or account data.
 - JSON request bodies are streamed with an 8 KiB hard cap; oversized or malformed UTF-8 bodies are rejected before D1 writes.
 - Registration and login accept only `email` and `password`; email values are bounded to 254 characters. Offline-license requests accept only the documented identity-compatibility, device-fingerprint, and optional display-name fields; unknown properties and display names over 128 characters are rejected before D1 writes.
