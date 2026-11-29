@@ -65,7 +65,9 @@ export default {
     if (request.method === 'GET' && url.pathname === '/healthz') {
       return json({ service: 'audiocode-frontend', status: 'ok' });
     }
-    if (url.pathname.startsWith('/ort/') && url.pathname.endsWith('.wasm')) {
+    const isOrtWasmPath = url.pathname.startsWith('/ort/') ||
+      (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));
+    if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
       return serveCompressedWasm(request, env);
     }
     if (isPlatformApiPath(url.pathname)) {
