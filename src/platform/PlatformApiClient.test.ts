@@ -249,3 +249,48 @@ test('telemetry validation rejects invalid event values before network access', 
   }), /PLATFORM_API_SANITIZED_ERROR_FIELDS_INVALID/);
   assert.equal(calls, 0);
 });
+
+
+test('usage telemetry applies bounded defaults and rejects malformed client metadata', async () => {
+  let capturedBody: Record<string, unknown> | undefined;
+  const client = new PlatformApiClient({
+    fetchImpl: async (_input, init) => {
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ eventId: 'evt-defaults', accepted: true, duplicate: false }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+
+  await client.recordUsageEvent('token', {
+    eventType: 'APP_LAUNCH',
+    idempotencyKey: 'app-launch-session-01',
+    appVersion: '1.0.0',
+    platform: 'linux-x64',
+  });
+  assert.equal(capturedBody?.quantity, 1);
+  assert.equal(capturedBody?.durationMs, null);
+
+  let calls = 0;
+  const rejectingClient = new PlatformApiClient({
+    fetchImpl: async () => {
+      calls++;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.throws(() => rejectingClient.recordUsageEvent('token', {
+    eventType: 'APP_LAUNCH',
+    idempotencyKey: 'app-launch-session-02',
+    appVersion: '1.0.0/../../private',
+    platform: 'linux-x64',
+  }), /PLATFORM_API_USAGE_CLIENT_METADATA_INVALID/);
+  assert.throws(() => rejectingClient.recordUsageEvent('token', {
+    eventType: 'APP_LAUNCH',
+    idempotencyKey: 'app-launch-session-03',
+    quantity: 1001,
+    appVersion: '1.0.0',
+    platform: 'linux-x64',
+  }), /PLATFORM_API_USAGE_QUANTITY_INVALID/);
+  assert.equal(calls, 0);
+});
