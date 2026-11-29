@@ -292,7 +292,7 @@ export class BackendAuthAndPaymentService {
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded) ||
         typeof decoded.sub !== 'string' || decoded.sub.length === 0 || decoded.sub.length > 128 ||
         typeof decoded.email !== 'string' || decoded.email.length > 254 ||
-        !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(decoded.email) ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(decoded.email) ||
         typeof decoded.iat !== 'number' || !Number.isSafeInteger(decoded.iat) ||
         typeof decoded.exp !== 'number' || !Number.isSafeInteger(decoded.exp) ||
         decoded.exp <= decoded.iat || decoded.iat > nowSec ||
