@@ -1,0 +1,27 @@
+# AudioCode Cloudflare Frontend Worker
+
+Status: source and Wrangler configuration prepared; not created or deployed.
+
+## Responsibilities
+
+- Serve the existing Vite production build from the repository root `dist/` using Cloudflare Workers Static Assets.
+- Use SPA fallback for client-side routes.
+- Route same-origin `/platform-api/*` requests through the `BACKEND` service binding to `audiocode-backend`, preserving the public prefix. The backend Worker normalizes it.
+- Keep all audio processing, project files, model files and transcripts in the local browser/desktop runtime. This Worker only serves static application assets and forwards platform API requests.
+
+## Build and deployment prerequisites
+
+1. Build the web application from the repository root with `npm run build`; Vite emits `dist/`, including the release manifest and self-hosted ONNX Runtime assets.
+2. Create/deploy `audiocode-backend` first and provision its required D1, Rate Limiting and existing Ed25519 bindings/secrets.
+3. Deploy this Worker with the `BACKEND` service binding resolving to `audiocode-backend`.
+4. Configure the production custom domain/route only after explicit deployment approval.
+
+Wrangler resolves `assets.directory = "../../dist"` relative to this file. No user uploads or application data are written to Cloudflare storage.
+
+## Security headers
+
+The Worker adds COOP `same-origin`, COEP `credentialless`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and a strict referrer policy. COOP/COEP preserve the cross-origin-isolation requirements used by the local WebAssembly/worker runtime.
+
+## Validation
+
+The Node test suite covers service-binding proxy preservation, static asset fallback, health isolation and backend-unavailable behavior. It does not replace a Wrangler dry-run or a production browser smoke test. No Worker has been published.
