@@ -25,6 +25,36 @@ function json(payload: unknown, status = 200): Response {
     headers: { 'Cache-Control': 'no-store' },
   }));
 }
+
+async function serveCompressedWasm(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return json({ error: 'WASM_ASSET_METHOD_NOT_ALLOWED' }, 405);
+  }
+  const url = new URL(request.url);
+  const compressedUrl = new URL(url.pathname + '.gz' + url.search, url.origin);
+  try {
+    const compressed = await env.ASSETS.fetch(new Request(compressedUrl, {
+      method: request.method,
+      headers: request.headers,
+    }));
+    const contentType = compressed.headers.get('Content-Type') ?? '';
+    if (!compressed.ok || contentType.toLowerCase().includes('text/html')) {
+      return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
+    }
+    const headers = new Headers(compressed.headers);
+    headers.set('Content-Type', 'application/wasm');
+    headers.set('Content-Encoding', 'gzip');
+    headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+    return withSecurityHeaders(new Response(request.method === 'HEAD' ? null : compressed.body, {
+      status: compressed.status,
+      statusText: compressed.statusText,
+      headers,
+    }));
+  } catch {
+    return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
+  }
+}
+
 function isPlatformApiPath(pathname: string): boolean {
   return pathname === '/platform-api' || pathname.startsWith('/platform-api/');
 }
@@ -34,6 +64,9 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/healthz') {
       return json({ service: 'audiocode-frontend', status: 'ok' });
+    }
+    if (url.pathname.startsWith('/ort/') && url.pathname.endsWith('.wasm')) {
+      return serveCompressedWasm(request, env);
     }
     if (isPlatformApiPath(url.pathname)) {
       try {
