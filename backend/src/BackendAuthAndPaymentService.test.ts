@@ -11,7 +11,7 @@ describe('Section 103: BackendAuthAndPaymentService (scrypt + EdDSA JWT + Idempo
     const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const hmacSecret = 'test_zarinpal_webhook_secret_key_2026';
 
-    const users = new Map<string, { id: string; password_hash: string; status: string }>();
+    const users = new Map<string, { id: string; email: string; password_hash: string; status: string }>();
     const seenTransactions = new Set<string>();
     let subscriptionInsertCount = 0;
 
@@ -22,12 +22,16 @@ describe('Section 103: BackendAuthAndPaymentService (scrypt + EdDSA JWT + Idempo
           const hash = String(params[1]);
           if (users.has(email)) throw new Error('UNIQUE_VIOLATION');
           const id = 'usr_103';
-          users.set(email, { id, password_hash: hash, status: 'ACTIVE' });
+          users.set(email, { id, email, password_hash: hash, status: 'ACTIVE' });
           return { rows: [{ id } as unknown as TRow], rowCount: 1 };
         }
         if (sql.includes('SELECT id, password_hash, status FROM users')) {
           const u = users.get(String(params[0]));
           return { rows: u ? ([u] as unknown as TRow[]) : [], rowCount: u ? 1 : 0 };
+        }
+        if (sql.includes('SELECT id, email, status FROM users')) {
+          const u = [...users.values()].find((user) => user.id === String(params[0]));
+          return { rows: u ? ([{ id: u.id, email: u.email, status: u.status }] as unknown as TRow[]) : [], rowCount: u ? 1 : 0 };
         }
         if (sql.includes('INSERT INTO payment_transactions')) {
           const key = `${params[1]}:${params[2]}`;
@@ -46,8 +50,9 @@ describe('Section 103: BackendAuthAndPaymentService (scrypt + EdDSA JWT + Idempo
     };
 
     const postRoutes = new Map<string, (req: any, reply: FastifyReplyLike) => Promise<unknown>>();
+    const getRoutes = new Map<string, (req: any, reply: FastifyReplyLike) => Promise<unknown>>();
     const mockFastify: FastifyInstanceLike = {
-      get() {},
+      get(url, handler) { getRoutes.set(url, handler); },
       post(url, handler) {
         postRoutes.set(url, handler);
       },
@@ -100,7 +105,20 @@ describe('Section 103: BackendAuthAndPaymentService (scrypt + EdDSA JWT + Idempo
     assert.equal(loginRep.getStatus(), 200);
     assert.equal(loginRep.getPayload().userId, 'usr_103');
 
-    // 3. Process payment webhook twice (idempotency check)
+    // 3. Read the authenticated account profile without exposing password hashes.
+    const meRep = makeReply();
+    await getRoutes.get('/api/v1/auth/me')!(
+      { headers: { authorization: `Bearer ${token}` } },
+      meRep.reply,
+    );
+    assert.equal(meRep.getStatus(), 200);
+    assert.deepEqual(meRep.getPayload(), { userId: 'usr_103', email: 'editor@studio.ir', status: 'ACTIVE' });
+
+    const unauthorizedMeRep = makeReply();
+    await getRoutes.get('/api/v1/auth/me')!({ headers: {} }, unauthorizedMeRep.reply);
+    assert.equal(unauthorizedMeRep.getStatus(), 401);
+
+    // 4. Process payment webhook twice (idempotency check)
     const webhookBody = {
       gatewayName: 'ZARINPAL',
       gatewayTxId: 'A00000000000000000000000000123456',
