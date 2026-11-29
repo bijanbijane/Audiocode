@@ -2,9 +2,9 @@ name: AVAPARDAZ Quality & Release Gates (AVP-P0-005 / AVP-P0-006 / AVP-P0-007)
 
 on:
   push:
-    branches: [main, master, codex/avapardaz-audio-engines]
+    branches: [main, master, codex/avapardaz-audio-engines, docs/r0-baseline-audit-2026-11-27, feat/r6-target-specific-release-packaging, integration/r6-wp08-reconciled-2026-11-29]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, docs/r0-baseline-audit-2026-11-27]
   workflow_dispatch:
 
 permissions:
@@ -79,6 +79,7 @@ jobs:
             src/workflow/CanonicalProjectWorkflowAndDsp.test.ts \
             src/asr-core/PersianLinguisticCorrectionAndLexical.test.ts \
             src/host-bridge/companion/__tests__/CompanionProductionIpcAndCep.test.ts \
+            src/host-bridge/companion/__tests__/CompanionJobResultHttpIntegration.test.ts \
             src/security/ArchitectureAndSecurityGuardrails.test.ts \
             src/host-bridge/companion/__tests__/LocalCompanionAndSecurity.test.ts \
             src/workflow/StudioWorkflowController.pass4.test.ts
@@ -95,15 +96,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Setup Bun for lockfile security audit
+        uses: oven-sh/setup-bun@v2
       - name: Verify Adobe Audition CEP manifest & CSP hygiene
         run: |
           test -f packages/audition-cep-plugin/CSXS/manifest.xml
           grep -q "AUDT" packages/audition-cep-plugin/CSXS/manifest.xml
           grep -q "Content-Security-Policy" packages/audition-cep-plugin/client/index.html
-      - name: Check lockfile / dependency audit availability
-        run: |
-          if [ -f package-lock.json ]; then
-            npm audit --audit-level=high
-          else
-            echo "::warning::Repository uses bun.lock; npm audit cannot audit this lockfile. Add a Bun-lockfile-compatible advisory scan before release."
-          fi
+      - name: Audit resolved Bun dependencies for high and critical advisories
+        run: bun audit --audit-level=high
