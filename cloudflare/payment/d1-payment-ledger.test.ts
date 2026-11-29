@@ -5,6 +5,7 @@ import {
   type D1Database,
   type D1PreparedStatement,
   type D1RunResult,
+  type D1BatchResult,
 } from './d1-payment-ledger';
 
 class Statement implements D1PreparedStatement {
@@ -30,7 +31,7 @@ class FakeD1 implements D1Database {
   eventStatus: 'RECEIVED' | 'APPLIED' | 'REJECTED' | null = null;
   seen = new Set<string>();
   prepare(sql: string): D1PreparedStatement { return new Statement(sql, [], this); }
-  async batch(statements: D1PreparedStatement[]): Promise<D1RunResult[]> {
+  async batch(statements: D1PreparedStatement[]): Promise<D1BatchResult[]> {
     // This fake exercises the service's idempotency contract, not SQLite syntax.
     const isDuplicate = this.seen.has('provider:event-1');
     this.seen.add('provider:event-1');
