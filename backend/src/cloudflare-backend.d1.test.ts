@@ -39,7 +39,7 @@ async function createHarness() {
     for (const file of ['0001_platform_core.sql', '0002_license_seat_index.sql']) {
     const sql = await readFile(new URL(`../../cloudflare/migrations/${file}`, import.meta.url), 'utf8');
     // Strip full-line SQL comments before splitting: comments may contain semicolons.
-    const executableSql = sql.replace(/^\s*--.*$/gm, '');
+    const executableSql = sql.split('\n').filter((line) => !line.trimStart().startsWith('--')).join('\n');
     for (const statement of executableSql.split(';').map((part) => part.trim()).filter(Boolean)) {
       const result = await withTimeout(`D1 migration ${file}`, db.prepare(statement).run());
       assert.equal((result as { success: boolean }).success, true, `migration statement failed: ${statement.slice(0, 80)}`);
