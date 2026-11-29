@@ -199,3 +199,102 @@ test('D1 rolls back lease revocation and seat changes when lease insertion fails
     await mf.dispose();
   }
 });
+
+test('usage events are authenticated, idempotent and store only allowlisted metrics', async () => {
+  const { mf, db, env } = await createHarness();
+  try {
+    const account = await register(env);
+    const event = {
+      eventType: 'TRANSCRIPTION_COMPLETED',
+      idempotencyKey: 'usage-event-0001',
+      quantity: 1,
+      durationMs: 120_000,
+      appVersion: '1.4.0',
+      platform: 'WINDOWS',
+    };
+    const send = (body: unknown, token = account.accessToken) => worker.fetch(new Request('https://worker.test/api/v1/usage/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.21', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    }), env);
+    const first = await withTimeout('first usage event', send(event));
+    assert.equal(first.status, 201);
+    const firstBody = await first.json() as { eventId: string; duplicate: boolean };
+    assert.equal(firstBody.duplicate, false);
+
+    const duplicate = await withTimeout('duplicate usage event', send(event));
+    assert.equal(duplicate.status, 200);
+    const duplicateBody = await duplicate.json() as { eventId: string; duplicate: boolean };
+    assert.equal(duplicateBody.eventId, firstBody.eventId);
+    assert.equal(duplicateBody.duplicate, true);
+
+    const conflict = await withTimeout('idempotency conflict', send({ ...event, quantity: 2 }));
+    assert.equal(conflict.status, 409);
+    const unapproved = await withTimeout('reject transcript field', send({ ...event, transcript: 'private transcript text' }));
+    assert.equal(unapproved.status, 400);
+    const unauthenticated = await withTimeout('reject unauthenticated usage', send(event, ''));
+    assert.equal(unauthenticated.status, 401);
+
+    const rows = await withTimeout('read usage ledger', db.prepare(`
+      SELECT event_id, event_type, quantity, duration_ms, app_version, platform
+      FROM usage_events WHERE user_id = ?
+    `).bind(account.userId).all<{ event_id: string; event_type: string; quantity: number; duration_ms: number; app_version: string; platform: string }>());
+    const stored = (rows as { results: Array<{ event_id: string; event_type: string; quantity: number; duration_ms: number; app_version: string; platform: string }> }).results;
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].event_type, 'TRANSCRIPTION_COMPLETED');
+    assert.equal(stored[0].quantity, 1);
+    assert.equal(stored[0].duration_ms, 120_000);
+    assert.equal(stored[0].app_version, '1.4.0');
+    assert.equal(stored[0].platform, 'WINDOWS');
+  } finally {
+    await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
+  }
+});
+
+test('error reports reject raw stack/message fields and persist only generated sanitized metadata', async () => {
+  const { mf, db, env } = await createHarness();
+  try {
+    const account = await register(env);
+    const report = {
+      errorCode: 'ASR_MODEL_LOAD_FAILED',
+      component: 'LocalASR',
+      severity: 'ERROR',
+      appVersion: '1.4.0',
+      platform: 'WINDOWS',
+    };
+    const send = (body: unknown) => worker.fetch(new Request('https://worker.test/api/v1/errors/report', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.22',
+        Authorization: `Bearer ${account.accessToken}`,
+      },
+      body: JSON.stringify(body),
+    }), env);
+    const unsafe = await withTimeout('reject raw error content', send({
+      ...report, message: 'C:/Users/Person/private/project.wav', stackTrace: 'raw stack trace',
+    }));
+    assert.equal(unsafe.status, 400);
+
+    const response = await withTimeout('sanitized error report', send(report));
+    assert.equal(response.status, 201);
+    const result = await response.json() as { reportId: string; accepted: boolean };
+    assert.equal(result.accepted, true);
+
+    const stored = await withTimeout('read sanitized error report', db.prepare(`
+      SELECT error_code, component, severity, sanitized_message, fingerprint
+      FROM error_reports WHERE report_id = ?
+    `).bind(result.reportId).first<{ error_code: string; component: string; severity: string; sanitized_message: string; fingerprint: string }>());
+    const row = stored as { error_code: string; component: string; severity: string; sanitized_message: string; fingerprint: string } | null;
+    assert.ok(row);
+    assert.equal(row.error_code, 'ASR_MODEL_LOAD_FAILED');
+    assert.equal(row.component, 'LocalASR');
+    assert.equal(row.severity, 'ERROR');
+    assert.equal(row.sanitized_message, 'LocalASR reported ASR_MODEL_LOAD_FAILED');
+    assert.match(row.fingerprint, /^[a-f0-9]{64}$/);
+    assert.equal(row.sanitized_message.includes('C:/Users'), false);
+    assert.equal(row.sanitized_message.includes('raw stack trace'), false);
+  } finally {
+    await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
+  }
+});
