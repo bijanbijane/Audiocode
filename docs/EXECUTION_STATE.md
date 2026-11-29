@@ -133,3 +133,21 @@ Non-blocking observations from the production build:
 - R6-WP09C remains PARTIAL / trust-root owner-policy blocked. No key, signature, artifact publication, or Production configuration was changed.
 - Physical Windows 11/macOS 14/15 and Adobe Audition 25.x acceptance remains NOT RUN.
 - Next execution: obtain a content-complete main checkout or an equivalent testable source environment; design and process-kill-test a race-safe recovery-lock lease protocol before changing updater locking. In parallel, continue owner-independent R6 evidence work; do not invent a Production trust root.
+
+
+## Mainline continuation — 2026-11-29 — exact HEAD and terminal CI reconciliation
+
+This section is the current remote-state record and supersedes any earlier statement in this document that the latest documentation commit's push CI was pending or unavailable.
+
+- **Repository:** `bijanbijane/Audiocode` (public); default branch / only authorized development branch: `main`.
+- **Current observed main HEAD:** `dd93aa8a8585c976f7ccd25dad2b95cf8c1615cc` — `docs(state): record exact push CI and recovery lock findings`.
+- **Recent mainline sequence:** consolidation `c3b778b68c280b51c7417e9ae27de1fd5cfbed27`; reconciliation `79197820f1c43abb18d24df69c9b420961ad0785`, `b1f61935f66cb0265e5f15427eb6003015614b5d`, `6ecb602fda7539af25f94451001228f5b0c60c51`; R0 audit `ed3901ab73d652f5865a6ad6f3527737e984cbb3`; current execution-state update `dd93aa8a8585c976f7ccd25dad2b95cf8c1615cc`. No branch or worktree was created for this main-only continuation.
+- **Exact-SHA push CI for `dd93aa8`: PASS.** Raw GitHub Actions REST query filtered by exact `head_sha` returned:
+  - Architecture Governance, Reliability & Release Quality Gate — [run 46239726962](https://github.com/bijanbijane/Audiocode/actions/runs/46239726962): COMPLETED / SUCCESS. Core job completed frozen Bun install, Rust license/supply-chain audit, zero-circular-dependency check, SBOM generation, TypeScript compilation, Vitest integration/quality suites, unit/reliability/fault-injection tests, E2E quality gates, production bundle and release-manifest verification.
+  - AVAPARDAZ Quality & Release Gates — [run 46239726961](https://github.com/bijanbijane/Audiocode/actions/runs/46239726961): COMPLETED / SUCCESS. Level 1 lint/typecheck/build, Levels 2–4 real ORT/offline/DSP/workflow/linguistic/IPC/security suites, and Level 5 CEP packaging/supply-chain audit passed.
+  - Exact commit check-runs: 8 total — 4 SUCCESS, 4 SKIPPED, 0 FAILED, 0 IN_PROGRESS. Skipped: cross-target installer package build, native binary verification, native Sherpa provisioning, Koochik model provenance/license verification. These skips do not constitute cross-platform packaging or model-provenance acceptance.
+- **CI retrieval method:** use `GET /repos/{owner}/{repo}/actions/runs?head_sha=<SHA>` and `GET /repos/{owner}/{repo}/commits/<SHA>/check-runs`; the convenience workflow wrapper remains PR-trigger-only (Failure Registry FR-005).
+- **Working tree / local state:** no local checkout exists in this execution environment. The previously attempted clone failed before checkout due DNS resolution (`Could not resolve host: github.com`; FR-013). Local lint, tests and build are NOT RUN. Remote API reads and hosted CI are not a substitute for a local working-tree inspection.
+- **R6-WP09C:** PARTIAL. Production trust-root ownership/key custody and lifecycle, publisher-authenticated installer/update artifacts, exhaustive legacy updater production reachability, and physical platform acceptance remain open. No trust key, signing, publishing, deployment or Production setting was changed.
+- **Recovery-lock risk:** secondary `.update-operation-lock.recovery` has no owner lease. A process crash can leave it fail-closed; naive stale-PID check/rename has a race. Keep the current fail-closed behavior until a race-safe protocol and process-kill/concurrency regression can be tested in a content-complete checkout.
+- **Next safe action:** restore a content-complete `main` checkout in an environment with working DNS; then implement and test the recovery-lock lease protocol with crash/concurrency regressions. In parallel, prepare the owner decision packet for the remaining signing/trust-root lifecycle. Do not fabricate owner policy or promote skipped platform jobs to PASS.
