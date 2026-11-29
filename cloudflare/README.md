@@ -90,16 +90,16 @@ The Backend Worker is not deployed or connected to production traffic. Authentic
 
 ## Frontend Worker source foundation
 
-Added `cloudflare/frontend/` as a static-assets Worker for the existing Vite `dist/` output. It routes same-origin `/platform-api/*` traffic through a Cloudflare service binding to `audiocode-backend`, preserves the browser API prefix, and applies COOP/COEP and baseline security headers.
+Added `cloudflare/frontend/` as a static-assets Worker for the existing Vite `dist-cloudflare/` output. It routes same-origin `/platform-api/*` traffic through a Cloudflare service binding to `audiocode-backend`, preserves the browser API prefix, and applies COOP/COEP and baseline security headers.
 
 The Worker is not deployed. The Vite build must exist before publication, and the backend service must be deployed and have its required D1, Rate Limiting, and existing Ed25519 trust-root configuration first. See `cloudflare/frontend/README.md`.
 
 
 ### Local-only model build guard
 
-The Vite production build now scans the completed `dist/` output and fails if recognized model-weight formats or model binaries under model/weights directories are present. The Cloudflare frontend Worker can therefore publish the application shell and ONNX Runtime WASM/MJS runtime assets without silently bundling model weights. User audio, transcripts, project files, model weights and user data remain local.
+The Vite production build now scans the completed production output (`dist/` and `dist-cloudflare/`) and fails if recognized model-weight formats or model binaries under model/weights directories are present. The Cloudflare frontend Worker can therefore publish the application shell and ONNX Runtime WASM/MJS runtime assets without silently bundling model weights. User audio, transcripts, project files, model weights and user data remain local.
 
 
 ### ONNX Runtime asset-size adaptation
 
-Cloudflare Static Assets enforces a 25 MiB per-file limit. The Vite build now gzip-compresses ONNX Runtime WASM binaries, and the frontend Worker restores the original `.wasm` URL with the correct `Content-Encoding: gzip` response header. This keeps the runtime browser-compatible while keeping each stored static asset under the Workers upload limit; model weights remain excluded.
+Cloudflare Static Assets enforces a 25 MiB per-file limit. The dedicated `npm run build:cloudflare` output gzip-compresses ONNX Runtime WASM binaries into `dist-cloudflare/`, and the frontend Worker restores the original `.wasm` URL with the correct `Content-Encoding: gzip` response header. The ordinary `npm run build` output remains unchanged for non-Cloudflare targets. This keeps the runtime browser-compatible while keeping each stored static asset under the Workers upload limit; model weights remain excluded.
