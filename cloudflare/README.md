@@ -86,3 +86,10 @@ fail-closed until refund/dispute policy is approved.
 A Worker-compatible backend source foundation now lives in backend/. It ports account registration/login to D1 while retaining the legacy scrypt password-hash format and EdDSA JWT shape. It also exposes public-key discovery only after validating the configured signing key pair.
 
 The Worker is not deployed. Authentication remains fail-closed until a Cloudflare Rate Limiting binding and the existing production Ed25519 key material/key identifier are provisioned. Protected license routes, payment, model catalog, telemetry, and error reporting are not yet ported. See backend/README.md for exact gates and limitations.
+
+
+## Frontend Worker source foundation
+
+Added `cloudflare/frontend/` as a static-assets Worker for the existing Vite `dist/` output. It routes same-origin `/platform-api/*` traffic through a Cloudflare service binding to `audiocode-backend`, preserves the browser API prefix, and applies COOP/COEP and baseline security headers.
+
+The Worker is not deployed. The Vite build must exist before publication, and the backend service must be deployed and have its required D1, Rate Limiting, and existing Ed25519 trust-root configuration first. See `cloudflare/frontend/README.md`.
