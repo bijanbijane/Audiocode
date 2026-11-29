@@ -163,6 +163,26 @@ export default defineConfig(({mode}) => {
               fs.copyFileSync(sourcePath, path.join(distOrtDir, entry));
             }
           }
+          if (cloudflareStaticAssetsBuild) {
+            // Vite also emits a hashed copy of ORT WASM from the package's internal URL import.
+            // Compress that copy too and remove the oversized original; the Worker maps its URL.
+            const viteAssetsDir = path.resolve(resolvedBuildOutDir, 'assets');
+            if (fs.existsSync(viteAssetsDir)) {
+              for (const entry of fs.readdirSync(viteAssetsDir)) {
+                if (!entry.startsWith('ort-wasm') || !entry.endsWith('.wasm')) continue;
+                const sourcePath = path.join(viteAssetsDir, entry);
+                const compressed = gzipSync(fs.readFileSync(sourcePath), {level: 9});
+                const maxStaticAssetBytes = 24 * 1024 * 1024;
+                if (compressed.byteLength > maxStaticAssetBytes) {
+                  throw new Error(
+                    `Compressed bundled ONNX Runtime asset still exceeds the Cloudflare static asset budget: ${entry} (${compressed.byteLength} bytes)`,
+                  );
+                }
+                fs.writeFileSync(path.join(viteAssetsDir, `${entry}.gz`), compressed);
+                fs.unlinkSync(sourcePath);
+              }
+            }
+          }
         },
       },
       // Emits dist/release-manifest.json with real SHA-256 asset hashes and compatibility contract.
