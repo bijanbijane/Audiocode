@@ -15,6 +15,10 @@ on:
       - 'cloudflare/migrations/**'
       - 'src/platform/PlatformApiClient.ts'
       - 'src/platform/PlatformApiClient.test.ts'
+      - 'src/platform/PlatformSessionStore.ts'
+      - 'src/platform/PlatformSessionStore.test.ts'
+      - 'src/platform/PlatformAccountMenu.tsx'
+      - 'src/App.tsx'
       - '.github/workflows/platform-api-standalone.yml'
   push:
     branches: [main]
@@ -91,4 +95,4 @@ jobs:
         with:
           node-version: 22
       - name: Run PlatformApiClient privacy and routing tests
-        run: npx --yes tsx@4.21.0 --test src/platform/PlatformApiClient.test.ts
+        run: npx --yes tsx@4.21.0 --test src/platform/PlatformApiClient.test.ts src/platform/PlatformSessionStore.test.ts

@@ -150,9 +150,9 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 Official Cloudflare D1 pricing/limits documentation (pricing last updated 2026-10-30; limits last updated 2026-11-20) states:
 
 - Workers Free: 10 D1 databases/account, 500 MB maximum per database, 5 GB aggregate storage, 5 million rows read/day and 100,000 rows written/day.
-- Workers Paid: first 100,000 databases included, 25 billion rows read/month and 50 million rows written/month included, 5 GB storage included; additional databases above 100,000 cost $0.10/month each, and storage above the included amount is $0.75/GB-month. Query overages are separately metered.
+- Workers Paid pricing page: first 100,000 databases included, 25 billion rows read/month and 50 million rows written/month included, 5 GB storage included; additional databases above 100,000 cost $0.10/month each, and storage above the included amount is $0.75/GB-month. Query overages are separately metered. The separate D1 limits page currently lists a 50,000-database maximum for Workers Paid, so Cloudflare's pricing and operational-limit pages disagree on the paid database count; treat that ceiling as unresolved.
 - D1 has no compute charge while idle; query and storage usage determine billing. The staging database is small and currently has only schema/indexes plus no retained probe data.
-- The known account inventory had one D1 before staging and now has two, below the Free database-count limit and far below the Paid included database count. The connected account tool did not expose the account's actual Workers billing plan or aggregate D1 usage, so account-specific plan/usage billing is NOT VERIFIED. Do not interpret this as a billing-plan confirmation.
+- AudioCode-specific D1 inventory now contains one Production database and one isolated Staging database. The connected account tool did not expose the account's actual Workers billing plan or billable aggregate usage; account-wide database count is not reported here. Therefore account-specific plan/usage billing is NOT VERIFIED. Do not interpret this as a billing-plan confirmation.
 
 References: https://developers.cloudflare.com/d1/platform/pricing/ and https://developers.cloudflare.com/d1/platform/limits/.
 
