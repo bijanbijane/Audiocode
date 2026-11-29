@@ -13,6 +13,8 @@ on:
       - 'cloudflare/backend/**'
       - 'cloudflare/frontend/**'
       - 'cloudflare/migrations/**'
+      - 'src/platform/PlatformApiClient.ts'
+      - 'src/platform/PlatformApiClient.test.ts'
   push:
     branches: [main]
     paths:
@@ -25,6 +27,8 @@ on:
       - 'cloudflare/backend/**'
       - 'cloudflare/frontend/**'
       - 'cloudflare/migrations/**'
+      - 'src/platform/PlatformApiClient.ts'
+      - 'src/platform/PlatformApiClient.test.ts'
 
 permissions:
   contents: read
@@ -75,3 +79,14 @@ jobs:
             ci-logs/
           if-no-files-found: warn
           retention-days: 7
+
+  platform-client-contract:
+    name: Test browser-safe Platform API client contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run PlatformApiClient privacy and routing tests
+        run: npx --yes tsx@4.21.0 --test src/platform/PlatformApiClient.test.ts
