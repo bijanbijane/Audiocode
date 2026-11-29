@@ -93,3 +93,8 @@ The Worker is not deployed. Authentication remains fail-closed until a Cloudflar
 Added `cloudflare/frontend/` as a static-assets Worker for the existing Vite `dist/` output. It routes same-origin `/platform-api/*` traffic through a Cloudflare service binding to `audiocode-backend`, preserves the browser API prefix, and applies COOP/COEP and baseline security headers.
 
 The Worker is not deployed. The Vite build must exist before publication, and the backend service must be deployed and have its required D1, Rate Limiting, and existing Ed25519 trust-root configuration first. See `cloudflare/frontend/README.md`.
+
+
+### Local-only model build guard
+
+The Vite production build now scans the completed `dist/` output and fails if recognized model-weight formats or model binaries under model/weights directories are present. The Cloudflare frontend Worker can therefore publish the application shell and ONNX Runtime WASM/MJS runtime assets without silently bundling model weights. User audio, transcripts, project files, model weights and user data remain local.
