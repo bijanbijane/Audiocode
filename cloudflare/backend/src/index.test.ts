@@ -59,10 +59,10 @@ function post(path: string, body: unknown, extraHeaders: Record<string, string> 
     body: JSON.stringify(body),
   });
 }
-function signedToken(privatePem: string, sub = 'usr_test'): string {
+function signedToken(privatePem: string, sub = 'usr_test', exp?: number): string {
   const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
-  const payload = Buffer.from(JSON.stringify({ sub, email: 'test@example.com', iat: now, exp: now + 3600 })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub, email: 'test@example.com', iat: now, exp: exp ?? now + 3600 })).toString('base64url');
   const input = `${header}.${payload}`;
   return `${input}.${crypto.sign(null, Buffer.from(input), crypto.createPrivateKey(privatePem)).toString('base64url')}`;
 }
@@ -190,3 +190,12 @@ test('request bodies larger than the limit are rejected without creating an acco
   assert.equal(users.size, 0);
 });
 
+
+test('JWT expiration is exclusive at the exp boundary', () => {
+  const { publicPem, privatePem } = harness();
+  const expiredAtBoundary = signedToken(privatePem, 'usr_test', 1_800_000_000);
+  assert.throws(
+    () => verifyAccessToken(expiredAtBoundary, publicPem, 1_800_000_000),
+    /JWT_EXPIRED/,
+  );
+});
