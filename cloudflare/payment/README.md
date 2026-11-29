@@ -54,3 +54,21 @@ The following remain intentionally disabled until provider selection and impleme
 - Production provider secrets and live transactions.
 
 A provider selection must establish supported merchant country, settlement currency, subscription/recurring support (if needed), refund/dispute semantics, webhook signature/retry behavior, API availability, and test/sandbox facilities. No provider-specific behavior is assumed by this foundation.
+
+
+## D1 ledger implementation
+
+The provider-independent persistence layer is implemented in `d1-payment-ledger.ts`.
+
+- `createPendingOrder` accepts an authenticated user ID supplied by the Worker auth layer, server-generated order ID, server-owned plan/amount/currency/provider, idempotency key, and expiry. It inserts only for an ACTIVE user and returns the existing order for a repeated key only when the commercial facts match exactly.
+- `attachCheckoutSession` persists the provider checkout reference only while the order is PENDING. Checkout URLs must be HTTPS, contain no embedded credentials, and have a future session expiry. The URL itself is not persisted in D1.
+- `sha256Hex` computes the digest over the exact raw webhook bytes; the provider adapter remains responsible for cryptographic signature verification before normalization.
+- `processVerifiedEvent` rechecks the verified event against the stored order and uses a single D1 `batch()` transaction to claim the unique provider event, expire stale orders, transition the order, create the entitlement, and finalize the event record.
+- Each paid order maps to a deterministic `sub_<orderId>` subscription ID. This prevents a second distinct success notification for the same order from creating a second entitlement. A later distinct order extends from the latest future active subscription end, using a server-supplied duration policy.
+- Refund events fail closed with `PAYMENT_REFUND_POLICY_NOT_CONFIGURED`; no entitlement is revoked until full/partial refund and dispute rules are explicitly specified.
+
+The ledger exposes no HTTP routes and does not create a checkout session by itself. Worker composition must authenticate the caller, derive the price and plan from a server-owned catalog, select a configured provider adapter, verify raw webhook bytes, apply rate limits, and map internal errors to sanitized responses.
+
+### Validation
+
+The payment ledger source and its tests are included in `backend/tsconfig.json` and the existing `backend` test command so the current Platform API CI workflow typechecks and runs the provider-independent ledger tests. The test fake validates fail-closed and input-validation behavior; it is not a substitute for D1 SQLite integration tests against a real local D1 emulator.
