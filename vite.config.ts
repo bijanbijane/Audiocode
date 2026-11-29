@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import {gzipSync} from 'node:zlib';
 import {defineConfig} from 'vite';
 
 function collectDistAssets(baseDir: string, currentDir: string): Array<{path: string; bytes: number; sha256: string}> {
@@ -139,8 +140,21 @@ export default defineConfig(({mode}) => {
           }
           fs.mkdirSync(distOrtDir, {recursive: true});
           for (const entry of fs.readdirSync(ortDistDir)) {
-            if (entry.startsWith('ort-wasm') && (entry.endsWith('.wasm') || entry.endsWith('.mjs'))) {
-              fs.copyFileSync(path.join(ortDistDir, entry), path.join(distOrtDir, entry));
+            if (!entry.startsWith('ort-wasm')) continue;
+            const sourcePath = path.join(ortDistDir, entry);
+            if (entry.endsWith('.wasm')) {
+              // Workers Static Assets has a 25 MiB per-file limit. Ship gzip-compressed
+              // WASM bytes and let the frontend Worker restore Content-Encoding: gzip.
+              const compressed = gzipSync(fs.readFileSync(sourcePath), {level: 9});
+              const maxStaticAssetBytes = 24 * 1024 * 1024;
+              if (compressed.byteLength > maxStaticAssetBytes) {
+                throw new Error(
+                  `Compressed ONNX Runtime asset still exceeds the Cloudflare static asset budget: ${entry} (${compressed.byteLength} bytes)`,
+                );
+              }
+              fs.writeFileSync(path.join(distOrtDir, `${entry}.gz`), compressed);
+            } else if (entry.endsWith('.mjs')) {
+              fs.copyFileSync(sourcePath, path.join(distOrtDir, entry));
             }
           }
         },
