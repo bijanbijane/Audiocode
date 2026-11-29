@@ -77,3 +77,9 @@ A separate Worker named `audiocode-backend-staging` is deployed with the isolate
 The current deployed module is `staging-bootstrap.js`, not this full TypeScript backend. It exposes only `GET /healthz` and runs `SELECT 1` through the D1 binding. It intentionally does not expose authentication or data-write routes. The full `src/index.ts` could not be uploaded directly because Cloudflare's module upload endpoint requires compiled JavaScript; Wrangler is the supported build/deploy path.
 
 The branch-scoped staging workflow successfully installed the frozen Bun lock, passed `npm run lint`, and built `dist-cloudflare/`. Deployment stopped because `CLOUDFLARE_API_TOKEN` was empty in GitHub Actions. Do not infer a deployed full backend from the bootstrap Worker or Wrangler configuration.
+
+## Authenticated account identity endpoint
+
+Both the Fastify/PostgreSQL auth service and Cloudflare Worker/D1 source now expose `GET /api/v1/auth/me`. It requires a valid bearer EdDSA JWT, rechecks the user's active status against the database, and returns only `userId`, `email`, and `status`. Password hashes, signing material and billing internals are never returned.
+
+The browser's account menu stores the access token only in tab-scoped `sessionStorage`, validates JWT subject and expiry on restore, and clears it on expiry or 401. Logout currently clears only this tab's client-side session; the stateless JWT can remain valid until its one-hour maximum expiry. There is no server-side revocation endpoint yet. Session storage remains JavaScript-readable and is not an HttpOnly-cookie boundary.
