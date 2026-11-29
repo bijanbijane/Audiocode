@@ -83,3 +83,9 @@ The branch-scoped staging workflow successfully installed the frozen Bun lock, p
 Both the Fastify/PostgreSQL auth service and Cloudflare Worker/D1 source now expose `GET /api/v1/auth/me`. It requires a valid bearer EdDSA JWT, rechecks the user's active status against the database, and returns only `userId`, `email`, and `status`. Password hashes, signing material and billing internals are never returned.
 
 The browser's account menu stores the access token only in tab-scoped `sessionStorage`, validates JWT subject and expiry on restore, and clears it on expiry or 401. Logout currently clears only this tab's client-side session; the stateless JWT can remain valid until its one-hour maximum expiry. There is no server-side revocation endpoint yet. Session storage remains JavaScript-readable and is not an HttpOnly-cookie boundary.
+
+### Full Worker deployment update — 2026-11-29
+
+The temporary bootstrap entrypoint was superseded. Current `audiocode-backend-staging` deployment ID is `782a31294d9648b8bfc8de79e28f5c88`, version tag `10561c6e793c45f2a025d13e961f3aad`. It runs the Wrangler-compiled full `src/index.ts` bundle from branch commit `85e54276aab20932df9516258592e7cbc48e875b`, with the isolated staging D1 and all four staging Rate Limiting bindings. The `/healthz` route performs a real D1 `SELECT 1`.
+
+No Ed25519 signing-key bindings are provisioned on this staging Worker. Registration and login must remain fail-closed; do not use substitute signing keys. A GitHub-runner HTTP smoke test is pending. The previous bootstrap deployment ID `6ba71d51e2864d4abca68c3b67b60546` is historical and is not the active Worker version.
