@@ -68,13 +68,14 @@ async function createHarness() {
 }
 
 async function register(env: Env) {
+  const email = `integration-${crypto.randomUUID()}@example.test`;
   const response = await withTimeout('registration request', worker.fetch(new Request('https://worker.test/api/v1/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.20' },
-    body: JSON.stringify({ email: `integration-${crypto.randomUUID()}@example.test`, password: 'StrongPassword2026!' }),
+    body: JSON.stringify({ email, password: 'StrongPassword2026!' }),
   }), env));
   assert.equal(response.status, 201);
-  return await response.json() as { userId: string; accessToken: string };
+  return { ...(await response.json() as { userId: string; accessToken: string }), email };
 }
 
 async function seedSubscription(db: Awaited<ReturnType<Miniflare['getD1Database']>>, userId: string, planTier: string) {
@@ -129,6 +130,28 @@ async function activeFingerprints(db: Awaited<ReturnType<Miniflare['getD1Databas
   const rows = (result as { results: Array<{ fingerprint: string }> }).results;
   return rows.map((row) => row.fingerprint);
 }
+
+test('authenticated account profile returns only active identity fields', async () => {
+  const { mf, env } = await createHarness();
+  try {
+    const account = await register(env);
+    const response = await worker.fetch(new Request('https://worker.test/api/v1/auth/me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${account.accessToken}` },
+    }), env);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      userId: account.userId,
+      email: account.email,
+      status: 'ACTIVE',
+    });
+
+    const missingToken = await worker.fetch(new Request('https://worker.test/api/v1/auth/me'), env);
+    assert.equal(missingToken.status, 401);
+  } finally {
+    await mf.dispose();
+  }
+});
 
 test('D1 serializes concurrent lease issuance and evicts oldest distinct devices without exceeding plan seats', async () => {
   const { mf, db, env, rateLimitKeys } = await createHarness();
