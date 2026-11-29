@@ -171,3 +171,12 @@ The earlier bootstrap Worker deployment (`6ba71d51e2864d4abca68c3b67b60546`) has
 - GitHub Actions run `46293200997` passed frozen Bun install, root TypeScript check, static asset build, both Wrangler dry-runs, and bundle export. Its actual Wrangler deploy steps were skipped because `CLOUDFLARE_API_TOKEN` is empty; the full backend was uploaded separately through the connected Cloudflare API.
 - A follow-up GitHub-runner HTTP smoke test is being added to verify `/healthz`, missing-token 401, and fail-closed registration 503. Until that run passes, runtime HTTP health is NOT VERIFIED.
 - Frontend Worker `audiocode-frontend-staging` remains undeployed; the dry-run confirms its 65-file asset bundle and Service Binding target, but no live browser → frontend Worker → backend → D1 request has been verified.
+
+### Live staging backend smoke result — 2026-11-29
+
+- The first HTTP smoke (run `46293546534`, attempt 1) reached an older active Worker version that did not yet include the D1-readiness response field; it failed as expected and exposed a stale-version deployment race.
+- Re-uploaded the exact Wrangler-compiled backend bundle from branch commit `6e71642b0eeb0087101175d08af0e656b276d00f` through the Cloudflare connector. Current active version ID: `92645213-23a9-4a8e-be44-95dfe92fb274` (version 4); active deployment ID: `72830084-25e6-4e95-89f7-6d5037886c3d`, 100% traffic.
+- GitHub Actions run `46293546534`, attempt 2, SUCCESS. From the GitHub runner, live `GET /healthz` returned `service=audiocode-backend`, `status=ok`, `database=connected`; this confirms the active Worker executed a real `SELECT 1` through its staging D1 binding.
+- The same smoke verified missing bearer token is rejected with HTTP 401 and registration without the original Ed25519 signing material fails closed with HTTP 503. No user row was inserted; post-smoke D1 count for `users` is 0.
+- The workflow's actual Wrangler deploy steps were skipped because `CLOUDFLARE_API_TOKEN` is empty. The active backend was deployed through the connected Cloudflare API after Wrangler compiled the bundle. The frontend deploy step was also skipped; frontend Worker remains NOT DEPLOYED.
+- Current backend runtime status: COMPLETED_AND_VERIFIED for Worker deployment, D1 read health, missing-token rejection, and fail-closed signing-key guard. Successful registration/login and live account lookup remain BLOCKED until the original Ed25519 key material is recovered. Frontend → Backend live integration remains NOT VERIFIED.
