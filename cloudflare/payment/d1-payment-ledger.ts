@@ -29,7 +29,7 @@ export interface D1PreparedStatement {
 
 export interface D1Database {
   prepare(query: string): D1PreparedStatement;
-  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1BatchResult<T>[]>;
+  batch(statements: D1PreparedStatement[]): Promise<D1BatchResult[]>;
 }
 
 export type PaymentOrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED' | 'EXPIRED';
@@ -241,6 +241,7 @@ export class D1PaymentLedger {
     const providerId = requireBoundedString(event.provider, 2, 32, 'PAYMENT_PROVIDER_ID_INVALID').toLowerCase();
     if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(providerId)) throw new Error('PAYMENT_PROVIDER_ID_INVALID');
     requireBoundedString(event.providerEventId, 1, 200, 'PAYMENT_EVENT_ID_INVALID');
+    requireBoundedString(event.providerPaymentId, 1, 200, 'PAYMENT_PROVIDER_PAYMENT_ID_INVALID');
 
     const order = await this.getOrder(event.merchantOrderId);
     if (!order) throw new Error('PAYMENT_ORDER_NOT_FOUND');
