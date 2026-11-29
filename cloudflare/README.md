@@ -180,3 +180,10 @@ The earlier bootstrap Worker deployment (`6ba71d51e2864d4abca68c3b67b60546`) has
 - The same smoke verified missing bearer token is rejected with HTTP 401 and registration without the original Ed25519 signing material fails closed with HTTP 503. No user row was inserted; post-smoke D1 count for `users` is 0.
 - The workflow's actual Wrangler deploy steps were skipped because `CLOUDFLARE_API_TOKEN` is empty. The active backend was deployed through the connected Cloudflare API after Wrangler compiled the bundle. The frontend deploy step was also skipped; frontend Worker remains NOT DEPLOYED.
 - Current backend runtime status: COMPLETED_AND_VERIFIED for Worker deployment, D1 read health, missing-token rejection, and fail-closed signing-key guard. Successful registration/login and live account lookup remain BLOCKED until the original Ed25519 key material is recovered. Frontend → Backend live integration remains NOT VERIFIED.
+
+### Native Workers Builds fallback assessment — 2026-11-29
+
+- Cloudflare Workers Builds account limit readback: `has_reached_build_minutes_limit=false`; refresh at `2026-11-30T23:59:59.999Z`.
+- Created a repository connection for this official repository only: `ca8a59ed-a956-48a4-9221-b63aca7e8518` (`github`, repo ID `1460497848`, owner ID `338238765`). No build trigger or build configuration was created.
+- The Workers Builds API requires a dedicated build token and its associated Cloudflare API token ID. The connected Cloudflare identity did not expose a token ID/secret, and GitHub Actions `CLOUDFLARE_API_TOKEN` is empty. No existing build token belonging to another application was reused; no broad account-level API token was created.
+- Therefore native Workers Builds cannot yet deploy the frontend without a dedicated, least-privilege deployment credential. The repository connection is present but inactive; no automatic builds are configured.
