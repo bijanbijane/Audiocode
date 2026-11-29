@@ -3,11 +3,13 @@
 This directory contains the Cloudflare-native platform control plane. The audio
 processing pipeline remains local to the user's device.
 
-## Resource names
+## Resource names and current state
 
-- D1 database: `audiocode-db`
-- Backend Worker: `audiocode-backend`
-- Frontend Worker: `audiocode-frontend`
+- D1 database: `audiocode-db` — provisioned in Production.
+- Backend Worker: `audiocode-backend` — not deployed; implementation pending.
+- Frontend Worker: `audiocode-frontend` — not deployed; Vite asset integration pending.
+
+Production D1 database ID: `44565b91-1f85-4e6c-8e58-227dc82ced47`.
 
 ## Data boundary
 
@@ -26,10 +28,10 @@ The initial schema is `migrations/0001_platform_core.sql`. It is intentionally
 SQLite/D1-compatible and does not use PostgreSQL extensions, UUID functions,
 or PostgreSQL-specific timestamp/interval syntax.
 
-The production D1 database is provisioned separately. Apply this migration only
-after the SQL has been reviewed against the exact D1 database and verify the
-resulting tables and indexes. The schema is additive and uses
-`CREATE ... IF NOT EXISTS`; it does not drop or rewrite existing data.
+Migration `0001_platform_core` was applied to the Production D1 database on
+2026-11-29. A direct D1 catalog query confirmed the expected application tables
+and indexes. The migration is additive and uses `CREATE ... IF NOT EXISTS`;
+it does not drop or rewrite existing data. No application/user rows were added.
 
 ## Runtime integration gates
 
@@ -38,6 +40,13 @@ registration/login, Ed25519 JWT issuance, offline license leases, payment
 webhooks, and device-seat enforcement. It is not directly deployable to Workers
 as-is. A Cloudflare Worker implementation must preserve the existing browser
 API contract and offline-license trust boundary before traffic is routed to it.
+
+The existing Platform API requires the production Ed25519 key pair and a
+payment webhook HMAC secret. Those values are not present in the repository or
+in the connected Cloudflare resources. Do not generate replacement production
+keys: the existing desktop verifier and key-version lifecycle must remain
+compatible. The current code also has no selected payment provider checkout
+contract, so live purchases cannot be enabled by a generic webhook endpoint.
 
 In particular:
 
@@ -48,7 +57,10 @@ In particular:
 - Do not expose service secrets or signing keys in Vite variables or browser
   bundles.
 - Keep local ASR and all audio/file processing outside the Cloudflare boundary.
+- Use Cloudflare D1 bindings and Worker service bindings for internal access;
+  do not place Cloudflare API tokens in browser code or exchange them between
+  the frontend, backend, and database.
 
-The Worker entrypoints and bindings are added only when their authentication,
-payment, and license contracts can be validated. A health-only or unauthenticated
-telemetry Worker must not be treated as a production-ready platform API.
+The Worker entrypoints and bindings must preserve authentication, payment,
+and license contracts before production traffic is routed to them. A health-only
+or unauthenticated telemetry Worker is not a production-ready platform API.
