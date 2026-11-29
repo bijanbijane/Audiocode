@@ -172,15 +172,6 @@ function normalizeDeviceFingerprint(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/i.test(value)) throw new Error('INVALID_DEVICE_FINGERPRINT');
   return value.toLowerCase();
 }
-function planLimits(planTier: string): number {
-  switch (planTier) {
-    case 'FREE_TRIAL': return 1;
-    case 'PRO_MONTHLY': return 2;
-    case 'PRO_ANNUAL': return 3;
-    case 'STUDIO_ENTERPRISE': return 10;
-    default: throw new Error('UNSUPPORTED_SUBSCRIPTION_PLAN');
-  }
-}
 function legacyPlan(planTier: OfflineLicensePayload['planTier']): OfflineLicensePayload['plan'] {
   if (planTier === 'FREE_TRIAL') return 'FREE';
   if (planTier === 'STUDIO_ENTERPRISE') return 'ENTERPRISE';
