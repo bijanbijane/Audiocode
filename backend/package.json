@@ -8,8 +8,8 @@
     "start": "node --import tsx src/main.ts",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --import tsx --test src/BackendAuthAndPaymentService.test.ts src/BackendLicenseAndModelRevocationService.test.ts src/server.test.ts src/PlatformBackendServices.smoke.test.ts ../cloudflare/payment/d1-payment-ledger.test.ts ../cloudflare/backend/src/index.test.ts"
+    "test": "node --import tsx --test src/BackendAuthAndPaymentService.test.ts src/BackendLicenseAndModelRevocationService.test.ts src/server.test.ts src/PlatformBackendServices.smoke.test.ts ../cloudflare/payment/d1-payment-ledger.test.ts ../cloudflare/backend/src/index.test.ts ../cloudflare/backend/src/index.d1.test.ts"
   },
-  "dependencies": { "fastify": "5.12.8", "pg": "8.23.1", "tsx": "^4.21.0" },
+  "dependencies": { "fastify": "5.12.8", "pg": "8.23.1", "tsx": "^4.21.0", "miniflare": "4.20260730.0" },
   "devDependencies": { "@types/node": "^22.14.0", "typescript": "^7.0.2" }
 }
