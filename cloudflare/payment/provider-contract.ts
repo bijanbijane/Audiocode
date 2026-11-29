@@ -98,7 +98,7 @@ export class PaymentProviderRegistry {
  */
 export function assertPaymentEventMatchesOrder(
   event: VerifiedProviderPaymentEvent,
-  order: PaymentOrderForProvider,
+  order: Pick<PaymentOrderForProvider, 'orderId' | 'provider' | 'amountMinorUnits' | 'currency' | 'providerCheckoutId'>,
 ): void {
   if (
     !event ||
@@ -113,7 +113,7 @@ export function assertPaymentEventMatchesOrder(
     event.merchantOrderId !== order.orderId ||
     typeof event.providerPaymentId !== 'string' ||
     event.providerPaymentId.trim().length === 0 ||
-    (order.providerCheckoutId !== undefined &&
+    (order.providerCheckoutId != null &&
       event.providerCheckoutId !== order.providerCheckoutId) ||
     !Number.isSafeInteger(order.amountMinorUnits) ||
     order.amountMinorUnits <= 0 ||
