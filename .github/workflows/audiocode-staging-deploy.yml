@@ -5,7 +5,11 @@ on:
     branches:
       - feat/staging-platform-integration
     paths:
-      - 'cloudflare/**'
+      - 'cloudflare/backend/src/**'
+      - 'cloudflare/backend/wrangler.toml'
+      - 'cloudflare/frontend/src/**'
+      - 'cloudflare/frontend/wrangler.toml'
+      - 'cloudflare/migrations/**'
       - 'src/platform/**'
       - 'src/App.tsx'
       - 'vite.config.ts'
@@ -41,12 +45,17 @@ jobs:
         run: npm run lint
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
+      - name: Report missing staging deployment credential
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN == '' }}
+        run: echo "::warning::CLOUDFLARE_API_TOKEN is not configured; staging build passed but Worker deployment is skipped."
       - name: Deploy staging backend only
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
         run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.toml --env staging
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
       - name: Deploy staging frontend only
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
         run: npx --yes wrangler@4 deploy --config cloudflare/frontend/wrangler.toml --env staging
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
