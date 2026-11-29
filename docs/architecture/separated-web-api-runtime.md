@@ -107,3 +107,10 @@ Do not delete Express, merge the duplicate license paths, or move local runtime 
 - `PlatformApiClient` sends bearer tokens only to authenticated routes and invokes the session owner's unauthorized callback on HTTP 401. No token/password is logged.
 - Security boundary: browser storage is still JavaScript-readable and therefore remains exposed to a same-origin XSS compromise. This implementation is tab-scoped, not an HttpOnly-cookie session. The current JWT is stateless with a one-hour default TTL and there is no server-side token revocation endpoint. Sign-out clears the current tab's token; an already-issued token may remain valid until its expiry (up to one hour). Do not describe this as immediate server-side revocation.
 - Regression tests were added for session persistence/expiry/identity binding, account lookup and 401 handling, Fastify account lookup, and Cloudflare Worker account lookup. Exact-head hosted CI is required before marking these tests passed.
+
+### Remaining browser auth boundaries
+
+- Session state is currently owned by `PlatformAccountMenu`; no shared application-wide auth provider or protected-route gate has been introduced. The editor remains usable without signing in; account services use the bearer session.
+- The account endpoint is implemented in both backend sources, but valid-token account lookup and successful login/registration have not been exercised against the live staging Worker because the original Ed25519 signing material is unavailable.
+- The current session implementation is a first integrated account flow, not a complete refresh/revocation system. No refresh token or server-side logout revocation exists.
+- The account UI source is built and typechecked, but the frontend static Worker is not deployed. Live browser → frontend Worker → backend Worker → D1 integration is therefore still unverified.
