@@ -72,3 +72,6 @@ The ledger exposes no HTTP routes and does not create a checkout session by itse
 ### Validation
 
 The payment ledger source and its tests are included in `backend/tsconfig.json` and the existing `backend` test command so the current Platform API CI workflow typechecks and runs the provider-independent ledger tests. The test fake validates fail-closed and input-validation behavior; it is not a substitute for D1 SQLite integration tests against a real local D1 emulator.
+
+
+The standalone Platform API CI workflow now runs on pushes to `main` when backend or payment infrastructure files change. It typechecks and executes this ledger test file alongside the existing Platform API test suite.
