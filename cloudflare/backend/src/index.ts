@@ -78,7 +78,7 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
   if (!crypto.verify(null, Buffer.from(`${h}.${p}`, 'utf8'), key, Buffer.from(s, 'base64url'))) throw new Error('JWT_INVALID_SIGNATURE');
   if (typeof claims.sub !== 'string' || !claims.sub || typeof claims.email !== 'string' || typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) throw new Error('JWT_INVALID_CLAIMS');
   if (typeof claims.nbf === 'number' && Number.isFinite(claims.nbf) && nowSeconds < claims.nbf) throw new Error('JWT_NOT_YET_VALID');
-  if (nowSeconds > claims.exp) throw new Error('JWT_EXPIRED');
+  if (nowSeconds >= claims.exp) throw new Error('JWT_EXPIRED');
   return { sub: claims.sub, email: claims.email };
 }
 function deriveScrypt(password: string, salt: string): Promise<Buffer> {
