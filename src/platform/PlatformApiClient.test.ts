@@ -233,7 +233,7 @@ test('telemetry validation rejects invalid event values before network access', 
     idempotencyKey: 'idempotency-001',
     appVersion: '1.0.0',
     platform: 'darwin',
-  } as Parameters<PlatformApiClient['recordUsageEvent']>[1]), /PLATFORM_API_USAGE_EVENT_TYPE_INVALID/);
+  } as unknown as Parameters<PlatformApiClient['recordUsageEvent']>[1]), /PLATFORM_API_USAGE_EVENT_TYPE_INVALID/);
   assert.throws(() => client.recordUsageEvent('token', {
     eventType: 'APP_LAUNCH',
     idempotencyKey: 'short',
