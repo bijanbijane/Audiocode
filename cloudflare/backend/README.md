@@ -6,6 +6,8 @@ Status: source foundation implemented; not deployed and not connected to product
 
 - Native Worker fetch entrypoint; no Fastify listener or PostgreSQL driver.
 - D1-backed registration and login using the existing users table.
+- Authenticated usage-event ingestion with an allowlisted event taxonomy and idempotent event keys.
+- Authenticated error reporting with strict field allowlists and sanitized metadata only; no raw stack traces, audio, transcripts, or project content.
 - Legacy password compatibility: 16-byte random salt, scrypt N=16384/r=8/p=1, 64-byte derived key, stored as saltHex:keyHex.
 - Legacy EdDSA JWT header and claims: alg=EdDSA, typ=JWT, sub, email, iat, exp.
 - Public-key discovery validates the configured Ed25519 private/public key pair before returning SPKI, key ID and version.
@@ -21,7 +23,7 @@ Status: source foundation implemented; not deployed and not connected to product
 
 D1 binding DB points to audiocode-db (existing Production database ID: 44565b91-1f85-4e6c-8e58-227dc82ced47).
 
-Provision and attach a Cloudflare Rate Limiting binding named AUTH_RATE_LIMITER. The Worker keys limits by route and Cloudflare-provided client IP. Without it, register/login/license issuance return 503.
+The Wrangler configuration declares the `AUTH_RATE_LIMITER` binding (10 checks per 60 seconds per route/IP key). The binding is approximate and location-local, intended as abuse mitigation rather than strict quota enforcement. The Worker fails closed with 503 if the binding is unavailable.
 
 Provision these values only through Worker Secrets/Vars:
 - ED25519_PRIVATE_KEY_PEM — existing production private key.
@@ -36,11 +38,11 @@ Do not generate, rotate or substitute the production signing key. If the existin
 
 Implemented routes: GET /healthz, GET /api/v1/crypto/public-key, POST /api/v1/auth/register, POST /api/v1/auth/login, POST /api/v1/license/lease, POST /api/v1/usage/events, POST /api/v1/errors/report.
 
-Not implemented: separate /api/v1/license/enforce-device-seat route, license sync/revocation, model catalog/manifests, payment routes, usage telemetry, and sanitized error reporting. Unknown routes return 404; nothing is proxied to the legacy API.
+Not implemented: separate /api/v1/license/enforce-device-seat route, license sync/revocation, model catalog/manifests, payment routes, and any provider-specific checkout/webhook integration. Unknown routes return 404; nothing is proxied to the legacy API.
 
 The D1 schema already has explicit `revoked_at` and `expires_at` lease columns; the Worker maps the legacy boolean revocation state to `revoked_at IS NULL` and legacy paid offline expiry to `expires_at = subscriptions.current_period_end`. The additive `0002_license_seat_index.sql` migration adds only a query index; it does not rewrite data. The legacy PostgreSQL `offline_grace_hours` field is not used to shorten paid offline entitlement, so no speculative default is added to D1. The migration has not been applied to Production.
 
-Wrangler enables `nodejs_compat` because this Worker imports `node:crypto` and binds `AUTH_RATE_LIMITER` (10 calls per 60 seconds per route/IP key; approximate and location-local); Cloudflare documents this flag as required for built-in Node.js APIs: https://developers.cloudflare.com/workers/runtime-apis/nodejs/crypto/. Unit tests use a structural D1 fake. The separate `backend/src/cloudflare-backend.d1.test.ts` suite runs against Miniflare/workerd's local D1 emulator and verifies concurrent lease issuance, oldest-device eviction, tier downgrade retention, and full batch rollback. These tests do not prove production signing-key provisioning, Rate Limiting configuration, or production CPU latency. Worker CPU limits and scrypt latency must be validated on the actual account before public authentication is enabled.
+Wrangler enables `nodejs_compat` because this Worker imports `node:crypto`; Cloudflare documents this flag as required for built-in Node.js APIs: https://developers.cloudflare.com/workers/runtime-apis/nodejs/crypto/. The Rate Limiting binding is configured in Wrangler; Cloudflare documents these limits as approximate and local to each Cloudflare location, not strict global quotas. Unit tests use a structural D1 fake. The separate `backend/src/cloudflare-backend.d1.test.ts` suite runs against Miniflare/workerd's local D1 emulator and verifies concurrent lease issuance, oldest-device eviction, tier downgrade retention, and full batch rollback. These tests do not prove production signing-key provisioning or production CPU latency. Worker CPU limits and scrypt latency must be validated on the actual account before public authentication is enabled.
 
 
 ## Atomic lease issuance design
