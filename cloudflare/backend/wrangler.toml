@@ -1,0 +1,10 @@
+name = "audiocode-backend"
+main = "src/index.ts"
+compatibility_date = "2026-11-29"
+upload_source_maps = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "audiocode-db"
+database_id = "44565b91-1f85-4e6c-8e58-227dc82ced47"
+migrations_dir = "../migrations"
