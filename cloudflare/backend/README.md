@@ -40,7 +40,7 @@ Not implemented: separate /api/v1/license/enforce-device-seat route, license syn
 
 The D1 schema already has explicit `revoked_at` and `expires_at` lease columns; the Worker maps the legacy boolean revocation state to `revoked_at IS NULL` and legacy paid offline expiry to `expires_at = subscriptions.current_period_end`. The additive `0002_license_seat_index.sql` migration adds only a query index; it does not rewrite data. The legacy PostgreSQL `offline_grace_hours` field is not used to shorten paid offline entitlement, so no speculative default is added to D1. The migration has not been applied to Production.
 
-Tests use a structural D1 fake and Node crypto. They are not a substitute for Miniflare/workerd and D1 emulator integration tests. Cloudflare documents native support for node:crypto in Workers: https://developers.cloudflare.com/workers/runtime-apis/nodejs/crypto/. Worker CPU limits and scrypt latency must be validated on the actual account before public authentication is enabled.
+Wrangler enables `nodejs_compat` because this Worker imports `node:crypto`; Cloudflare documents this flag as required for built-in Node.js APIs: https://developers.cloudflare.com/workers/runtime-apis/nodejs/crypto/. Tests use a structural D1 fake and Node crypto. They are not a substitute for Miniflare/workerd and D1 emulator integration tests. Worker CPU limits and scrypt latency must be validated on the actual account before public authentication is enabled.
 
 
 ## Atomic lease issuance design
