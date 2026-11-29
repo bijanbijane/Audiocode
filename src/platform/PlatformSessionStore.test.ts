@@ -10,8 +10,9 @@ class MemoryStorage {
 }
 
 function token(sub: string, exp: number): string {
-  const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).replace(/=/g, '');
-  const payload = btoa(JSON.stringify({ sub, exp })).replace(/=/g, '');
+  const toBase64Url = (value: string) => btoa(value).replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+  const header = toBase64Url(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' }));
+  const payload = toBase64Url(JSON.stringify({ sub, exp }));
   return `${header}.${payload}.${'A'.repeat(86)}`;
 }
 
