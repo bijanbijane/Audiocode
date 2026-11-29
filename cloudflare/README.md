@@ -144,3 +144,14 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - The bootstrap Worker's public URL is `https://audiocode-backend-staging.bijanbijane-1.workers.dev`. The connected execution environment blocks direct outbound requests to this Worker hostname, so its public HTTP health response has not been observed in this session. Deployment metadata is confirmed; runtime HTTP smoke is NOT VERIFIED.
 - The full backend remains fail-closed for authentication until the existing Ed25519 key pair, key ID and key version are recovered and matched to the Desktop trust root. No substitute key was generated.
 - No Production Worker, D1 database, route, domain, secret, or traffic setting was changed.
+
+### D1 cost and quota review — 2026-11-29
+
+Official Cloudflare D1 pricing/limits documentation (pricing last updated 2026-10-30; limits last updated 2026-11-20) states:
+
+- Workers Free: 10 D1 databases/account, 500 MB maximum per database, 5 GB aggregate storage, 5 million rows read/day and 100,000 rows written/day.
+- Workers Paid: first 100,000 databases included, 25 billion rows read/month and 50 million rows written/month included, 5 GB storage included; additional databases above 100,000 cost $0.10/month each, and storage above the included amount is $0.75/GB-month. Query overages are separately metered.
+- D1 has no compute charge while idle; query and storage usage determine billing. The staging database is small and currently has only schema/indexes plus no retained probe data.
+- The known account inventory had one D1 before staging and now has two, below the Free database-count limit and far below the Paid included database count. The connected account tool did not expose the account's actual Workers billing plan or aggregate D1 usage, so account-specific plan/usage billing is NOT VERIFIED. Do not interpret this as a billing-plan confirmation.
+
+References: https://developers.cloudflare.com/d1/platform/pricing/ and https://developers.cloudflare.com/d1/platform/limits/.
