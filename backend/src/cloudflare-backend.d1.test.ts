@@ -40,7 +40,7 @@ async function createHarness() {
     const sql = await readFile(new URL(`../../cloudflare/migrations/${file}`, import.meta.url), 'utf8');
     for (const statement of sql.split(';').map((part) => part.trim()).filter(Boolean)) {
       const result = await withTimeout(`D1 migration ${file}`, db.prepare(statement).run());
-      assert.equal(result.success, true, `migration statement failed: ${statement.slice(0, 80)}`);
+      assert.equal((result as { success: boolean }).success, true, `migration statement failed: ${statement.slice(0, 80)}`);
     }
   }
   const pair = crypto.generateKeyPairSync('ed25519');
@@ -120,7 +120,8 @@ async function activeFingerprints(db: Awaited<ReturnType<Miniflare['getD1Databas
     WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
     ORDER BY fingerprint
   `).bind(userId, new Date().toISOString()).all<{ fingerprint: string }>());
-  return result.results.map((row: { fingerprint: string }) => row.fingerprint);
+  const rows = (result as { results: Array<{ fingerprint: string }> }).results;
+  return rows.map((row) => row.fingerprint);
 }
 
 test('D1 serializes concurrent lease issuance and evicts oldest distinct devices without exceeding plan seats', async () => {
@@ -187,11 +188,11 @@ test('D1 rolls back lease revocation and seat changes when lease insertion fails
     const currentSeat = await withTimeout('read rolled-back existing seat', db.prepare(`
       SELECT revoked_at FROM device_seats WHERE user_id = ? AND device_fingerprint_hash = ?
     `).bind(account.userId, HASH_A).first<{ revoked_at: string | null }>());
-    assert.equal(currentSeat?.revoked_at, null);
+    assert.equal((currentSeat as { revoked_at: string | null } | null)?.revoked_at, null);
     const newSeat = await withTimeout('read rolled-back new seat', db.prepare(`
       SELECT device_fingerprint_hash FROM device_seats WHERE user_id = ? AND device_fingerprint_hash = ?
     `).bind(account.userId, HASH_C).first<{ device_fingerprint_hash: string }>());
-    assert.equal(newSeat, null);
+    assert.equal(newSeat as { device_fingerprint_hash: string } | null, null);
   } finally {
     await mf.dispose();
   }
