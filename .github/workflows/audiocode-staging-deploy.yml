@@ -46,7 +46,19 @@ jobs:
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
       - name: Validate isolated staging backend configuration
-        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/backend/wrangler.toml --env staging
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --outdir /tmp/audiocode-backend-staging-bundle --config cloudflare/backend/wrangler.toml --env staging
+      - name: Export compiled staging backend bundle for the connected Cloudflare deployment
+        run: |
+          echo "AUDIOCODE_BUNDLE_FILES_BEGIN"
+          find /tmp/audiocode-backend-staging-bundle -maxdepth 2 -type f -print
+          for bundle in /tmp/audiocode-backend-staging-bundle/*.js; do
+            [ -f "$bundle" ] || continue
+            echo "AUDIOCODE_BUNDLE_BEGIN:$(basename "$bundle")"
+            base64 -w0 "$bundle"
+            echo
+            echo "AUDIOCODE_BUNDLE_END"
+          done
+          echo "AUDIOCODE_BUNDLE_FILES_END"
       - name: Validate isolated staging frontend assets and service binding
         run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.toml --env staging
       - name: Deploy staging backend only
