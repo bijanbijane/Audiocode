@@ -133,3 +133,68 @@ describe('Section 103: BackendAuthAndPaymentService (scrypt + EdDSA JWT + Idempo
     assert.equal(subscriptionInsertCount, 1, 'Duplicate webhook must not extend subscription twice');
   });
 });
+
+describe('BackendAuthAndPaymentService JWT verification policy', () => {
+  it('requires JWT type and strict temporal claims, and expires at the exclusive exp boundary', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const service = new BackendAuthAndPaymentService({ async query() { return { rows: [], rowCount: 0 }; } }, {
+      ed25519PrivateKeyPem: privatePem,
+      ed25519PublicKeyPem: publicPem,
+      paymentWebhookHmacSecret: 'test-secret',
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const makeToken = (claims: Record<string, unknown>, typ: unknown = 'JWT') => {
+      const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+      const input = `${header}.${payload}`;
+      const signature = crypto.sign(null, Buffer.from(input), privateKey).toString('base64url');
+      return `${input}.${signature}`;
+    };
+    const validClaims = { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now + 60 };
+
+    assert.deepEqual(service.verifyEdDsaJwt(makeToken(validClaims)), {
+      sub: 'usr_test',
+      email: 'test@example.com',
+    });
+    assert.throws(() => service.verifyEdDsaJwt(makeToken(validClaims, undefined)), /JWT_UNSUPPORTED_ALG/);
+    assert.throws(() => service.verifyEdDsaJwt(makeToken({
+      sub: 'usr_test', email: 'test@example.com', exp: now + 60,
+    })), /JWT_INVALID_CLAIMS/);
+    assert.throws(() => service.verifyEdDsaJwt(makeToken({
+      ...validClaims, iat: now + 60,
+    })), /JWT_INVALID_CLAIMS/);
+    assert.throws(() => service.verifyEdDsaJwt(makeToken({
+      ...validClaims, exp: now,
+    })), /JWT_INVALID_CLAIMS/);
+    assert.throws(() => service.verifyEdDsaJwt(makeToken({
+      ...validClaims, nbf: 'later',
+    })), /JWT_INVALID_CLAIMS/);
+    assert.throws(() => service.verifyEdDsaJwt(makeToken({
+      ...validClaims, iat: now - 1, exp: now - 1,
+    })), /JWT_INVALID_CLAIMS/);
+  });
+
+  it('rejects expired JWTs at exp equality and malformed signature lengths', () => {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const service = new BackendAuthAndPaymentService({ async query() { return { rows: [], rowCount: 0 }; } }, {
+      ed25519PrivateKeyPem: privatePem,
+      ed25519PublicKeyPem: publicPem,
+      paymentWebhookHmacSecret: 'test-secret',
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({
+      sub: 'usr_test', email: 'test@example.com', iat: now - 10, exp: now,
+    })).toString('base64url');
+    const input = `${header}.${payload}`;
+    const validSignature = crypto.sign(null, Buffer.from(input), privateKey);
+    const expiredToken = `${input}.${validSignature.toString('base64url')}`;
+    const shortSignature = `${input}.${validSignature.subarray(0, 63).toString('base64url')}`;
+    assert.throws(() => service.verifyEdDsaJwt(expiredToken), /JWT_EXPIRED/);
+    assert.throws(() => service.verifyEdDsaJwt(shortSignature), /JWT_INVALID_SIGNATURE/);
+  });
+});
