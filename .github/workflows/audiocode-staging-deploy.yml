@@ -32,15 +32,17 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '22'
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
       - name: Install locked dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: bun install --frozen-lockfile
       - name: Type check
         run: npm run lint
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
       - name: Deploy staging backend only
-        run: npx --yes wrangler@4 deploy --config cloudflare/backend/wrangler.toml --env staging
+        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.toml --env staging
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
