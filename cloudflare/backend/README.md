@@ -34,7 +34,7 @@ Do not generate, rotate or substitute the production signing key. If the existin
 
 ## Deliberate limitations
 
-Implemented routes: GET /healthz, GET /api/v1/crypto/public-key, POST /api/v1/auth/register, POST /api/v1/auth/login, POST /api/v1/license/lease.
+Implemented routes: GET /healthz, GET /api/v1/crypto/public-key, POST /api/v1/auth/register, POST /api/v1/auth/login, POST /api/v1/license/lease, POST /api/v1/usage/events, POST /api/v1/errors/report.
 
 Not implemented: separate /api/v1/license/enforce-device-seat route, license sync/revocation, model catalog/manifests, payment routes, usage telemetry, and sanitized error reporting. Unknown routes return 404; nothing is proxied to the legacy API.
 
@@ -56,3 +56,12 @@ The Worker uses one D1 `batch()` call for the entire seat/lease state transition
 D1 documents batches as sequential SQL transactions with all-or-nothing rollback if a statement fails. That guarantee supports atomicity of the state transition; it does not replace the required D1/workerd concurrency integration test. See https://developers.cloudflare.com/d1/worker-api/d1-database/.
 
 The structural unit tests verify request validation, envelope compatibility, and batch construction. The separate Miniflare/workerd D1 integration suite executes the SQL against an isolated local D1 emulator and verifies concurrent lease issuance, seat eviction, downgrade retention, and transaction rollback. Production signing-key provisioning, Rate Limiting configuration, and CPU/scrypt latency remain deployment gates.
+
+
+## Privacy-scoped telemetry
+
+- `POST /api/v1/usage/events` accepts only the five schema allowlisted event types, an idempotency key, bounded quantity/duration, app version, and platform. Reuse of an idempotency key with identical facts is a no-op; reuse with different facts returns 409.
+- `POST /api/v1/errors/report` accepts only an error code, component, severity, app version, and platform. The Worker generates the stored message and SHA-256 fingerprint itself.
+- Both endpoints derive user identity from the verified JWT subject and require an ACTIVE account.
+- Arbitrary fields are rejected. Raw error messages, stack traces, file paths, audio, transcripts, project names, model files, and user content are never stored by these routes.
+- Both endpoints share the route/IP keyed `AUTH_RATE_LIMITER`; without that binding they return 503.
