@@ -43,6 +43,23 @@ jobs:
       - name: Validate backend Worker with Wrangler dry-run (no deployment)
         if: success()
         run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/backend/wrangler.toml
+      - name: Build isolated Cloudflare static assets
+        if: success()
+        run: npm run build:cloudflare
+      - name: Verify compressed ONNX Runtime assets fit Workers Static Assets
+        if: success()
+        run: |
+          test -f dist-cloudflare/ort/ort-wasm-simd-threaded.jsep.wasm.gz
+          node -e "const fs=require('node:fs');const b=fs.readFileSync('dist-cloudflare/ort/ort-wasm-simd-threaded.jsep.wasm.gz');if(b[0]!==0x1f||b[1]!==0x8b)process.exit(1)"
+          if find dist-cloudflare -type f -name '*.wasm' -print -quit | grep -q .; then
+            echo "Uncompressed WASM must not be included in the Cloudflare asset bundle."
+            exit 1
+          fi
+          if find dist-cloudflare -type f -size +24M -print -quit | grep -q .; then
+            echo "Cloudflare static asset exceeds the 24 MiB safety budget."
+            find dist-cloudflare -type f -size +24M -print
+            exit 1
+          fi
       - name: Validate frontend Static Assets and service binding with Wrangler dry-run (no deployment)
         if: success()
         run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.toml
