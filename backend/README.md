@@ -101,3 +101,7 @@ Hosted Express compatibility facades now forward the legacy `GET /api/v1/crypto/
 The Platform API must never receive raw local audio or transcripts as a side effect of this separation. Browser-local ONNX, DSP, project/timeline/EDL, Companion and Audition functionality remain outside this package.
 
 The native Fastify API lease endpoint accepts a 64-character SHA-256 `deviceFingerprintHash`. The legacy Express adapter may accept an older raw device fingerprint, but hashes it in process and Fastify independently verifies the raw/hash pair; only the digest is written to PostgreSQL. The browser client does not invent or trust a raw hardware identifier; the caller must use the approved local device-binding component and pass its established hash. `OfflineLicenseCard.tsx` is a demo fixture containing a synthetic `browser_fp_opfs_01` value and hard-coded demo identity/plan; it must not be wired to production login or license issuance.
+
+## Access-token verification parity
+
+The PostgreSQL/Fastify API and Cloudflare Worker must enforce the same EdDSA JWT contract. The Node verifier requires `alg=EdDSA`, `typ=JWT`, a 64-byte Ed25519 signature, bounded subject/email claims, integer `iat` and `exp` with `exp > iat`, no future `iat`, and an optional integer `nbf`. Expiration is exclusive at the `exp` boundary (`now >= exp` is expired). Keep the token wire format unchanged when modifying either verifier, and run both Platform API and Worker regression suites.
