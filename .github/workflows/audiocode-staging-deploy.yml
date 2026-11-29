@@ -1,0 +1,52 @@
+name: AudioCode Staging Deployment
+
+on:
+  push:
+    branches:
+      - feat/staging-platform-integration
+    paths:
+      - 'cloudflare/**'
+      - 'src/platform/**'
+      - 'src/App.tsx'
+      - 'vite.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/audiocode-staging-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audiocode-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    name: Build and deploy isolated AudioCode staging
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout exact branch commit
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type check
+        run: npm run lint
+      - name: Build Cloudflare static assets
+        run: npm run build:cloudflare
+      - name: Deploy staging backend only
+        run: npx --yes wrangler@4 deploy --config cloudflare/backend/wrangler.toml --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
+      - name: Deploy staging frontend only
+        run: npx --yes wrangler@4 deploy --config cloudflare/frontend/wrangler.toml --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
