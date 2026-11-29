@@ -104,7 +104,34 @@ export class BackendAuthAndPaymentService {
       },
     );
 
-    // 3. Payment Gateway Webhook with HMAC-SHA256 verification and PostgreSQL Idempotency Key
+    // 3. Return only the authenticated account identity; never expose hashes or billing internals.
+    fastify.get('/api/v1/auth/me', async (request, reply) => {
+      const authorization = request.headers.authorization;
+      if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) {
+        return reply.status(401).send({ error: 'MISSING_BEARER_TOKEN' });
+      }
+      let claims: { sub: string; email: string };
+      try {
+        claims = this.verifyEdDsaJwt(authorization.slice(7).trim());
+      } catch {
+        return reply.status(401).send({ error: 'INVALID_OR_EXPIRED_TOKEN' });
+      }
+      try {
+        const result = await this.db.query<{ id: string; email: string; status: string }>(
+          'SELECT id, email, status FROM users WHERE id = $1 LIMIT 1',
+          [claims.sub],
+        );
+        const account = result.rows[0];
+        if (!account || account.status !== 'ACTIVE') {
+          return reply.status(401).send({ error: 'ACCOUNT_INACTIVE' });
+        }
+        return reply.send({ userId: account.id, email: account.email, status: account.status });
+      } catch {
+        return reply.status(503).send({ error: 'AUTHENTICATION_UNAVAILABLE' });
+      }
+    });
+
+    // 4. Payment Gateway Webhook with HMAC-SHA256 verification and PostgreSQL Idempotency Key
     fastify.post<{
       Headers: { 'x-gateway-signature'?: string };
       Body: {
