@@ -298,3 +298,47 @@ test('error reports reject raw stack/message fields and persist only generated s
     await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
   }
 });
+
+test('workerd supports the required Ed25519 and scrypt Node crypto APIs', async () => {
+  const mf = new Miniflare({
+    script: `
+      import crypto from 'node:crypto';
+      export default {
+        async fetch() {
+          const pair = crypto.generateKeyPairSync('ed25519');
+          const privatePem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+          const publicPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+          const privateKey = crypto.createPrivateKey(privatePem);
+          const publicKey = crypto.createPublicKey(publicPem);
+          const payload = Buffer.from('audiocode-node-crypto-runtime-check', 'utf8');
+          const signature = crypto.sign(null, payload, privateKey);
+          const verified = crypto.verify(null, payload, publicKey, signature);
+          const derived = await new Promise((resolve, reject) => {
+            crypto.scrypt('AudioCode-runtime-test', 'audiocode-salt', 64, (error, key) => {
+              if (error) reject(error);
+              else resolve(key);
+            });
+          });
+          return Response.json({
+            verified,
+            keyType: privateKey.asymmetricKeyType,
+            scryptBytes: derived.length
+          });
+        }
+      };
+    `,
+    modules: true,
+    compatibilityDate: '2026-08-03',
+    compatibilityFlags: ['nodejs_compat'],
+  });
+  try {
+    const response = await withTimeout('workerd node:crypto request', mf.dispatchFetch('https://worker.test/crypto'));
+    assert.equal(response.status, 200);
+    const result = await response.json() as { verified: boolean; keyType: string; scryptBytes: number };
+    assert.equal(result.verified, true);
+    assert.equal(result.keyType, 'ed25519');
+    assert.equal(result.scryptBytes, 64);
+  } finally {
+    await withTimeout('Miniflare crypto dispose', mf.dispose(), 5_000);
+  }
+});
