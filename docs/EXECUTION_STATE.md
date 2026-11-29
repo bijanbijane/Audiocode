@@ -1,9 +1,23 @@
 # AudioCode Execution State
 
-**Updated:** 2026-11-28  
-**Repository:** `bijanbijane/Audiocode` (private)  
-**Roadmap:** `AVP-DELIVERY-ROADMAP-1.1` — `docs/AVAPARDAZ/DELIVERY-ROADMAP-INTERNAL-2026-11-27.md`  
+**Updated:** 2026-11-29  
+**Repository:** `bijanbijane/Audiocode` (public)  
+**Roadmap:** `AVP-COMPLETION-ROADMAP-1.0` — Notion Master Roadmap `آواپرداز — نقشه راه جامع تکمیل پروژه (Post-PHASE-15)`; existing R6 work remains tracked by accepted engineering records.  
 **Scope:** Adobe Audition CEP + Native Companion + shared Core; Internal Release; macOS + Windows.
+
+## Current authoritative reconciliation — 2026-11-29
+
+This section supersedes stale branch, PR, and HEAD statements in the historical snapshot below. Historical evidence is retained for traceability and must not be treated as current state.
+
+- Official repository is public: `bijanbijane/Audiocode`; default branch and only authorized development branch: `main`.
+- Latest observed `main` commit: `c3b778b68c280b51c7417e9ae27de1fd5cfbed27` — `feat(integration): consolidate R0 and R6 into main` (2026-11-29 07:04:23 UTC). Its commit message records consolidation of the verified R0 baseline, R6 target-specific release packaging, and WP08 reconciliation.
+- PR #6 was merged at 2026-11-29 07:04:25 UTC (merge commit `29ca22bc306ace6e4ca4babc504181c321be84bb`). PR #7 was closed without merge at 07:04:53 UTC; its changes must not be treated as a merged PR. The consolidation commit is the current mainline evidence for the R0/R6/WP08 content.
+- GitHub branch discovery returned `main` and an existing `integration/audiocode-main-consolidation-2026-11-29` ref. No new branch was created and no non-main branch was used for development. Continue only on `main`.
+- Current exact-main CI could not be independently re-fetched through the available check-run interface in this session: the combined-status endpoint returned no status entries. The `c3b778b` commit message states that PR-specific workflows and exact-head push validation passed; treat that as commit-message metadata, not independently inspected run evidence.
+- R6-WP09C remains **PARTIAL / BLOCKED on owner-controlled trust policy**: no owner-approved Production Ed25519 trust root, key custody, bootstrap, rotation, revocation, or emergency-recovery policy is recorded; signed package generation and end-to-end installer/update signature verification remain incomplete. Unsigned installer/update tarballs remain confined to ephemeral CI runners; do not publish them.
+- The signed update orchestrator verifies Ed25519 manifests against constructor-injected trusted public keys and fails closed when the trust root is absent. The legacy `AvapardazPackageUpdateManager` path still has only caller-supplied SHA-256 integrity checking; repository-wide production reachability is not proven. Do not invent a trust key or retrofit a verifier without the approved trust-root owner and complete call graph.
+- ADR-027 approves the internal target matrix: Windows 11 x64, macOS 14/15 Apple Silicon, and macOS 14/15 Intel, each with Adobe Audition 25.x. Physical installation and live Audition acceptance remain NOT RUN.
+- No local checkout or working tree is available in this session. Local tests/build/lint are NOT RUN. GitHub API source reads are not a local test substitute.
 
 ## Repository reference
 
