@@ -144,3 +144,108 @@ test('non-2xx responses preserve the Platform API error code and status', async 
       error.code === 'NO_ACTIVE_SUBSCRIPTION',
   );
 });
+
+
+test('usage telemetry sends only the allowlisted fields to the same-origin Worker', async () => {
+  let calledUrl = '';
+  let capturedInit: RequestInit | undefined;
+  const client = new PlatformApiClient({
+    fetchImpl: async (input, init) => {
+      calledUrl = String(input);
+      capturedInit = init;
+      return new Response(JSON.stringify({ eventId: 'evt-1', accepted: true, duplicate: false }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  const event = {
+    eventType: 'TRANSCRIPTION_COMPLETED',
+    idempotencyKey: 'transcription-job-0001',
+    quantity: 1,
+    durationMs: 12_500,
+    appVersion: '1.2.3',
+    platform: 'darwin-arm64',
+    transcript: 'private transcript',
+    audioPath: '/Users/editor/private.wav',
+  } as Parameters<PlatformApiClient['recordUsageEvent']>[1];
+
+  const result = await client.recordUsageEvent('session-token', event);
+  assert.equal(calledUrl, '/platform-api/api/v1/usage/events');
+  assert.equal(result.eventId, 'evt-1');
+  assert.equal(new Headers(capturedInit?.headers).get('authorization'), 'Bearer session-token');
+  const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), [
+    'appVersion', 'durationMs', 'eventType', 'idempotencyKey', 'platform', 'quantity',
+  ]);
+  assert.equal('transcript' in body, false);
+  assert.equal('audioPath' in body, false);
+});
+
+test('sanitized error reporting excludes messages, stacks, paths and project content', async () => {
+  let calledUrl = '';
+  let capturedInit: RequestInit | undefined;
+  const client = new PlatformApiClient({
+    fetchImpl: async (input, init) => {
+      calledUrl = String(input);
+      capturedInit = init;
+      return new Response(JSON.stringify({ reportId: 'err-1', accepted: true }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  const report = {
+    errorCode: 'AUDIO_RENDER_FAILED',
+    component: 'renderer',
+    severity: 'ERROR',
+    appVersion: '1.2.3',
+    platform: 'win32-x64',
+    message: 'private user data',
+    stack: 'private stack',
+    filePath: 'C:/private/project.wav',
+    projectName: 'private project',
+  } as Parameters<PlatformApiClient['reportSanitizedError']>[1];
+
+  const result = await client.reportSanitizedError('session-token', report);
+  assert.equal(calledUrl, '/platform-api/api/v1/errors/report');
+  assert.equal(result.reportId, 'err-1');
+  assert.equal(new Headers(capturedInit?.headers).get('authorization'), 'Bearer session-token');
+  const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), ['appVersion', 'component', 'errorCode', 'platform', 'severity']);
+  assert.equal('message' in body, false);
+  assert.equal('stack' in body, false);
+  assert.equal('filePath' in body, false);
+  assert.equal('projectName' in body, false);
+});
+
+test('telemetry validation rejects invalid event values before network access', async () => {
+  let calls = 0;
+  const client = new PlatformApiClient({
+    fetchImpl: async () => {
+      calls++;
+      return new Response('{}', { status: 200 });
+    },
+  });
+
+  assert.throws(() => client.recordUsageEvent('token', {
+    eventType: 'AUDIO_UPLOADED',
+    idempotencyKey: 'idempotency-001',
+    appVersion: '1.0.0',
+    platform: 'darwin',
+  } as Parameters<PlatformApiClient['recordUsageEvent']>[1]), /PLATFORM_API_USAGE_EVENT_TYPE_INVALID/);
+  assert.throws(() => client.recordUsageEvent('token', {
+    eventType: 'APP_LAUNCH',
+    idempotencyKey: 'short',
+    appVersion: '1.0.0',
+    platform: 'darwin',
+  }), /PLATFORM_API_IDEMPOTENCY_KEY_INVALID/);
+  assert.throws(() => client.reportSanitizedError('token', {
+    errorCode: 'render failed',
+    component: 'renderer',
+    severity: 'ERROR',
+    appVersion: '1.0.0',
+    platform: 'darwin',
+  }), /PLATFORM_API_SANITIZED_ERROR_FIELDS_INVALID/);
+  assert.equal(calls, 0);
+});
