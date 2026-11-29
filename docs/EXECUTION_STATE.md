@@ -115,6 +115,21 @@ Non-blocking observations from the production build:
 
 ## Safety and release state
 
-- PR #6 remains an unmerged draft; `main` is unchanged.
+- Historical snapshot before the 2026-11-29 consolidation: PR #6 was an unmerged draft and `main` was unchanged. This statement is superseded by the current authoritative reconciliation at the top of this document.
 - No production deployment, live service modification, destructive data operation, or database migration was performed.
 - CI success is evidence for the tested PR head only; it does not promote R0 or any release gate to VERIFIED or DONE.
+
+
+## Current verification addendum — 2026-11-29
+
+- Latest observed main commit before this addendum: `ed3901ab73d652f5865a6ad6f3527737e984cbb3` (R0 distribution audit CI/recovery evidence update); use live Git history for the current HEAD.
+- Exact-main push CI on parent `6ecb602fda7539af25f94451001228f5b0c60c51` is now independently verified through raw GitHub Actions and check-runs APIs:
+  - Architecture Governance run [46239216385](https://github.com/bijanbijane/Audiocode/actions/runs/46239216385): SUCCESS; core TypeScript/reliability/quality/build job passed. Four conditional jobs (cross-target installer, native binary, Sherpa runtime, Koochik provenance) were SKIPPED on this documentation-only push.
+  - AVAPARDAZ Quality & Release Gates run [46239216393](https://github.com/bijanbijane/Audiocode/actions/runs/46239216393): SUCCESS; Level 1 lint/typecheck/build, Levels 2–4 suites, and Level 5 CEP/supply-chain audit passed.
+  - Exact SHA check-runs: 8 total, 4 SUCCESS and 4 SKIPPED; no failures. Skipped jobs are not platform/package acceptance evidence.
+- The convenience `fetch_commit_workflow_runs` wrapper remains PR-trigger-only (FR-005); raw GitHub API `actions/runs?head_sha=<SHA>` plus `commits/<SHA>/check-runs` is the verified push-CI fallback.
+- Recovery-lock source recheck confirms the primary operation lock has PID/hostname/token metadata, while the secondary `.update-operation-lock.recovery` directory has no owner lease. A crash during stale-lock recovery can leave a persistent fail-closed lock. A naive stale-PID check followed by rename has a check/rename race and must not be implemented.
+- No runtime code change was made: a local clone attempt failed before checkout with DNS resolution error `Could not resolve host: github.com`. No local branch or working tree was created; local tests/build remain NOT RUN.
+- R6-WP09C remains PARTIAL / trust-root owner-policy blocked. No key, signature, artifact publication, or Production configuration was changed.
+- Physical Windows 11/macOS 14/15 and Adobe Audition 25.x acceptance remains NOT RUN.
+- Next execution: obtain a content-complete main checkout or an equivalent testable source environment; design and process-kill-test a race-safe recovery-lock lease protocol before changing updater locking. In parallel, continue owner-independent R6 evidence work; do not invent a Production trust root.
