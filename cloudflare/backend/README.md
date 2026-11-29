@@ -12,12 +12,15 @@ Status: source foundation implemented; not deployed and not connected to product
 - Accepts direct API paths and the existing /platform-api prefix.
 - Auth endpoints fail closed unless a Cloudflare Rate Limiting binding is configured.
 - Health endpoint exposes no secrets or account data.
+- Protected `POST /api/v1/license/lease` verifies the existing EdDSA JWT, binds ownership to its `sub`, validates the SHA-256 device fingerprint, and issues the legacy-compatible Ed25519 offline-license envelope.
+- Device-seat enforcement, oldest-device eviction, seat upsert, and lease insertion execute in one D1 `batch()` transaction. Paid offline entitlement ends at the subscription's `current_period_end`, matching the existing PostgreSQL implementation; `offline_grace_hours` does not truncate already-paid access.
+- The lease envelope preserves the exact legacy field set and signing input: base64(JSON payload) signed as UTF-8 bytes, with both base64 and hex signature representations.
 
 ## Required bindings and secrets before publication
 
 D1 binding DB points to audiocode-db (existing Production database ID: 44565b91-1f85-4e6c-8e58-227dc82ced47).
 
-Provision and attach a Cloudflare Rate Limiting binding named AUTH_RATE_LIMITER. The Worker keys limits by route and Cloudflare-provided client IP. Without it, register/login return 503.
+Provision and attach a Cloudflare Rate Limiting binding named AUTH_RATE_LIMITER. The Worker keys limits by route and Cloudflare-provided client IP. Without it, register/login/license issuance return 503.
 
 Provision these values only through Worker Secrets/Vars:
 - ED25519_PRIVATE_KEY_PEM — existing production private key.
@@ -30,10 +33,25 @@ Do not generate, rotate or substitute the production signing key. If the existin
 
 ## Deliberate limitations
 
-Implemented routes: GET /healthz, GET /api/v1/crypto/public-key, POST /api/v1/auth/register, POST /api/v1/auth/login.
+Implemented routes: GET /healthz, GET /api/v1/crypto/public-key, POST /api/v1/auth/register, POST /api/v1/auth/login, POST /api/v1/license/lease.
 
-Not implemented: JWT middleware on protected routes, D1 license lease issuance and seat enforcement, license sync/revocation, model catalog/manifests, payment routes, usage telemetry, and sanitized error reporting. Unknown routes return 404; nothing is proxied to the legacy API.
+Not implemented: separate /api/v1/license/enforce-device-seat route, license sync/revocation, model catalog/manifests, payment routes, usage telemetry, and sanitized error reporting. Unknown routes return 404; nothing is proxied to the legacy API.
 
-The D1 schema does not yet fully represent the PostgreSQL license policy (including offline_grace_hours and legacy lease revocation/expiry fields). A separate additive migration and transactional concurrency design are required before license routes can be ported. No Production migration is included.
+The D1 schema already has explicit `revoked_at` and `expires_at` lease columns; the Worker maps the legacy boolean revocation state to `revoked_at IS NULL` and legacy paid offline expiry to `expires_at = subscriptions.current_period_end`. The additive `0002_license_seat_index.sql` migration adds only a query index; it does not rewrite data. The legacy PostgreSQL `offline_grace_hours` field is not used to shorten paid offline entitlement, so no speculative default is added to D1. The migration has not been applied to Production.
 
 Tests use a structural D1 fake and Node crypto. They are not a substitute for Miniflare/workerd and D1 emulator integration tests. Cloudflare documents native support for node:crypto in Workers: https://developers.cloudflare.com/workers/runtime-apis/nodejs/crypto/. Worker CPU limits and scrypt latency must be validated on the actual account before public authentication is enabled.
+
+
+## Atomic lease issuance design
+
+The Worker uses one D1 `batch()` call for the entire seat/lease state transition:
+
+1. Count distinct active lease devices for the authenticated account and derive the maximum from the database-backed subscription tier (FREE_TRIAL=1, PRO_MONTHLY=2, PRO_ANNUAL=3, STUDIO_ENTERPRISE=10).
+2. If a new device exceeds the limit, revoke the oldest distinct device leases first; a known current device is retained during a tier downgrade.
+3. Mark corresponding `device_seats` rows revoked and upsert the current device.
+4. Insert the new lease, expiring at the active subscription's paid-period end.
+5. Read the inserted lease before the batch commits; sign the payload only after the batch succeeds.
+
+D1 documents batches as sequential SQL transactions with all-or-nothing rollback if a statement fails. That guarantee supports atomicity of the state transition; it does not replace the required D1/workerd concurrency integration test. See https://developers.cloudflare.com/d1/worker-api/d1-database/.
+
+The unit tests use a structural D1 fake. They verify request validation, envelope compatibility, and that the state changes are submitted as one five-statement batch. They do not execute SQLite and do not prove concurrent-request behavior. No Production migration or Worker deployment has occurred.
