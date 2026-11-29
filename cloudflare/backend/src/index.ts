@@ -151,12 +151,18 @@ async function register(request: Request, env: Env): Promise<Response> {
   const rateError = rateLimitResponse(await checkRateLimit(env.AUTH_RATE_LIMITER, 'auth:register:' + clientIpKey(request)));
   if (rateError) return rateError;
   const body = await readJson(request);
-  const emailRaw = body?.email, password = body?.password;
-  if (typeof emailRaw !== 'string' || !EMAIL_PATTERN.test(emailRaw.trim())) return json({ error: 'INVALID_EMAIL', messageFa: 'نشانی ایمیل معتبر نیست.' }, 400);
+  if (!body || !hasOnlyKeys(body, ['email', 'password'])) {
+    return json({ error: 'INVALID_REGISTRATION_PAYLOAD' }, 400);
+  }
+  const emailRaw = body.email, password = body.password;
+  const normalizedEmail = typeof emailRaw === 'string' ? emailRaw.trim() : '';
+  if (!normalizedEmail || normalizedEmail.length > 254 || !EMAIL_PATTERN.test(normalizedEmail)) {
+    return json({ error: 'INVALID_EMAIL', messageFa: 'نشانی ایمیل معتبر نیست.' }, 400);
+  }
   if (typeof password !== 'string' || password.length < 10 || password.length > 1024) return json({ error: 'WEAK_PASSWORD', messageFa: 'رمز عبور باید بین ۱۰ تا ۱۰۲۴ کاراکتر باشد.' }, 400);
   try { signingKeys(env); parseTtl(env.ACCESS_TOKEN_TTL_SECONDS); }
   catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
-  const email = emailRaw.trim().toLowerCase();
+  const email = normalizedEmail.toLowerCase();
   const userId = `usr_${crypto.randomUUID()}`;
   try {
     const result = await env.DB.prepare(`INSERT INTO users (user_id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`)
@@ -172,7 +178,12 @@ async function login(request: Request, env: Env): Promise<Response> {
   const rateError = rateLimitResponse(await checkRateLimit(env.AUTH_RATE_LIMITER, 'auth:login:' + clientIpKey(request)));
   if (rateError) return rateError;
   const body = await readJson(request);
-  if (typeof body?.email !== 'string' || !body.email.trim() || typeof body.password !== 'string') return json({ error: 'INVALID_CREDENTIALS_PAYLOAD' }, 400);
+  if (!body || !hasOnlyKeys(body, ['email', 'password']) ||
+      typeof body.email !== 'string' || !body.email.trim() || body.email.trim().length > 254 ||
+      !EMAIL_PATTERN.test(body.email.trim()) || typeof body.password !== 'string' ||
+      body.password.length > 1024) {
+    return json({ error: 'INVALID_CREDENTIALS_PAYLOAD' }, 400);
+  }
   try { signingKeys(env); parseTtl(env.ACCESS_TOKEN_TTL_SECONDS); }
   catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
   let user: UserRow | null;
@@ -338,7 +349,13 @@ async function issueOfflineLicenseLease(
   userId: string,
 ): Promise<Response> {
   const body = await readJson(request);
-  if (!body) return json({ error: 'INVALID_LICENSE_REQUEST' }, 400);
+  if (!body || !hasOnlyKeys(body, ['userId', 'deviceFingerprintHash', 'deviceFingerprint', 'displayName'])) {
+    return json({ error: 'INVALID_LICENSE_REQUEST' }, 400);
+  }
+  if (body.displayName !== undefined &&
+      (typeof body.displayName !== 'string' || body.displayName.trim().length > 128)) {
+    return json({ error: 'INVALID_DISPLAY_NAME' }, 400);
+  }
   if (body.userId !== undefined && body.userId !== userId) {
     return json({ error: 'FORBIDDEN_USER_IDOR_MISMATCH' }, 403);
   }
