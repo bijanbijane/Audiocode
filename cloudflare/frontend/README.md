@@ -29,3 +29,9 @@ The Node test suite covers service-binding proxy preservation, static asset fall
 ## Staging status — 2026-11-29
 
 Wrangler configuration now defines `audiocode-frontend-staging` and binds its `BACKEND` service to `audiocode-backend-staging`. The Cloudflare static asset build completed successfully in GitHub Actions, but the staging frontend has not been deployed. The deployment workflow reached the backend deploy step and stopped because the GitHub Actions `CLOUDFLARE_API_TOKEN` secret is empty. No live frontend-to-backend request has been verified.
+
+## Browser account/API flow
+
+The Studio now mounts `PlatformAccountMenu` from `src/App.tsx`. It uses the existing same-origin `/platform-api/api/v1/*` client contract for registration, login, and authenticated `GET /api/v1/auth/me`. In the Cloudflare Workers topology, the frontend Worker routes `/platform-api/*` through its `BACKEND` Service Binding; this is server-to-server and does not expose the backend Worker hostname to browser JavaScript. The Vite separate-mode proxy targets the Fastify Platform API at `127.0.0.1:4000` for local development. Because both browser paths are same-origin, no cross-origin browser CORS exception is required.
+
+The access token is stored in tab-scoped `sessionStorage`, checked against its JWT expiry, and cleared on 401/expiry. Sign-out is currently client-side only; the stateless JWT can remain valid until expiry (default one hour). This is not server-side token revocation.
