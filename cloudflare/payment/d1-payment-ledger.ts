@@ -227,7 +227,7 @@ export class D1PaymentLedger {
   async processVerifiedEvent(
     event: VerifiedProviderPaymentEvent,
     payloadSha256: string,
-    processedAt: string,
+    nowIso: string,
     policy: PaymentEntitlementPolicy,
   ): Promise<ProcessVerifiedPaymentResult> {
     if (event.eventType === 'PAYMENT_REFUNDED') {
@@ -263,7 +263,7 @@ export class D1PaymentLedger {
           provider, provider_event_id, payload_sha256, processing_status, received_at
         ) VALUES (?, ?, ?, 'RECEIVED', ?)
         ON CONFLICT(provider, provider_event_id) DO NOTHING
-      `).bind(providerId, event.providerEventId, payloadSha256.toLowerCase(), nowIso),
+      `).bind(providerId, event.providerEventId, payloadSha256.toLowerCase(), processedAt),
 
       this.db.prepare(`
         UPDATE payment_orders
@@ -274,7 +274,7 @@ export class D1PaymentLedger {
             SELECT 1 FROM payment_webhook_events
             WHERE provider = ? AND provider_event_id = ? AND processing_status = 'RECEIVED'
           )
-      `).bind(nowIso, order.orderId, nowIso, event.provider.toLowerCase(), event.providerEventId),
+      `).bind(processedAt, order.orderId, processedAt, providerId, event.providerEventId),
 
       this.db.prepare(event.eventType === 'PAYMENT_SUCCEEDED' ? `
         UPDATE payment_orders
@@ -294,7 +294,7 @@ export class D1PaymentLedger {
             SELECT 1 FROM payment_webhook_events
             WHERE provider = ? AND provider_event_id = ? AND processing_status = 'RECEIVED'
           )
-      `).bind(nowIso, order.orderId, nowIso, event.provider.toLowerCase(), event.providerEventId),
+      `).bind(processedAt, order.orderId, processedAt, providerId, event.providerEventId),
     ];
 
     if (event.eventType === 'PAYMENT_SUCCEEDED') {
@@ -328,8 +328,8 @@ export class D1PaymentLedger {
           )
         ON CONFLICT(subscription_id) DO NOTHING
       `).bind(
-        subscriptionId, nowIso, nowIso, nowIso, nowIso, periodSeconds,
-        nowIso, order.orderId, event.provider.toLowerCase(), event.providerEventId,
+        subscriptionId, processedAt, processedAt, processedAt, processedAt, periodSeconds,
+        processedAt, order.orderId, providerId, event.providerEventId,
       ));
     }
 
@@ -347,8 +347,8 @@ export class D1PaymentLedger {
           processed_at = ?
       WHERE provider = ? AND provider_event_id = ? AND processing_status = 'RECEIVED'
     `).bind(
-      order.orderId, event.eventType, event.eventType, nowIso,
-      event.provider.toLowerCase(), event.providerEventId,
+      order.orderId, event.eventType, event.eventType, processedAt,
+      providerId, event.providerEventId,
     ));
 
     const results = await this.db.batch(statements);
@@ -362,7 +362,7 @@ export class D1PaymentLedger {
       SELECT processing_status AS processingStatus
       FROM payment_webhook_events
       WHERE provider = ? AND provider_event_id = ?
-    `).bind(event.provider.toLowerCase(), event.providerEventId)
+    `).bind(providerId, event.providerEventId)
       .first<{ processingStatus: 'RECEIVED' | 'APPLIED' | 'REJECTED' }>();
 
     if (eventRow?.processingStatus !== 'APPLIED') {
