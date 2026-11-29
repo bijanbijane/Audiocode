@@ -145,8 +145,8 @@ describe('BackendAuthAndPaymentService JWT verification policy', () => {
       paymentWebhookHmacSecret: 'test-secret',
     });
     const now = Math.floor(Date.now() / 1000);
-    const makeToken = (claims: Record<string, unknown>, typ: unknown = 'JWT') => {
-      const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ })).toString('base64url');
+    const makeToken = (claims: Record<string, unknown>, headerFields: Record<string, unknown> = { alg: 'EdDSA', typ: 'JWT' }) => {
+      const header = Buffer.from(JSON.stringify(headerFields)).toString('base64url');
       const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
       const input = `${header}.${payload}`;
       const signature = crypto.sign(null, Buffer.from(input), privateKey).toString('base64url');
@@ -158,7 +158,7 @@ describe('BackendAuthAndPaymentService JWT verification policy', () => {
       sub: 'usr_test',
       email: 'test@example.com',
     });
-    assert.throws(() => service.verifyEdDsaJwt(makeToken(validClaims, undefined)), /JWT_UNSUPPORTED_ALG/);
+    assert.throws(() => service.verifyEdDsaJwt(makeToken(validClaims, { alg: 'EdDSA' })), /JWT_UNSUPPORTED_ALG/);
     assert.throws(() => service.verifyEdDsaJwt(makeToken({
       sub: 'usr_test', email: 'test@example.com', exp: now + 60,
     })), /JWT_INVALID_CLAIMS/);
