@@ -30,8 +30,6 @@ jobs:
     name: Build and deploy isolated AudioCode staging
     runs-on: ubuntu-latest
     environment: staging
-    env:
-      CLOUDFLARE_DEPLOY_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - name: Checkout exact branch commit
         uses: actions/checkout@v4
@@ -47,18 +45,23 @@ jobs:
         run: npm run lint
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
-      - name: Report missing staging deployment credential
-        if: ${{ env.CLOUDFLARE_DEPLOY_TOKEN == '' }}
-        run: echo "::warning::CLOUDFLARE_API_TOKEN is not configured; staging build passed but Worker deployment is skipped."
       - name: Deploy staging backend only
-        if: ${{ env.CLOUDFLARE_DEPLOY_TOKEN != '' }}
-        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.toml --env staging
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not configured; staging backend deployment is skipped."
+            exit 0
+          fi
+          npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.toml --env staging
         env:
-          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_DEPLOY_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
       - name: Deploy staging frontend only
-        if: ${{ env.CLOUDFLARE_DEPLOY_TOKEN != '' }}
-        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.toml --env staging
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not configured; staging frontend deployment is skipped."
+            exit 0
+          fi
+          npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.toml --env staging
         env:
-          CLOUDFLARE_API_TOKEN: ${{ env.CLOUDFLARE_DEPLOY_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
