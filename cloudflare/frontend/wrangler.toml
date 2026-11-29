@@ -7,7 +7,7 @@ upload_source_maps = true
 directory = "../../dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/platform-api", "/platform-api/*", "/healthz"]
+run_worker_first = ["/platform-api", "/platform-api/*", "/healthz", "/ort/*"]
 
 [[services]]
 binding = "BACKEND"
