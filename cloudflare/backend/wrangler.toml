@@ -37,3 +37,43 @@ namespace_id = "61402976"
 [ratelimits.simple]
 limit = 20
 period = 60
+
+
+# Isolated staging environment. Bindings are explicitly redeclared so this
+# environment cannot inherit the Production D1 database or rate-limit namespaces.
+[env.staging]
+name = "audiocode-backend-staging"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "audiocode-staging-db"
+database_id = "bdfee758-d69a-4242-99bf-c27b283396b6"
+migrations_dir = "../migrations"
+
+[[env.staging.ratelimits]]
+name = "AUTH_RATE_LIMITER"
+namespace_id = "20261129011"
+[env.staging.ratelimits.simple]
+limit = 10
+period = 60
+
+[[env.staging.ratelimits]]
+name = "USAGE_RATE_LIMITER"
+namespace_id = "20261129012"
+[env.staging.ratelimits.simple]
+limit = 120
+period = 60
+
+[[env.staging.ratelimits]]
+name = "ERROR_RATE_LIMITER"
+namespace_id = "20261129013"
+[env.staging.ratelimits.simple]
+limit = 20
+period = 60
+
+[[env.staging.ratelimits]]
+name = "LICENSE_RATE_LIMITER"
+namespace_id = "20261129014"
+[env.staging.ratelimits.simple]
+limit = 20
+period = 60

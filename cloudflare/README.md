@@ -130,3 +130,60 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - These are source/build/contract validations only. They do not prove deployed Workers, production secrets, live service binding, browser login, or D1 request flow.
 - Live account audit remains unchanged: `audiocode-backend` and `audiocode-frontend` are absent; `audiocode-db` exists with migration `0001_platform_core` only and zero application rows in the audited tables. The Studio entrypoint does not instantiate `PlatformApiClient`.
 - No Worker deployment, route/domain change, secret mutation, D1 migration, or application-data write was performed. Production activation remains blocked on the existing Ed25519 key pair/key ID/version being recovered and matched, a product-approved account/login UI integration, and operation-specific deployment approval.
+
+## Isolated staging environment — 2026-11-29
+
+- D1 database `audiocode-staging-db` exists independently of Production:
+  - UUID: `bdfee758-d69a-4242-99bf-c27b283396b6`
+  - Jurisdiction: `us`; primary region: `WNAM`; read replication: disabled.
+- Migrations `0001_platform_core` and `0002_license_seat_index` were applied to this staging D1 only. A catalog read confirmed all application tables and the new active-lease index.
+- A staging-only D1 write/read/delete round-trip against `schema_migrations` succeeded; a final SELECT confirmed the probe row was removed.
+- Worker `audiocode-backend-staging` was created through the Cloudflare API with a D1 binding to the staging UUID and four independent staging Rate Limiting bindings. Deployment ID: `6ba71d51e2864d4abca68c3b67b60546`.
+- The deployed entrypoint is deliberately a temporary health/bootstrap module (`backend/staging-bootstrap.js`). It only exposes `GET /healthz`, which performs `SELECT 1` against D1; it does not expose registration, login, license, telemetry, or user-write routes. The Worker upload API rejected the raw TypeScript backend source because it had not been compiled; no TypeScript source was deployed as JavaScript.
+- Frontend Worker `audiocode-frontend-staging` is not deployed. The Cloudflare-specific static asset build succeeded in GitHub Actions, but the staging deployment workflow could not authenticate because the repository Actions secret `CLOUDFLARE_API_TOKEN` is absent/empty. No token was added or exposed.
+- The bootstrap Worker's public URL is `https://audiocode-backend-staging.bijanbijane-1.workers.dev`. The connected execution environment blocks direct outbound requests to this Worker hostname, so its public HTTP health response has not been observed in this session. Deployment metadata is confirmed; runtime HTTP smoke is NOT VERIFIED.
+- The full backend remains fail-closed for authentication until the existing Ed25519 key pair, key ID and key version are recovered and matched to the Desktop trust root. No substitute key was generated.
+- No Production Worker, D1 database, route, domain, secret, or traffic setting was changed.
+
+### D1 cost and quota review — 2026-11-29
+
+Official Cloudflare D1 pricing/limits documentation (pricing last updated 2026-10-30; limits last updated 2026-11-20) states:
+
+- Workers Free: 10 D1 databases/account, 500 MB maximum per database, 5 GB aggregate storage, 5 million rows read/day and 100,000 rows written/day.
+- Workers Paid: first 100,000 databases included, 25 billion rows read/month and 50 million rows written/month included, 5 GB storage included; additional databases above 100,000 cost $0.10/month each, and storage above the included amount is $0.75/GB-month. Query overages are separately metered.
+- D1 has no compute charge while idle; query and storage usage determine billing. The staging database is small and currently has only schema/indexes plus no retained probe data.
+- The known account inventory had one D1 before staging and now has two, below the Free database-count limit and far below the Paid included database count. The connected account tool did not expose the account's actual Workers billing plan or aggregate D1 usage, so account-specific plan/usage billing is NOT VERIFIED. Do not interpret this as a billing-plan confirmation.
+
+References: https://developers.cloudflare.com/d1/platform/pricing/ and https://developers.cloudflare.com/d1/platform/limits/.
+
+### Full staging backend deployment — 2026-11-29 update
+
+The earlier bootstrap Worker deployment (`6ba71d51e2864d4abca68c3b67b60546`) has been superseded by the full compiled Cloudflare backend bundle.
+
+- Worker: `audiocode-backend-staging`
+- Current deployment ID: `782a31294d9648b8bfc8de79e28f5c88`
+- Worker version tag: `10561c6e793c45f2a025d13e961f3aad`
+- Source: Wrangler-compiled `cloudflare/backend/src/index.ts` from feature branch commit `85e54276aab20932df9516258592e7cbc48e875b`; compiled bundle was uploaded through the authorized Cloudflare connector.
+- Runtime: `2026-11-29`; standard usage model; observability enabled; invocation logs disabled.
+- Bindings confirmed by settings readback: staging D1 `DB` plus `AUTH_RATE_LIMITER`, `USAGE_RATE_LIMITER`, `ERROR_RATE_LIMITER`, and `LICENSE_RATE_LIMITER` namespaces `20261129011`–`20261129014`.
+- The deployed Worker now includes the full API routes, D1 readiness health endpoint, and `GET /api/v1/auth/me`. The bootstrap-only module is no longer the active deployed entrypoint.
+- No Ed25519 secret/config bindings are present. Registration/login remain fail-closed with `PLATFORM_SIGNING_NOT_CONFIGURED`; no replacement key was generated.
+- GitHub Actions run `46293200997` passed frozen Bun install, root TypeScript check, static asset build, both Wrangler dry-runs, and bundle export. Its actual Wrangler deploy steps were skipped because `CLOUDFLARE_API_TOKEN` is empty; the full backend was uploaded separately through the connected Cloudflare API.
+- A follow-up GitHub-runner HTTP smoke test is being added to verify `/healthz`, missing-token 401, and fail-closed registration 503. Until that run passes, runtime HTTP health is NOT VERIFIED.
+- Frontend Worker `audiocode-frontend-staging` remains undeployed; the dry-run confirms its 65-file asset bundle and Service Binding target, but no live browser → frontend Worker → backend → D1 request has been verified.
+
+### Live staging backend smoke result — 2026-11-29
+
+- The first HTTP smoke (run `46293546534`, attempt 1) reached an older active Worker version that did not yet include the D1-readiness response field; it failed as expected and exposed a stale-version deployment race.
+- Re-uploaded the exact Wrangler-compiled backend bundle from branch commit `6e71642b0eeb0087101175d08af0e656b276d00f` through the Cloudflare connector. Current active version ID: `92645213-23a9-4a8e-be44-95dfe92fb274` (version 4); active deployment ID: `72830084-25e6-4e95-89f7-6d5037886c3d`, 100% traffic.
+- GitHub Actions run `46293546534`, attempt 2, SUCCESS. From the GitHub runner, live `GET /healthz` returned `service=audiocode-backend`, `status=ok`, `database=connected`; this confirms the active Worker executed a real `SELECT 1` through its staging D1 binding.
+- The same smoke verified missing bearer token is rejected with HTTP 401 and registration without the original Ed25519 signing material fails closed with HTTP 503. No user row was inserted; post-smoke D1 count for `users` is 0.
+- The workflow's actual Wrangler deploy steps were skipped because `CLOUDFLARE_API_TOKEN` is empty. The active backend was deployed through the connected Cloudflare API after Wrangler compiled the bundle. The frontend deploy step was also skipped; frontend Worker remains NOT DEPLOYED.
+- Current backend runtime status: COMPLETED_AND_VERIFIED for Worker deployment, D1 read health, missing-token rejection, and fail-closed signing-key guard. Successful registration/login and live account lookup remain BLOCKED until the original Ed25519 key material is recovered. Frontend → Backend live integration remains NOT VERIFIED.
+
+### Native Workers Builds fallback assessment — 2026-11-29
+
+- Cloudflare Workers Builds account limit readback: `has_reached_build_minutes_limit=false`; refresh at `2026-11-30T23:59:59.999Z`.
+- Created a repository connection for this official repository only: `ca8a59ed-a956-48a4-9221-b63aca7e8518` (`github`, repo ID `1460497848`, owner ID `338238765`). No build trigger or build configuration was created.
+- The Workers Builds API requires a dedicated build token and its associated Cloudflare API token ID. The connected Cloudflare identity did not expose a token ID/secret, and GitHub Actions `CLOUDFLARE_API_TOKEN` is empty. No existing build token belonging to another application was reused; no broad account-level API token was created.
+- Therefore native Workers Builds cannot yet deploy the frontend without a dedicated, least-privilege deployment credential. The repository connection is present but inactive; no automatic builds are configured.

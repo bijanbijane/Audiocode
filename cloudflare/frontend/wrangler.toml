@@ -12,3 +12,11 @@ run_worker_first = ["/platform-api", "/platform-api/*", "/healthz", "/ort/*", "/
 [[services]]
 binding = "BACKEND"
 service = "audiocode-backend"
+
+# Isolated staging frontend; its Service Binding targets only the staging backend.
+[env.staging]
+name = "audiocode-frontend-staging"
+
+[[env.staging.services]]
+binding = "BACKEND"
+service = "audiocode-backend-staging"

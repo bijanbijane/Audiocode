@@ -585,7 +585,15 @@ async function issueOfflineLicenseLease(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const path = normalizePath(new URL(request.url).pathname);
-    if (request.method === 'GET' && path === '/healthz') return json({ service: 'audiocode-backend', status: 'ok' });
+    if (request.method === 'GET' && path === '/healthz') {
+      try {
+        const readiness = await env.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
+        if (readiness?.ready !== 1) throw new Error('D1_READINESS_QUERY_FAILED');
+        return json({ service: 'audiocode-backend', status: 'ok', database: 'connected' });
+      } catch {
+        return json({ service: 'audiocode-backend', status: 'degraded', database: 'unavailable' }, 503);
+      }
+    }
     if (request.method === 'GET' && path === '/api/v1/crypto/public-key') {
       try {
         const keys = signingKeys(env);
@@ -613,6 +621,11 @@ export default {
       const rateError = rateLimitResponse(await checkRateLimit(env.LICENSE_RATE_LIMITER, 'license-lease:' + auth.principal.sub));
       if (rateError) return rateError;
       return issueOfflineLicenseLease(request, env, auth.principal.sub);
+    }
+    if (request.method === 'GET' && path === '/api/v1/auth/me') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return json({ userId: auth.principal.sub, email: auth.principal.email, status: 'ACTIVE' });
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);

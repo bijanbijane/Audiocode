@@ -1,0 +1,96 @@
+name: AudioCode Staging Deployment
+
+on:
+  push:
+    branches:
+      - feat/staging-platform-integration
+    paths:
+      - 'cloudflare/backend/src/**'
+      - 'cloudflare/backend/wrangler.toml'
+      - 'cloudflare/frontend/src/**'
+      - 'cloudflare/frontend/wrangler.toml'
+      - 'cloudflare/migrations/**'
+      - 'src/platform/**'
+      - 'src/App.tsx'
+      - 'vite.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/audiocode-staging-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audiocode-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    name: Build and deploy isolated AudioCode staging
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout exact branch commit
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Type check
+        run: npm run lint
+      - name: Build Cloudflare static assets
+        run: npm run build:cloudflare
+      - name: Validate isolated staging backend configuration
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --outdir /tmp/audiocode-backend-staging-bundle --config cloudflare/backend/wrangler.toml --env staging
+      - name: Export compiled staging backend bundle for the connected Cloudflare deployment
+        run: |
+          echo "AUDIOCODE_BUNDLE_FILES_BEGIN"
+          find /tmp/audiocode-backend-staging-bundle -maxdepth 2 -type f -print
+          for bundle in /tmp/audiocode-backend-staging-bundle/*.js; do
+            [ -f "$bundle" ] || continue
+            echo "AUDIOCODE_BUNDLE_BEGIN:$(basename "$bundle")"
+            base64 -w0 "$bundle"
+            echo
+            echo "AUDIOCODE_BUNDLE_END"
+          done
+          echo "AUDIOCODE_BUNDLE_FILES_END"
+      - name: Validate isolated staging frontend assets and service binding
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.toml --env staging
+      - name: Deploy staging backend only
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not configured; staging backend deployment is skipped."
+            exit 0
+          fi
+          npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.toml --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
+      - name: Smoke test deployed staging backend and fail-closed authentication
+        run: |
+          set -euo pipefail
+          base="https://audiocode-backend-staging.bijanbijane-1.workers.dev"
+          health="$(curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --max-time 20 "$base/healthz")"
+          echo "$health"
+          node -e 'const x=JSON.parse(process.argv[1]); if(x.service!=="audiocode-backend" || x.status!=="ok" || x.database!=="connected") process.exit(1)' "$health"
+          me_status="$(curl --silent --show-error --output /tmp/audiocode-me.json --write-out '%{http_code}' "$base/api/v1/auth/me")"
+          test "$me_status" = "401"
+          register_status="$(curl --silent --show-error --output /tmp/audiocode-register.json --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{"email":"staging-key-check@example.invalid","password":"StrongPassword2026!"}' "$base/api/v1/auth/register")"
+          test "$register_status" = "503"
+          node -e 'const x=require("/tmp/audiocode-register.json"); if(x.error!=="PLATFORM_SIGNING_NOT_CONFIGURED") process.exit(1)' 
+          echo "PASS: HTTP health reaches staging D1; missing bearer is rejected; registration fails closed without the original signing key."
+      - name: Deploy staging frontend only
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not configured; staging frontend deployment is skipped."
+            exit 0
+          fi
+          npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.toml --env staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38

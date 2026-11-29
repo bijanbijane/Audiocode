@@ -31,6 +31,7 @@ function harness() {
           return { success: true, meta: { changes: 1 } };
         },
         async first<T>() {
+          if (query.includes('SELECT 1 AS ready')) return { ready: 1 } as T;
           if (query.includes('FROM users WHERE user_id')) {
             const [userId] = values as [string];
             return (userId === 'usr_test'
@@ -133,8 +134,37 @@ test('public key discovery rejects mismatched signing keys', async () => {
   const mismatch = { ...env, ED25519_PUBLIC_KEY_PEM: other } as Env;
   assert.equal((await worker.fetch(new Request('https://worker.test/api/v1/crypto/public-key'), mismatch)).status, 503);
 });
-test('health is independent of secrets and D1', async () => {
-  assert.equal((await worker.fetch(new Request('https://worker.test/healthz'), {} as Env)).status, 200);
+test('health verifies D1 readiness without requiring signing secrets', async () => {
+  const { env } = harness();
+  const withoutSigningKeys = {
+    ...env,
+    ED25519_PRIVATE_KEY_PEM: undefined,
+    ED25519_PUBLIC_KEY_PEM: undefined,
+    ED25519_KEY_ID: undefined,
+    ED25519_KEY_VERSION: undefined,
+  } as unknown as Env;
+  const response = await worker.fetch(new Request('https://worker.test/healthz'), withoutSigningKeys);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    service: 'audiocode-backend',
+    status: 'ok',
+    database: 'connected',
+  });
+});
+
+test('health returns degraded when the D1 binding is unavailable', async () => {
+  const { env } = harness();
+  const unavailable = {
+    ...env,
+    DB: { prepare() { throw new Error('D1 unavailable'); }, batch: async () => [] },
+  } as unknown as Env;
+  const response = await worker.fetch(new Request('https://worker.test/healthz'), unavailable);
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), {
+    service: 'audiocode-backend',
+    status: 'degraded',
+    database: 'unavailable',
+  });
 });
 
 test('offline lease issuance preserves the legacy signed envelope and batches seat enforcement atomically', async () => {

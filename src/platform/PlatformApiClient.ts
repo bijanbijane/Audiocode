@@ -10,6 +10,12 @@ export interface PlatformApiUserSession {
   readonly accessToken: string;
 }
 
+export interface PlatformApiAccount {
+  readonly userId: string;
+  readonly email: string;
+  readonly status: 'ACTIVE' | 'SUSPENDED' | 'DELETED';
+}
+
 export interface PlatformApiPublicKeyInfo {
   readonly publicKeySpkiBase64: string;
   readonly algorithm: 'Ed25519';
@@ -120,11 +126,13 @@ export interface PlatformApiSanitizedErrorResult {
 export interface PlatformApiClientOptions {
   readonly basePath?: string;
   readonly fetchImpl?: typeof fetch;
+  readonly onUnauthorized?: () => void;
 }
 
 export class PlatformApiClient {
   private readonly basePath: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly onUnauthorized?: () => void;
 
   constructor(options: PlatformApiClientOptions = {}) {
     const basePath = (options.basePath ?? '/platform-api').trim().replace(/\/+$/, '');
@@ -133,6 +141,7 @@ export class PlatformApiClient {
     }
     this.basePath = basePath;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.onUnauthorized = options.onUnauthorized;
   }
 
   public register(email: string, password: string): Promise<PlatformApiUserSession> {
@@ -148,6 +157,16 @@ export class PlatformApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
+    });
+  }
+
+  public getCurrentAccount(accessToken: string): Promise<PlatformApiAccount> {
+    if (typeof accessToken !== 'string' || !accessToken.trim()) {
+      throw new Error('PLATFORM_API_ACCESS_TOKEN_REQUIRED');
+    }
+    return this.request('/api/v1/auth/me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
   }
 
@@ -308,6 +327,7 @@ export class PlatformApiClient {
     }
 
     if (!response.ok) {
+      if (response.status === 401) this.onUnauthorized?.();
       const record = body && typeof body === 'object' ? body as Record<string, unknown> : {};
       const code = typeof record.error === 'string'
         ? record.error

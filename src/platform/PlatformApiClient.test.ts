@@ -294,3 +294,34 @@ test('usage telemetry applies bounded defaults and rejects malformed client meta
   }), /PLATFORM_API_USAGE_QUANTITY_INVALID/);
   assert.equal(calls, 0);
 });
+
+test('current account lookup uses the authenticated same-origin API route', async () => {
+  let calledUrl = '';
+  let capturedInit: RequestInit | undefined;
+  const client = new PlatformApiClient({
+    fetchImpl: async (input, init) => {
+      calledUrl = String(input);
+      capturedInit = init;
+      return new Response(JSON.stringify({
+        userId: 'usr-1',
+        email: 'user@example.com',
+        status: 'ACTIVE',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  const account = await client.getCurrentAccount('valid-token');
+  assert.equal(calledUrl, '/platform-api/api/v1/auth/me');
+  assert.equal(new Headers(capturedInit?.headers).get('authorization'), 'Bearer valid-token');
+  assert.deepEqual(account, { userId: 'usr-1', email: 'user@example.com', status: 'ACTIVE' });
+});
+
+test('unauthorized API responses notify the session owner without logging credentials', async () => {
+  let unauthorizedCalls = 0;
+  const client = new PlatformApiClient({
+    onUnauthorized: () => { unauthorizedCalls++; },
+    fetchImpl: async () => new Response(JSON.stringify({ error: 'INVALID_BEARER_TOKEN' }), { status: 401 }),
+  });
+  await assert.rejects(() => client.getCurrentAccount('expired-token'), (error: unknown) =>
+    error instanceof PlatformApiHttpError && error.status === 401 && error.code === 'INVALID_BEARER_TOKEN');
+  assert.equal(unauthorizedCalls, 1);
+});
