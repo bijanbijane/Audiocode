@@ -240,10 +240,10 @@ export class BackendAuthAndPaymentService {
   }
 
   public verifyEdDsaJwt(token: string): { sub: string; email: string } {
-    if (typeof token !== 'string') throw new Error('JWT_MALFORMED');
+    if (typeof token !== 'string' || token.length > 8192) throw new Error('JWT_MALFORMED');
     const parts = token.split('.');
-    if (parts.length !== 3 || parts.some((p) => p.length === 0)) throw new Error('JWT_MALFORMED');
-    const [header, payload, sigB64] = parts;
+    if (parts.length !== 3 || parts.some((part) => part.length === 0)) throw new Error('JWT_MALFORMED');
+    const [header, payload, signatureBase64] = parts;
 
     let parsedHeader: { alg?: unknown; typ?: unknown };
     try {
@@ -254,23 +254,33 @@ export class BackendAuthAndPaymentService {
     } catch {
       throw new Error('JWT_MALFORMED');
     }
-    if (!parsedHeader || typeof parsedHeader !== 'object' || parsedHeader.alg !== 'EdDSA') {
+    if (!parsedHeader || typeof parsedHeader !== 'object' ||
+        parsedHeader.alg !== 'EdDSA' || parsedHeader.typ !== 'JWT') {
       throw new Error('JWT_UNSUPPORTED_ALG');
     }
 
-    const ok = crypto.verify(
+    const signature = Buffer.from(signatureBase64, 'base64url');
+    if (signature.length !== 64 || !crypto.verify(
       null,
       Buffer.from(`${header}.${payload}`, 'utf8'),
       this.publicKeyObj,
-      Buffer.from(sigB64, 'base64url'),
-    );
-    if (!ok) throw new Error('JWT_INVALID_SIGNATURE');
+      signature,
+    )) {
+      throw new Error('JWT_INVALID_SIGNATURE');
+    }
 
-    let decoded: { sub?: unknown; email?: unknown; exp?: unknown; nbf?: unknown };
+    let decoded: {
+      sub?: unknown;
+      email?: unknown;
+      iat?: unknown;
+      exp?: unknown;
+      nbf?: unknown;
+    };
     try {
       decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
         sub?: unknown;
         email?: unknown;
+        iat?: unknown;
         exp?: unknown;
         nbf?: unknown;
       };
@@ -278,44 +288,22 @@ export class BackendAuthAndPaymentService {
       throw new Error('JWT_MALFORMED');
     }
 
-    if (
-      !decoded ||
-      typeof decoded !== 'object' ||
-      typeof decoded.sub !== 'string' ||
-      decoded.sub.length === 0 ||
-      typeof decoded.email !== 'string' ||
-      typeof decoded.exp !== 'number' ||
-      !Number.isFinite(decoded.exp)
-    ) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded) ||
+        typeof decoded.sub !== 'string' || decoded.sub.length === 0 || decoded.sub.length > 128 ||
+        typeof decoded.email !== 'string' || decoded.email.length > 254 ||
+        !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(decoded.email) ||
+        typeof decoded.iat !== 'number' || !Number.isSafeInteger(decoded.iat) ||
+        typeof decoded.exp !== 'number' || !Number.isSafeInteger(decoded.exp) ||
+        decoded.exp <= decoded.iat || decoded.iat > nowSec ||
+        (decoded.nbf !== undefined &&
+          (typeof decoded.nbf !== 'number' || !Number.isSafeInteger(decoded.nbf)))) {
       throw new Error('JWT_INVALID_CLAIMS');
     }
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (typeof decoded.nbf === 'number' && Number.isFinite(decoded.nbf) && nowSec < decoded.nbf) {
+    if (typeof decoded.nbf === 'number' && nowSec < decoded.nbf) {
       throw new Error('JWT_NOT_YET_VALID');
     }
-    if (nowSec > decoded.exp) {
-      throw new Error('JWT_EXPIRED');
-    }
+    if (nowSec >= decoded.exp) throw new Error('JWT_EXPIRED');
     return { sub: decoded.sub, email: decoded.email };
-  }
-
-  private verifyWebhookHmac(rawPayload: string, providedHex: string): boolean {
-    if (
-      typeof this.config.paymentWebhookHmacSecret !== 'string' ||
-      this.config.paymentWebhookHmacSecret.trim().length === 0
-    ) {
-      return false;
-    }
-    if (!providedHex || !/^[0-9a-fA-F]+$/.test(providedHex) || providedHex.length % 2 !== 0) {
-      return false;
-    }
-    const expectedHex = crypto
-      .createHmac('sha256', this.config.paymentWebhookHmacSecret)
-      .update(rawPayload, 'utf8')
-      .digest('hex');
-
-    const a = Buffer.from(expectedHex, 'hex');
-    const b = Buffer.from(providedHex, 'hex');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 }
