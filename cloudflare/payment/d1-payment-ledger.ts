@@ -10,6 +10,10 @@ export interface D1RunResult {
   readonly error?: string;
 }
 
+export interface D1BatchResult<T = unknown> extends D1RunResult {
+  readonly results?: T[];
+}
+
 export interface D1AllResult<T> {
   readonly results: T[];
   readonly success?: boolean;
@@ -25,7 +29,7 @@ export interface D1PreparedStatement {
 
 export interface D1Database {
   prepare(query: string): D1PreparedStatement;
-  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1RunResult[]>;
+  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1BatchResult<T>[]>;
 }
 
 export type PaymentOrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED' | 'EXPIRED';
@@ -139,12 +143,20 @@ export class D1PaymentLedger {
       orderId, provider, input.planTier, input.amountMinorUnits, currency,
       idempotencyKey, expiresAt, userId,
     );
-    const select = this.db.prepare(\`${ORDER_SELECT.replace(/WHERE order_id = \\?/, 'WHERE user_id = ? AND idempotency_key = ?')}\`).bind(userId, idempotencyKey);
+    const select = this.db.prepare(`
+      SELECT order_id AS orderId, user_id AS userId, provider,
+             plan_tier AS planTier, amount_minor_units AS amountMinorUnits,
+             currency, provider_checkout_id AS providerCheckoutId,
+             status, idempotency_key AS idempotencyKey, expires_at AS expiresAt
+      FROM payment_orders
+      WHERE user_id = ? AND idempotency_key = ?
+      LIMIT 1
+    `).bind(userId, idempotencyKey);
     const results = await this.db.batch([insert, select]);
     assertD1Success(results[0]);
     assertD1Success(results[1]);
 
-    const row = await select.first<PaymentOrderRecord>();
+    const row = (results[1] as D1BatchResult<PaymentOrderRecord>).results?.[0];
     if (!row) throw new Error('PAYMENT_USER_NOT_ACTIVE_OR_ORDER_NOT_CREATED');
 
     // Reusing a key for a different commercial intent must never silently return
