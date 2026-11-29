@@ -23,6 +23,8 @@ export interface PaymentOrderForProvider {
   readonly description: string;
   readonly successReturnUrl: string;
   readonly cancelReturnUrl: string;
+  /** Set only when reconciling an order after checkout creation. */
+  readonly providerCheckoutId?: string;
 }
 
 export interface ProviderCheckoutSession {
@@ -39,6 +41,8 @@ export interface VerifiedProviderPaymentEvent {
   /** Must resolve to an existing server-created payment order. */
   readonly merchantOrderId: string;
   readonly providerPaymentId: string;
+  /** Present when the provider event carries the original checkout-session reference. */
+  readonly providerCheckoutId?: string;
   readonly amountMinorUnits: number;
   readonly currency: string;
   readonly occurredAtUnixMs: number;
@@ -100,12 +104,19 @@ export function assertPaymentEventMatchesOrder(
     !event ||
     typeof event.provider !== 'string' ||
     event.provider.trim().toLowerCase() !== order.provider.trim().toLowerCase() ||
+    (event.eventType !== 'PAYMENT_SUCCEEDED' &&
+      event.eventType !== 'PAYMENT_FAILED' &&
+      event.eventType !== 'PAYMENT_REFUNDED') ||
     typeof event.providerEventId !== 'string' ||
     event.providerEventId.trim().length === 0 ||
     typeof event.merchantOrderId !== 'string' ||
     event.merchantOrderId !== order.orderId ||
     typeof event.providerPaymentId !== 'string' ||
     event.providerPaymentId.trim().length === 0 ||
+    (order.providerCheckoutId !== undefined &&
+      event.providerCheckoutId !== order.providerCheckoutId) ||
+    !Number.isSafeInteger(order.amountMinorUnits) ||
+    order.amountMinorUnits <= 0 ||
     !Number.isSafeInteger(event.amountMinorUnits) ||
     event.amountMinorUnits !== order.amountMinorUnits ||
     typeof event.currency !== 'string' ||
