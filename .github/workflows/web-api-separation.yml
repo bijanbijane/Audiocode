@@ -81,3 +81,30 @@ jobs:
           path: ci-logs/
           if-no-files-found: warn
           retention-days: 7
+
+  build-cloudflare-backend-staging-bundle:
+    name: Build Cloudflare Backend Worker bundle for isolated staging
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Bundle Worker TypeScript without replacing Node compatibility
+        run: |
+          mkdir -p dist-staging
+          ./node_modules/.bin/esbuild cloudflare/backend/src/index.ts --bundle --platform=browser --format=esm --target=es2022 --external:node:crypto --outfile=dist-staging/audiocode-backend-staging.js
+          sha256sum dist-staging/audiocode-backend-staging.js > dist-staging/SHA256SUMS
+
+      - name: Publish isolated staging bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: audiocode-backend-staging-bundle
+          path: dist-staging/
+          if-no-files-found: error
+          retention-days: 7
