@@ -22,6 +22,32 @@ function collectDistAssets(baseDir: string, currentDir: string): Array<{path: st
   return results.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+
+function findLocalModelWeights(baseDir: string, currentDir: string): string[] {
+  const violations: string[] = [];
+  if (!fs.existsSync(currentDir)) return violations;
+  const modelWeightExtension = /\.(onnx|gguf|ggml|safetensors|pt|pth|ckpt|tflite|pb|h5|mlmodel)(\.data)?$/i;
+  const modelDirectoryBinary = /\.(bin|data|model|zip|tar|gz)$/i;
+  const modelNamedBinary = /(^|\/)[^/]*(model|weights?)[^/]*\.(bin|data|zip|tar|gz)$/i;
+  for (const entry of fs.readdirSync(currentDir, {withFileTypes: true})) {
+    const fullPath = path.join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      violations.push(...findLocalModelWeights(baseDir, fullPath));
+    } else if (entry.isFile()) {
+      const relativePath = path.relative(baseDir, fullPath).split(path.sep).join('/');
+      const isInsideModelDirectory = /(^|\/)(models?|weights?)(\/|$)/i.test(relativePath);
+      if (
+        modelWeightExtension.test(relativePath) ||
+        (isInsideModelDirectory && modelDirectoryBinary.test(relativePath)) ||
+        modelNamedBinary.test(relativePath)
+      ) {
+        violations.push(relativePath);
+      }
+    }
+  }
+  return violations.sort((a, b) => a.localeCompare(b));
+}
+
 export default defineConfig(({mode}) => {
   // In separate mode, the browser UI runs on its own Vite origin while API
   // requests are reverse-proxied to the independently running local/API server.
@@ -150,6 +176,22 @@ export default defineConfig(({mode}) => {
             JSON.stringify(releaseManifest, null, 2),
             'utf-8',
           );
+        },
+      },
+      // Model weights must remain local. Never include them in the static web build
+      // that may be published to Cloudflare Workers Static Assets.
+      {
+        name: 'local-only-model-asset-guard',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const violations = findLocalModelWeights(resolvedBuildOutDir, resolvedBuildOutDir);
+          if (violations.length > 0) {
+            throw new Error(
+              'Local-only model assets detected in dist; refusing to create a cloud-publishable build: ' +
+              violations.join(', '),
+            );
+          }
         },
       },
     ],
