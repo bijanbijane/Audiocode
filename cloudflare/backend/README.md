@@ -89,3 +89,15 @@ The browser's account menu stores the access token only in tab-scoped `sessionSt
 The temporary bootstrap entrypoint was superseded. Current `audiocode-backend-staging` deployment ID is `782a31294d9648b8bfc8de79e28f5c88`, version tag `10561c6e793c45f2a025d13e961f3aad`. It runs the Wrangler-compiled full `src/index.ts` bundle from branch commit `85e54276aab20932df9516258592e7cbc48e875b`, with the isolated staging D1 and all four staging Rate Limiting bindings. The `/healthz` route performs a real D1 `SELECT 1`.
 
 No Ed25519 signing-key bindings are provisioned on this staging Worker. Registration and login must remain fail-closed; do not use substitute signing keys. A GitHub-runner HTTP smoke test is pending. The previous bootstrap deployment ID `6ba71d51e2864d4abca68c3b67b60546` is historical and is not the active Worker version.
+
+### Live staging runtime verification
+
+The active staging version is `92645213-23a9-4a8e-be44-95dfe92fb274` (version 4), deployment `72830084-25e6-4e95-89f7-6d5037886c3d`, at 100% traffic. It was compiled by Wrangler from branch commit `6e71642b0eeb0087101175d08af0e656b276d00f` and uploaded via the authorized Cloudflare connector.
+
+GitHub Actions run `46293546534`, attempt 2, passed the live HTTP smoke:
+- `GET /healthz` returned `status=ok` and `database=connected` after executing D1 `SELECT 1`.
+- `GET /api/v1/auth/me` without a bearer token returned HTTP 401.
+- `POST /api/v1/auth/register` without the original signing key returned HTTP 503 (`PLATFORM_SIGNING_NOT_CONFIGURED`) before any user row was written.
+- D1 `users` count after the smoke remained zero.
+
+The first smoke attempt had reached a stale older Worker version and failed; version 4 was uploaded from the exact compiled bundle and the rerun passed. The full frontend Worker is still not deployed because GitHub Actions has no `CLOUDFLARE_API_TOKEN`; frontend Wrangler dry-run and asset build passed, but no live browser-to-backend request exists yet.
