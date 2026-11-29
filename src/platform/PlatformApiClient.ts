@@ -1,5 +1,5 @@
 /**
- * Browser-safe client for the isolated Fastify/PostgreSQL Platform API.
+ * Browser-safe client for the same-origin AudioCode Platform API.
  *
  * All requests are same-origin and live behind /platform-api/.
  * No signing keys, database settings, or plan/expiry overrides belong in the browser.
@@ -82,6 +82,41 @@ export class PlatformApiHttpError extends Error {
   }
 }
 
+export type PlatformApiUsageEventType =
+  | 'APP_LAUNCH'
+  | 'TRANSCRIPTION_COMPLETED'
+  | 'EDIT_COMPLETED'
+  | 'RENDER_COMPLETED'
+  | 'EXPORT_COMPLETED';
+
+export interface PlatformApiUsageEventInput {
+  readonly eventType: PlatformApiUsageEventType;
+  readonly idempotencyKey: string;
+  readonly quantity?: number;
+  readonly durationMs?: number | null;
+  readonly appVersion: string;
+  readonly platform: string;
+}
+
+export interface PlatformApiUsageEventResult {
+  readonly eventId: string;
+  readonly accepted: true;
+  readonly duplicate: boolean;
+}
+
+export interface PlatformApiSanitizedErrorInput {
+  readonly errorCode: string;
+  readonly component: string;
+  readonly severity: 'INFO' | 'WARNING' | 'ERROR' | 'FATAL';
+  readonly appVersion: string;
+  readonly platform: string;
+}
+
+export interface PlatformApiSanitizedErrorResult {
+  readonly reportId: string;
+  readonly accepted: true;
+}
+
 export interface PlatformApiClientOptions {
   readonly basePath?: string;
   readonly fetchImpl?: typeof fetch;
@@ -113,6 +148,96 @@ export class PlatformApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
+    });
+  }
+
+  public recordUsageEvent(
+    accessToken: string,
+    event: PlatformApiUsageEventInput,
+  ): Promise<PlatformApiUsageEventResult> {
+    if (typeof accessToken !== 'string' || !accessToken.trim()) {
+      throw new Error('PLATFORM_API_ACCESS_TOKEN_REQUIRED');
+    }
+    const eventTypes = new Set<PlatformApiUsageEventType>([
+      'APP_LAUNCH',
+      'TRANSCRIPTION_COMPLETED',
+      'EDIT_COMPLETED',
+      'RENDER_COMPLETED',
+      'EXPORT_COMPLETED',
+    ]);
+    if (!event || !eventTypes.has(event.eventType)) {
+      throw new Error('PLATFORM_API_USAGE_EVENT_TYPE_INVALID');
+    }
+    if (typeof event.idempotencyKey !== 'string' || !/^[A-Za-z0-9._:-]{8,128}$/.test(event.idempotencyKey)) {
+      throw new Error('PLATFORM_API_IDEMPOTENCY_KEY_INVALID');
+    }
+    const quantity = event.quantity ?? 1;
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000) {
+      throw new Error('PLATFORM_API_USAGE_QUANTITY_INVALID');
+    }
+    const durationMs = event.durationMs ?? null;
+    if (durationMs !== null && (!Number.isSafeInteger(durationMs) || durationMs < 0 || durationMs > 604_800_000)) {
+      throw new Error('PLATFORM_API_USAGE_DURATION_INVALID');
+    }
+    if (typeof event.appVersion !== 'string' || !/^[A-Za-z0-9.+_-]{1,64}$/.test(event.appVersion) ||
+        typeof event.platform !== 'string' || !/^[A-Za-z0-9_.-]{1,32}$/.test(event.platform)) {
+      throw new Error('PLATFORM_API_USAGE_CLIENT_METADATA_INVALID');
+    }
+
+    return this.request('/api/v1/usage/events', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      // Reconstruct the allowlisted payload instead of serializing caller input.
+      body: JSON.stringify({
+        eventType: event.eventType,
+        idempotencyKey: event.idempotencyKey,
+        quantity,
+        durationMs,
+        appVersion: event.appVersion,
+        platform: event.platform,
+      }),
+    });
+  }
+
+  public reportSanitizedError(
+    accessToken: string,
+    report: PlatformApiSanitizedErrorInput,
+  ): Promise<PlatformApiSanitizedErrorResult> {
+    if (typeof accessToken !== 'string' || !accessToken.trim()) {
+      throw new Error('PLATFORM_API_ACCESS_TOKEN_REQUIRED');
+    }
+    const severities = new Set<PlatformApiSanitizedErrorInput['severity']>([
+      'INFO',
+      'WARNING',
+      'ERROR',
+      'FATAL',
+    ]);
+    if (!report ||
+        typeof report.errorCode !== 'string' || !/^[A-Z0-9_.:-]{1,96}$/.test(report.errorCode) ||
+        typeof report.component !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(report.component) ||
+        !severities.has(report.severity) ||
+        typeof report.appVersion !== 'string' || !/^[A-Za-z0-9.+_-]{1,64}$/.test(report.appVersion) ||
+        typeof report.platform !== 'string' || !/^[A-Za-z0-9_.-]{1,32}$/.test(report.platform)) {
+      throw new Error('PLATFORM_API_SANITIZED_ERROR_FIELDS_INVALID');
+    }
+
+    return this.request('/api/v1/errors/report', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      // Messages, stacks, paths and project data are intentionally not part of this contract.
+      body: JSON.stringify({
+        errorCode: report.errorCode,
+        component: report.component,
+        severity: report.severity,
+        appVersion: report.appVersion,
+        platform: report.platform,
+      }),
     });
   }
 
