@@ -31,3 +31,10 @@ unit tests against a mocked API.
 
 The Cloudflare Worker also requires its configured D1 and AUTH_RATE_LIMITER
 bindings. The production D1 must not be used by a development deployment.
+
+## Regression validation
+
+Run `npm run test:separation` to execute the Platform API client, session lifecycle,
+compatibility proxy, loopback routing and backend service contract tests. The
+session lifecycle suite covers registration, login, initialization, malformed
+storage, logout, API errors and storage failure behavior.
