@@ -66,4 +66,4 @@ The structural unit tests verify request validation, envelope compatibility, and
 - `POST /api/v1/errors/report` accepts only an error code, component, severity, app version, and platform. The Worker generates the stored message and SHA-256 fingerprint itself.
 - Both endpoints derive user identity from the verified JWT subject and require an ACTIVE account.
 - Arbitrary fields are rejected. Raw error messages, stack traces, file paths, audio, transcripts, project names, model files, and user content are never stored by these routes.
-- Both endpoints share the route/IP keyed `AUTH_RATE_LIMITER`; without that binding they return 503.
+- All authentication and protected routes require the `AUTH_RATE_LIMITER` binding. Registration/login are keyed by Cloudflare client IP; license, usage, and error-report routes are keyed by authenticated user ID to avoid throttling unrelated users behind a shared IP. Exceeded limits return 429; a missing or failing binding returns 503.
