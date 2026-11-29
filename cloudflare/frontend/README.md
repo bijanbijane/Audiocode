@@ -35,3 +35,7 @@ Wrangler configuration now defines `audiocode-frontend-staging` and binds its `B
 The Studio now mounts `PlatformAccountMenu` from `src/App.tsx`. It uses the existing same-origin `/platform-api/api/v1/*` client contract for registration, login, and authenticated `GET /api/v1/auth/me`. In the Cloudflare Workers topology, the frontend Worker routes `/platform-api/*` through its `BACKEND` Service Binding; this is server-to-server and does not expose the backend Worker hostname to browser JavaScript. The Vite separate-mode proxy targets the Fastify Platform API at `127.0.0.1:4000` for local development. Because both browser paths are same-origin, no cross-origin browser CORS exception is required.
 
 The access token is stored in tab-scoped `sessionStorage`, checked against its JWT expiry, and cleared on 401/expiry. Sign-out is currently client-side only; the stateless JWT can remain valid until expiry (default one hour). This is not server-side token revocation.
+
+### Backend staging dependency status
+
+The target backend Worker is now deployed and its live D1 health/auth fail-closed smoke passed (GitHub Actions run `46293546534`, attempt 2). The frontend Worker itself remains undeployed: the staging workflow's frontend deploy step explicitly skipped because `CLOUDFLARE_API_TOKEN` is empty. The frontend Wrangler dry-run confirmed the 65-file static asset bundle and `BACKEND` Service Binding target, but there is no live frontend Worker URL or browser-to-backend request yet.
