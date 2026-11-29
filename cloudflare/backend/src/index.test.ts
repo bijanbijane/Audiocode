@@ -45,6 +45,9 @@ function harness() {
     },
     },
     AUTH_RATE_LIMITER: { async limit() { return { success: true }; } },
+    USAGE_RATE_LIMITER: { async limit() { return { success: true }; } },
+    ERROR_RATE_LIMITER: { async limit() { return { success: true }; } },
+    LICENSE_RATE_LIMITER: { async limit() { return { success: true }; } },
     ED25519_PRIVATE_KEY_PEM: privatePem, ED25519_PUBLIC_KEY_PEM: publicPem,
     ED25519_KEY_ID: 'test-ed25519-v1', ED25519_KEY_VERSION: '1',
   };
