@@ -28,8 +28,17 @@ describe('Section 106: Production Backend Server Bootstrap (Rate Limiter, JWT Ho
     const getRoutes = new Map<string, (req: any, reply: FastifyReplyLike) => Promise<unknown>>();
 
     let poolEnded = false;
+    let accountStatus = 'ACTIVE';
+    let failAccountLookup = false;
     const mockPool: ProductionPgPoolLike = {
-      async query<TRow>() {
+      async query<TRow>(sql: string, params?: unknown[]) {
+        if (sql.includes('FROM users WHERE id = $1')) {
+          if (failAccountLookup) throw new Error('DATABASE_UNAVAILABLE');
+          return {
+            rows: [{ id: String(params?.[0] ?? ''), status: accountStatus } as unknown as TRow],
+            rowCount: 1,
+          };
+        }
         return { rows: [{ '?column?': 1 } as unknown as TRow], rowCount: 1 };
       },
       async end() {
@@ -121,6 +130,33 @@ describe('Section 106: Production Backend Server Bootstrap (Rate Limiter, JWT Ho
       await hooks.preHandler[0](authReq, authRep.reply);
       assert.equal(authReq.authenticatedUserId, 'usr_prod_1');
     }
+
+    // Account suspension takes effect immediately even while the signed JWT is still valid.
+    accountStatus = 'SUSPENDED';
+    const suspendedReq: ProductionFastifyRequestLike = {
+      ip: '10.0.0.1',
+      url: '/api/v1/license/lease',
+      headers: { authorization: `Bearer ${validJwt}` },
+    };
+    const suspendedRep = makeReply();
+    await hooks.preHandler[0](suspendedReq, suspendedRep.reply);
+    assert.equal(suspendedRep.getStatus(), 401);
+    assert.deepEqual(suspendedRep.getPayload(), { error: 'ACCOUNT_INACTIVE' });
+    assert.equal(suspendedReq.authenticatedUserId, undefined);
+
+    // Database lookup failures must fail closed, not silently authenticate or mask as bad credentials.
+    accountStatus = 'ACTIVE';
+    failAccountLookup = true;
+    const unavailableReq: ProductionFastifyRequestLike = {
+      ip: '10.0.0.1',
+      url: '/api/v1/license/lease',
+      headers: { authorization: `Bearer ${validJwt}` },
+    };
+    const unavailableRep = makeReply();
+    await hooks.preHandler[0](unavailableReq, unavailableRep.reply);
+    assert.equal(unavailableRep.getStatus(), 503);
+    assert.deepEqual(unavailableRep.getPayload(), { error: 'AUTHENTICATION_UNAVAILABLE' });
+    assert.equal(unavailableReq.authenticatedUserId, undefined);
 
     await boot.shutdown('SIGTERM');
     assert.equal(poolEnded, true);
