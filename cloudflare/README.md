@@ -155,3 +155,19 @@ Official Cloudflare D1 pricing/limits documentation (pricing last updated 2026-1
 - The known account inventory had one D1 before staging and now has two, below the Free database-count limit and far below the Paid included database count. The connected account tool did not expose the account's actual Workers billing plan or aggregate D1 usage, so account-specific plan/usage billing is NOT VERIFIED. Do not interpret this as a billing-plan confirmation.
 
 References: https://developers.cloudflare.com/d1/platform/pricing/ and https://developers.cloudflare.com/d1/platform/limits/.
+
+### Full staging backend deployment — 2026-11-29 update
+
+The earlier bootstrap Worker deployment (`6ba71d51e2864d4abca68c3b67b60546`) has been superseded by the full compiled Cloudflare backend bundle.
+
+- Worker: `audiocode-backend-staging`
+- Current deployment ID: `782a31294d9648b8bfc8de79e28f5c88`
+- Worker version tag: `10561c6e793c45f2a025d13e961f3aad`
+- Source: Wrangler-compiled `cloudflare/backend/src/index.ts` from feature branch commit `85e54276aab20932df9516258592e7cbc48e875b`; compiled bundle was uploaded through the authorized Cloudflare connector.
+- Runtime: `2026-11-29`; standard usage model; observability enabled; invocation logs disabled.
+- Bindings confirmed by settings readback: staging D1 `DB` plus `AUTH_RATE_LIMITER`, `USAGE_RATE_LIMITER`, `ERROR_RATE_LIMITER`, and `LICENSE_RATE_LIMITER` namespaces `20261129011`–`20261129014`.
+- The deployed Worker now includes the full API routes, D1 readiness health endpoint, and `GET /api/v1/auth/me`. The bootstrap-only module is no longer the active deployed entrypoint.
+- No Ed25519 secret/config bindings are present. Registration/login remain fail-closed with `PLATFORM_SIGNING_NOT_CONFIGURED`; no replacement key was generated.
+- GitHub Actions run `46293200997` passed frozen Bun install, root TypeScript check, static asset build, both Wrangler dry-runs, and bundle export. Its actual Wrangler deploy steps were skipped because `CLOUDFLARE_API_TOKEN` is empty; the full backend was uploaded separately through the connected Cloudflare API.
+- A follow-up GitHub-runner HTTP smoke test is being added to verify `/healthz`, missing-token 401, and fail-closed registration 503. Until that run passes, runtime HTTP health is NOT VERIFIED.
+- Frontend Worker `audiocode-frontend-staging` remains undeployed; the dry-run confirms its 65-file asset bundle and Service Binding target, but no live browser → frontend Worker → backend → D1 request has been verified.
