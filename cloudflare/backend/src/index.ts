@@ -209,6 +209,7 @@ async function issueOfflineLicenseLease(
 
   const now = new Date();
   const nowIso = now.toISOString();
+  const nowSec = Math.floor(now.getTime() / 1000);
   const leaseId = crypto.randomUUID();
   try {
     // The seat eviction, seat upsert and lease insert are one D1 transaction.
@@ -250,7 +251,9 @@ async function issueOfflineLicenseLease(
                AND active.revoked_at IS NULL
                AND active.expires_at > ?
               WHERE s.user_id = ? AND u.status = 'ACTIVE'
-                AND s.status = 'ACTIVE' AND s.current_period_end > ?
+                AND s.status = 'ACTIVE'
+                AND s.plan_tier IN ('FREE_TRIAL', 'PRO_MONTHLY', 'PRO_ANNUAL', 'STUDIO_ENTERPRISE')
+                AND s.current_period_end > ?
               GROUP BY s.subscription_id
               ORDER BY s.current_period_end DESC
               LIMIT 1
@@ -283,6 +286,7 @@ async function issueOfflineLicenseLease(
           AND EXISTS (
             SELECT 1 FROM subscriptions s
             WHERE s.user_id = u.user_id AND s.status = 'ACTIVE'
+              AND s.plan_tier IN ('FREE_TRIAL', 'PRO_MONTHLY', 'PRO_ANNUAL', 'STUDIO_ENTERPRISE')
               AND s.current_period_end > ?
           )
         ON CONFLICT(user_id, device_fingerprint_hash) DO UPDATE SET
@@ -298,7 +302,9 @@ async function issueOfflineLicenseLease(
         FROM users u
         JOIN subscriptions s ON s.user_id = u.user_id
         WHERE u.user_id = ? AND u.status = 'ACTIVE'
-          AND s.status = 'ACTIVE' AND s.current_period_end > ?
+          AND s.status = 'ACTIVE'
+          AND s.plan_tier IN ('FREE_TRIAL', 'PRO_MONTHLY', 'PRO_ANNUAL', 'STUDIO_ENTERPRISE')
+          AND s.current_period_end > ?
         ORDER BY s.current_period_end DESC
         LIMIT 1
       `).bind(leaseId, fingerprint, keys.keyId, nowIso, userId, nowIso),
@@ -323,12 +329,12 @@ async function issueOfflineLicenseLease(
     const planTier = lease.planTier as OfflineLicensePayload['planTier'];
     const plan = legacyPlan(planTier);
     const issuedAtMs = Date.now();
-    const expirySec = Math.floor(expiryMs / 1000);
+    const expirySec = expiryMs / 1000;
     const payload: OfflineLicensePayload = {
       licenseId: lease.licenseId,
       userId: lease.userId,
       planTier,
-      issuedAtUnixSec: Math.floor(issuedAtMs / 1000),
+      issuedAtUnixSec: nowSec,
       offlineGraceExpiresAtUnixSec: expirySec,
       subscriptionExpiresAtUnixSec: expirySec,
       allowedModelTiers: plan === 'FREE' ? ['GROUP_A'] : ['GROUP_A', 'GROUP_B'],
