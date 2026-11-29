@@ -25,3 +25,7 @@ The Worker adds COOP `same-origin`, COEP `credentialless`, `X-Content-Type-Optio
 ## Validation
 
 The Node test suite covers service-binding proxy preservation, static asset fallback, health isolation and backend-unavailable behavior. It does not replace a Wrangler dry-run or a production browser smoke test. No Worker has been published.
+
+## Staging status — 2026-11-29
+
+Wrangler configuration now defines `audiocode-frontend-staging` and binds its `BACKEND` service to `audiocode-backend-staging`. The Cloudflare static asset build completed successfully in GitHub Actions, but the staging frontend has not been deployed. The deployment workflow reached the backend deploy step and stopped because the GitHub Actions `CLOUDFLARE_API_TOKEN` secret is empty. No live frontend-to-backend request has been verified.
