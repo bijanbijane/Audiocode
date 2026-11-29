@@ -94,6 +94,23 @@ test('invalid email, weak password and duplicate registration are rejected', asy
   assert.equal((await worker.fetch(post('/api/v1/auth/register', body), env)).status, 409);
   assert.equal(users.size, 1);
 });
+
+test('authentication endpoints reject unexpected request properties and oversized email values', async () => {
+  const { env, users } = harness();
+  const registration = await worker.fetch(post('/api/v1/auth/register', {
+    email: 'extra@example.com', password: 'StrongPassword2026!', transcript: 'must-not-be-accepted',
+  }), env);
+  assert.equal(registration.status, 400);
+  const login = await worker.fetch(post('/api/v1/auth/login', {
+    email: 'extra@example.com', password: 'StrongPassword2026!', userId: 'usr_attacker',
+  }), env);
+  assert.equal(login.status, 400);
+  const oversizedEmail = await worker.fetch(post('/api/v1/auth/register', {
+    email: 'a'.repeat(250) + '@example.com', password: 'StrongPassword2026!',
+  }), env);
+  assert.equal(oversizedEmail.status, 400);
+  assert.equal(users.size, 0);
+});
 test('authentication fails closed when rate limiter is missing', async () => {
   const { env } = harness();
   const withoutLimiter = { ...env, AUTH_RATE_LIMITER: undefined } as unknown as Env;
@@ -164,6 +181,20 @@ test('offline lease route rejects legacy fingerprint hash mismatch before D1 wri
     deviceFingerprintHash: 'a'.repeat(64), deviceFingerprint: 'unrelated-device-fingerprint',
   }, { Authorization: `Bearer ${signedToken(privatePem)}` }), env);
   assert.equal(response.status, 403);
+  assert.equal(batchQueries.length, 0);
+});
+
+test('offline lease route rejects unapproved fields and oversized display names before D1 writes', async () => {
+  const { env, privatePem, batchQueries } = harness();
+  const token = signedToken(privatePem);
+  const unexpected = await worker.fetch(post('/api/v1/license/lease', {
+    deviceFingerprintHash: 'a'.repeat(64), audioPath: '/private/audio.wav',
+  }, { Authorization: `Bearer ${token}` }), env);
+  assert.equal(unexpected.status, 400);
+  const oversizedName = await worker.fetch(post('/api/v1/license/lease', {
+    deviceFingerprintHash: 'a'.repeat(64), displayName: 'x'.repeat(129),
+  }, { Authorization: `Bearer ${token}` }), env);
+  assert.equal(oversizedName.status, 400);
   assert.equal(batchQueries.length, 0);
 });
 
