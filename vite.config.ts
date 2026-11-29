@@ -27,7 +27,8 @@ function findLocalModelWeights(baseDir: string, currentDir: string): string[] {
   const violations: string[] = [];
   if (!fs.existsSync(currentDir)) return violations;
   const modelWeightExtension = /\.(onnx|gguf|ggml|safetensors|pt|pth|ckpt|tflite|pb|h5|mlmodel)(\.data)?$/i;
-  const modelDirectoryBinary = /\.(bin|data|model|zip|tar|gz)$/i;
+  const modelDirectoryBinary = /\.(model|zip|tar|gz)$/i;
+  const genericModelBinary = /\.(bin|data)$/i;
   const modelNamedBinary = /(^|\/)[^/]*(model|weights?)[^/]*\.(bin|data|zip|tar|gz)$/i;
   for (const entry of fs.readdirSync(currentDir, {withFileTypes: true})) {
     const fullPath = path.join(currentDir, entry.name);
@@ -38,6 +39,7 @@ function findLocalModelWeights(baseDir: string, currentDir: string): string[] {
       const isInsideModelDirectory = /(^|\/)(models?|weights?)(\/|$)/i.test(relativePath);
       if (
         modelWeightExtension.test(relativePath) ||
+        genericModelBinary.test(relativePath) ||
         (isInsideModelDirectory && modelDirectoryBinary.test(relativePath)) ||
         modelNamedBinary.test(relativePath)
       ) {
