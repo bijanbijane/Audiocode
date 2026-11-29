@@ -31,7 +31,10 @@
     "src/BackendAuthAndPaymentService.test.ts",
     "src/BackendLicenseAndModelRevocationService.test.ts",
     "src/server.test.ts",
-    "src/PlatformBackendServices.smoke.test.ts"
+    "src/PlatformBackendServices.smoke.test.ts",
+    "../cloudflare/payment/provider-contract.ts",
+    "../cloudflare/payment/d1-payment-ledger.ts",
+    "../cloudflare/payment/d1-payment-ledger.test.ts"
   ],
   "exclude": [
     "node_modules",
