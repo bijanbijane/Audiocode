@@ -9,7 +9,8 @@ on:
       - 'backend/src/**'
       - 'backend/db/**'
       - 'backend/Dockerfile.platform-api'
-      - 'cloudflare/payment/**'\n      - 'cloudflare/backend/**'
+      - 'cloudflare/payment/**'
+      - 'cloudflare/backend/**'
   push:
     branches: [main]
     paths:
@@ -18,7 +19,8 @@ on:
       - 'backend/src/**'
       - 'backend/db/**'
       - 'backend/Dockerfile.platform-api'
-      - 'cloudflare/payment/**'\n      - 'cloudflare/backend/**'
+      - 'cloudflare/payment/**'
+      - 'cloudflare/backend/**'
 
 permissions:
   contents: read
