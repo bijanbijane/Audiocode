@@ -15,6 +15,7 @@ on:
       - 'cloudflare/migrations/**'
       - 'src/platform/PlatformApiClient.ts'
       - 'src/platform/PlatformApiClient.test.ts'
+      - '.github/workflows/platform-api-standalone.yml'
   push:
     branches: [main]
     paths:
@@ -29,6 +30,7 @@ on:
       - 'cloudflare/migrations/**'
       - 'src/platform/PlatformApiClient.ts'
       - 'src/platform/PlatformApiClient.test.ts'
+      - '.github/workflows/platform-api-standalone.yml'
 
 permissions:
   contents: read
