@@ -48,15 +48,16 @@ async function createHarness() {
   const pair = crypto.generateKeyPairSync('ed25519');
   const privatePem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const publicPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const rateLimitKeys: string[] = [];
   const env: Env = {
     DB: db,
-    AUTH_RATE_LIMITER: { async limit() { return { success: true }; } },
+    AUTH_RATE_LIMITER: { async limit({ key }) { rateLimitKeys.push(key); return { success: true }; } },
     ED25519_PRIVATE_KEY_PEM: privatePem,
     ED25519_PUBLIC_KEY_PEM: publicPem,
     ED25519_KEY_ID: 'integration-test-key-v1',
     ED25519_KEY_VERSION: '1',
   };
-    return { mf, db, env };
+    return { mf, db, env, rateLimitKeys };
   } catch (error) {
     await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
     throw error;
@@ -140,6 +141,7 @@ test('D1 serializes concurrent lease issuance and evicts oldest distinct devices
     ]), 20_000);
     assert.deepEqual(responses.map((response) => response.status), [200, 200]);
     assert.deepEqual(await activeFingerprints(db, account.userId), [HASH_C, HASH_D]);
+    assert.ok(rateLimitKeys.includes('license-lease:' + account.userId));
 
     const rows = await db.prepare(`
       SELECT device_fingerprint_hash AS fingerprint, revoked_at
@@ -246,6 +248,7 @@ test('usage events are authenticated, idempotent and store only allowlisted metr
     assert.equal(stored[0].duration_ms, 120_000);
     assert.equal(stored[0].app_version, '1.4.0');
     assert.equal(stored[0].platform, 'WINDOWS');
+    assert.ok(rateLimitKeys.includes('usage-events:' + account.userId));
   } finally {
     await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
   }
@@ -294,6 +297,7 @@ test('error reports reject raw stack/message fields and persist only generated s
     assert.match(row.fingerprint, /^[a-f0-9]{64}$/);
     assert.equal(row.sanitized_message.includes('C:/Users'), false);
     assert.equal(row.sanitized_message.includes('raw stack trace'), false);
+    assert.ok(rateLimitKeys.includes('error-report:' + account.userId));
   } finally {
     await withTimeout('Miniflare dispose', mf.dispose(), 5_000);
   }
