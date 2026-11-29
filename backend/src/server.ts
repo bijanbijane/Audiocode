@@ -212,6 +212,19 @@ export async function bootstrapBackendServer(deps?: {
       if (typeof claims.sub !== 'string' || claims.sub.trim().length === 0) {
         return reply.status(401).send({ error: 'INVALID_OR_EXPIRED_TOKEN' });
       }
+      let account: { id: string; status: string } | undefined;
+      try {
+        const result = await pgPool.query<{ id: string; status: string }>(
+          'SELECT id, status FROM users WHERE id = $1 LIMIT 1',
+          [claims.sub.trim()],
+        );
+        account = result.rows[0];
+      } catch {
+        return reply.status(503).send({ error: 'AUTHENTICATION_UNAVAILABLE' });
+      }
+      if (!account || account.status !== 'ACTIVE') {
+        return reply.status(401).send({ error: 'ACCOUNT_INACTIVE' });
+      }
       request.authenticatedUserId = claims.sub.trim();
     } catch {
       return reply.status(401).send({ error: 'INVALID_OR_EXPIRED_TOKEN' });
