@@ -640,3 +640,69 @@ No production call site was identified in the branch-specific entrypoints and in
 ### Decision / next gate
 
 Do not add an arbitrary signature key or silently change the legacy API. Complete a repository-wide branch-aware call-site/import graph (or run a clean authenticated checkout with `rg`/TypeScript project-reference tracing). If the class is proven unused outside tests, deprecate/remove it in a separately reviewed change. If it is reachable from an update entry point, introduce an explicit fail-closed verifier dependency and define trusted-key ownership/rotation before enabling installation. 
+
+
+## Resume continuation — 2026-11-29 — bounded lifecycle and model-provenance review
+
+### Exact repository and CI snapshot
+
+- Repository branch: `integration/r6-wp08-reconciled-2026-11-29`.
+- Exact source HEAD at review start: `af8b5b13bd4274403ef3618015a8e3ebec9a4639`; `main` remained `e73394f8e00e477f1de0046e04fd233681610563`; compare remained 437 ahead / 0 behind.
+- Integration HEAD check-runs: 13/13 completed successfully. Quality & Release Gates run `46195968281` and Architecture Governance run `46195968282` completed successfully.
+- PR #7 head `290d83103353f9026283cafbd556e2a11006d6b9`: 13/13 exact-head check-runs successful; PR remains OPEN / DRAFT / NOT MERGED / mergeable=false.
+- No local checkout was available; local build and tests were not run.
+
+### Additional exact-ref source review
+
+The following lifecycle and installer files were read at the integration ref:
+
+- `src/lifecycle/BrowserPersianModelInstaller.ts`
+- `src/lifecycle/CanonicalModelProvenance.ts`
+- `src/lifecycle/LocalModelArtifactHttpRouter.ts`
+- `src/lifecycle/LocalModelLifecycleManager.ts`
+- `src/lifecycle/ModelLifecycleStateMachine.ts`
+- `src/lifecycle/ModelRepositoryContracts.ts`
+- `src/lifecycle/OpfsModelChunkStorage.ts`
+- `src/lifecycle/index.ts`
+- `src/project-core/ProjectPackageBinaryArchiver.ts`
+- `src/ui/pwa/PWAInstallControls.tsx`
+
+Additional packaging/provisioning files:
+
+- `scripts/provision-release-koochik-model.ts`
+- `scripts/provision-release-native-runtime.ts`
+- `src/asr-core/NativeReleaseTargets.mjs`
+- `src/asr-core/KoochikModelProvenance.mjs`
+- `packages/audition-cep-plugin/scripts/package-plugin.mjs`
+- `packages/audition-cep-plugin/client/app.js`
+- `packages/audition-cep-plugin/jsx/auditionHost.jsx`
+- `backend/src/analytics/ModelDeliveryEconomicsAnalyzer.ts`
+
+No direct reference to `AvapardazPackageUpdateManager` or `ProductionReleaseAndBetaEngine` was found in these bounded source reads. This is not a repository-wide reachability proof.
+
+### Separate model-manifest trust contract
+
+- `src/lifecycle/CanonicalModelProvenance.ts` defines `ManifestSignatureVerifier` and `verifyManifestAuthenticity`. The helper validates the manifest and canonical digest; without an injected verifier it returns `SIGNATURE_KEY_UNTRUSTED`. Unsigned catalog entries are explicitly `UNSIGNED_CHECKSUM_ONLY`.
+- No direct call to `verifyManifestAuthenticity` was found in the inspected `BrowserPersianModelInstaller.ts`, `LocalModelLifecycleManager.ts`, or `LocalModelArtifactHttpRouter.ts`.
+- The model catalog and documentation explicitly disclose unsigned/checksum-only provenance. Do not conflate this separate model-artifact contract with the signed application-update manifest contract, and do not silently change install behavior without an approved trust-root/bootstrap design and an end-to-end acceptance contract.
+- The release-provisioning scripts pin upstream artifact byte lengths and SHA-256 values and refuse to overwrite an existing destination whose manifest is absent/unverifiable. These checks protect staged artifact integrity, not publisher identity.
+
+### Owner-approved scope and remaining distribution gates
+
+The existing P0-007 installation/update engineering document explicitly records that:
+1. no owner-approved Production Ed25519 public trust root has been provisioned;
+2. rotation, revocation and emergency recovery policy are still required;
+3. signed-manifest verification is not yet wired end-to-end into actual installer/update artifact acquisition and activation; and
+4. release signing key provisioning must remain separate from repository code.
+
+The release acceptance manifest independently records model-publisher signing as BLOCKED. These are explicit repository statements, not assumptions inferred from missing code.
+
+### Tooling constraint recorded
+
+A 45-file exact-ref fetch attempt exceeded the Code Mode tool-call ceiling before any source fetches executed. Smaller groups of 10 file reads succeeded. This is distinct from the earlier oversized blob-fetch rejection. Continue with small bounded groups; do not repeat a 45-call batch.
+
+### Review decision
+
+- No runtime change is justified by this continuation. The model-manifest helper already fails closed when a signed manifest lacks a trusted verifier, while current catalog entries declare checksum-only authenticity. The Production update trust-root owner and end-to-end installer signing path remain unprovisioned/unwired.
+- No key, signing configuration, installer behavior, PR, release, Production setting or user data was changed.
+- WP09C remains PARTIAL. Full 550-candidate import/call graph, Production reachability, owner-approved trust-root lifecycle and physical Windows/macOS install acceptance remain open.
