@@ -10,26 +10,26 @@
 This section supersedes stale branch, PR, and HEAD statements in the historical snapshot below. Historical evidence is retained for traceability and must not be treated as current state.
 
 - Official repository is public: `bijanbijane/Audiocode`; default branch and only authorized development branch: `main`.
-- Latest observed `main` commit: `c3b778b68c280b51c7417e9ae27de1fd5cfbed27` — `feat(integration): consolidate R0 and R6 into main` (2026-11-29 07:04:23 UTC). Its commit message records consolidation of the verified R0 baseline, R6 target-specific release packaging, and WP08 reconciliation.
+- Latest observed `main` commit: `79197820f1c43abb18d24df69c9b420961ad0785` — `docs(state): reconcile execution state with main consolidation` (2026-11-29 07:40:02 UTC), parent `c3b778b68c280b51c7417e9ae27de1fd5cfbed27`. The parent commit consolidates the verified R0 baseline, R6 target-specific release packaging, and WP08 reconciliation.
 - PR #6 was merged at 2026-11-29 07:04:25 UTC (merge commit `29ca22bc306ace6e4ca4babc504181c321be84bb`). PR #7 was closed without merge at 07:04:53 UTC; its changes must not be treated as a merged PR. The consolidation commit is the current mainline evidence for the R0/R6/WP08 content.
 - GitHub branch discovery returned `main` and an existing `integration/audiocode-main-consolidation-2026-11-29` ref. No new branch was created and no non-main branch was used for development. Continue only on `main`.
-- Current exact-main CI could not be independently re-fetched through the available check-run interface in this session: the combined-status endpoint returned no status entries. The `c3b778b` commit message states that PR-specific workflows and exact-head push validation passed; treat that as commit-message metadata, not independently inspected run evidence.
+- Current exact-main CI for `7919782` has not yet been independently re-fetched: the combined-status endpoint returned no status entries, and the available workflow-run wrapper does not enumerate push-triggered runs. The parent `c3b778b` commit message states that PR-specific workflows and exact-head push validation passed; treat that as parent-commit metadata, not evidence for this new documentation commit.
 - R6-WP09C remains **PARTIAL / BLOCKED on owner-controlled trust policy**: no owner-approved Production Ed25519 trust root, key custody, bootstrap, rotation, revocation, or emergency-recovery policy is recorded; signed package generation and end-to-end installer/update signature verification remain incomplete. Unsigned installer/update tarballs remain confined to ephemeral CI runners; do not publish them.
 - The signed update orchestrator verifies Ed25519 manifests against constructor-injected trusted public keys and fails closed when the trust root is absent. The legacy `AvapardazPackageUpdateManager` path still has only caller-supplied SHA-256 integrity checking; repository-wide production reachability is not proven. Do not invent a trust key or retrofit a verifier without the approved trust-root owner and complete call graph.
 - ADR-027 approves the internal target matrix: Windows 11 x64, macOS 14/15 Apple Silicon, and macOS 14/15 Intel, each with Adobe Audition 25.x. Physical installation and live Audition acceptance remain NOT RUN.
 - No local checkout or working tree is available in this session. Local tests/build/lint are NOT RUN. GitHub API source reads are not a local test substitute.
 
-## Repository reference
+## Historical repository reference — superseded by current reconciliation above
 
 - Default branch: `main`
-- Main baseline / current main HEAD observed: `e73394f8e00e477f1de0046e04fd233681610563`
-- Working branch: `docs/r0-baseline-audit-2026-11-27`
+- Historical main baseline before consolidation: `e73394f8e00e477f1de0046e04fd233681610563`
+- Historical working branch used before the main-only rule: `docs/r0-baseline-audit-2026-11-27`
 - Previously validated implementation HEAD: `bc8dfc2d1ae568528f39010c8c0a41cd35506606`.
 - Latest fully validated code HEAD: `1eab866d127651d5bea1630a98380358a5b66320` (all four workflows passed: Architecture/Reliability `46123690079`, AVAPARDAZ Quality Gates `46123690043`, Web/API containers `46123690110`, Platform API `46123690045`). The PR branch has documentation-only updates after this code head; no later source-code changes are included.
 - Follow-up regression-test HEAD: `5367356fc6f4efdfcee15091c7ac8da3a55d8537`; All four workflows passed: AVAPARDAZ Levels 1–5 (`46116543390`), Platform API (`46116543388`), separated Web/API container build (`46116543398`), and Architecture/Reliability (`46116543436`).
-- PR: [#6 — R0 baseline and Audition CEP ASR boundary](https://github.com/bijanbijane/Audiocode/pull/6) — OPEN, DRAFT, not merged.
-- Latest PR metadata observed: 45 changed files. PR remains open/draft; no merge.
-- All implementation changes in this execution are on the PR branch through GitHub. No local Mac checkout is used.
+- Historical PR #6 — R0 baseline and Audition CEP ASR boundary: now merged (see current reconciliation above).
+- Historical PR metadata snapshot: 45 changed files before later updates and merge.
+- Historical implementation was prepared on the PR branch through GitHub. No local checkout is available in the current session.
 
 ## Roadmap status
 
