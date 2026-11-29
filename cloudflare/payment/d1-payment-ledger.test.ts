@@ -101,7 +101,7 @@ describe('D1PaymentLedger', () => {
     const bytes = new TextEncoder().encode('provider webhook body');
     assert.equal(
       await sha256Hex(bytes),
-      'e36dcb9d8f5e1c9a5fbbbd64b88bb4a74b2e1e58bb7cdbf4e1b45f5f4f3d9b5d',
+      '614f27f05be5ae3dfa8aca4d8cbb941ed5efb8475a0217b96b6bbb1b6ac22956',
     );
   });
 
