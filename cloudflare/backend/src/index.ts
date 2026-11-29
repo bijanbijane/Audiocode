@@ -13,7 +13,7 @@ interface D1Database {
 interface RateLimitBinding { limit(options: { readonly key: string }): Promise<{ readonly success: boolean }> }
 export interface Env {
   readonly DB: D1Database;
-  readonly AUTH_RATE_LIMITER?: RateLimitBinding;
+  readonly AUTH_RATE_LIMITER: RateLimitBinding;
   readonly ED25519_PRIVATE_KEY_PEM?: string;
   readonly ED25519_PUBLIC_KEY_PEM?: string;
   readonly ED25519_KEY_ID?: string;
