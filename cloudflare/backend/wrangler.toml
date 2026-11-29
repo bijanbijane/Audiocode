@@ -1,6 +1,7 @@
 name = "audiocode-backend"
 main = "src/index.ts"
 compatibility_date = "2026-11-29"
+compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
 [[d1_databases]]
@@ -38,8 +39,6 @@ namespace_id = "61402976"
 limit = 20
 period = 60
 
-# Explicit Node.js built-in compatibility for the existing node:crypto implementation.
-compatibility_flags = ["nodejs_compat"]
 
 # Isolated staging environment. Bindings are explicitly redeclared so this
 # environment cannot inherit the Production D1 database or rate-limit namespaces.
