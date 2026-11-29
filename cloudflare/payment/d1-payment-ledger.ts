@@ -30,8 +30,14 @@ export interface D1Database {
 
 export type PaymentOrderStatus = 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED' | 'EXPIRED';
 
-export interface PaymentOrderRecord extends PaymentOrderForProvider {
+export interface PaymentOrderRecord {
+  readonly orderId: string;
   readonly userId: string;
+  readonly provider: string;
+  readonly planTier: PaymentOrderForProvider['planTier'];
+  readonly amountMinorUnits: number;
+  readonly currency: string;
+  readonly providerCheckoutId: string | null;
   readonly status: PaymentOrderStatus;
   readonly idempotencyKey: string;
   readonly expiresAt: string | null;
@@ -83,10 +89,10 @@ function normalizeCurrency(value: unknown): string {
 }
 
 function validatePeriodSeconds(value: unknown): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 60 || (value as number) > 366 * 24 * 60 * 60) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 60 || value > 366 * 24 * 60 * 60) {
     throw new Error('PAYMENT_ENTITLEMENT_PERIOD_INVALID');
   }
-  return value as number;
+  return value;
 }
 
 function assertD1Success(result: D1RunResult | undefined): void {
@@ -133,7 +139,7 @@ export class D1PaymentLedger {
       orderId, provider, input.planTier, input.amountMinorUnits, currency,
       idempotencyKey, expiresAt, userId,
     );
-    const select = this.db.prepare(ORDER_SELECT).bind(orderId);
+    const select = this.db.prepare(\`${ORDER_SELECT.replace(/WHERE order_id = \\?/, 'WHERE user_id = ? AND idempotency_key = ?')}\`).bind(userId, idempotencyKey);
     const results = await this.db.batch([insert, select]);
     assertD1Success(results[0]);
     assertD1Success(results[1]);
@@ -175,9 +181,17 @@ export class D1PaymentLedger {
 
     const order = await this.getOrder(event.merchantOrderId);
     if (!order) throw new Error('PAYMENT_ORDER_NOT_FOUND');
-    assertPaymentEventMatchesOrder(event, order);
+    assertPaymentEventMatchesOrder(event, {
+      orderId: order.orderId,
+      provider: order.provider,
+      amountMinorUnits: order.amountMinorUnits,
+      currency: order.currency,
+      providerCheckoutId: order.providerCheckoutId ?? undefined,
+    });
 
-    const periodSeconds = validatePeriodSeconds(policy.periodSecondsByPlan[order.planTier]);
+    const periodSeconds = event.eventType === 'PAYMENT_SUCCEEDED'
+      ? validatePeriodSeconds(policy.periodSecondsByPlan[order.planTier])
+      : 0;
     const subscriptionId = `sub_${order.orderId}`;
 
     const statements: D1PreparedStatement[] = [
