@@ -127,13 +127,26 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
     return null;
   }
 }
-async function rateAllowed(request: Request, env: Env, route: string): Promise<boolean> {
-  if (!env.AUTH_RATE_LIMITER) return false;
-  try { return (await env.AUTH_RATE_LIMITER.limit({ key: `${route}:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}` })).success; }
-  catch { return false; }
+type RateLimitDecision = 'allowed' | 'limited' | 'unavailable';
+async function checkRateLimit(env: Env, key: string): Promise<RateLimitDecision> {
+  if (!env.AUTH_RATE_LIMITER) return 'unavailable';
+  try {
+    return (await env.AUTH_RATE_LIMITER.limit({ key })).success ? 'allowed' : 'limited';
+  } catch {
+    return 'unavailable';
+  }
+}
+function rateLimitResponse(decision: RateLimitDecision): Response | null {
+  if (decision === 'limited') return json({ error: 'RATE_LIMITED' }, 429);
+  if (decision === 'unavailable') return json({ error: 'RATE_LIMIT_UNAVAILABLE' }, 503);
+  return null;
+}
+function clientIpKey(request: Request): string {
+  return request.headers.get('CF-Connecting-IP') ?? 'unknown';
 }
 async function register(request: Request, env: Env): Promise<Response> {
-  if (!await rateAllowed(request, env, 'register')) return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
+  const rateError = rateLimitResponse(await checkRateLimit(env, 'auth:register:' + clientIpKey(request)));
+  if (rateError) return rateError;
   const body = await readJson(request);
   const emailRaw = body?.email, password = body?.password;
   if (typeof emailRaw !== 'string' || !EMAIL_PATTERN.test(emailRaw.trim())) return json({ error: 'INVALID_EMAIL', messageFa: 'نشانی ایمیل معتبر نیست.' }, 400);
@@ -153,7 +166,8 @@ async function register(request: Request, env: Env): Promise<Response> {
   return json({ userId, accessToken: issueAccessToken(env, { sub: userId, email }) }, 201);
 }
 async function login(request: Request, env: Env): Promise<Response> {
-  if (!await rateAllowed(request, env, 'login')) return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
+  const rateError = rateLimitResponse(await checkRateLimit(env, 'auth:login:' + clientIpKey(request)));
+  if (rateError) return rateError;
   const body = await readJson(request);
   if (typeof body?.email !== 'string' || !body.email.trim() || typeof body.password !== 'string') return json({ error: 'INVALID_CREDENTIALS_PAYLOAD' }, 400);
   try { signingKeys(env); parseTtl(env.ACCESS_TOKEN_TTL_SECONDS); }
@@ -514,39 +528,36 @@ export default {
     }
 
     if (request.method === 'POST' && path === '/api/v1/usage/events') {
-      if (!await rateAllowed(request, env, 'usage-events')) {
-        return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
-      }
       const authorization = request.headers.get('authorization') ?? '';
       if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
       if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
       let principal: { sub: string; email: string };
       try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
       catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
+      const rateError = rateLimitResponse(await checkRateLimit(env, 'usage-events:' + principal.sub));
+      if (rateError) return rateError;
       return recordUsageEvent(request, env, principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/errors/report') {
-      if (!await rateAllowed(request, env, 'error-report')) {
-        return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
-      }
       const authorization = request.headers.get('authorization') ?? '';
       if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
       if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
       let principal: { sub: string; email: string };
       try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
       catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
+      const rateError = rateLimitResponse(await checkRateLimit(env, 'error-report:' + principal.sub));
+      if (rateError) return rateError;
       return recordSanitizedError(request, env, principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/license/lease') {
-      if (!await rateAllowed(request, env, 'license-lease')) {
-        return json({ error: env.AUTH_RATE_LIMITER ? 'RATE_LIMIT_UNAVAILABLE' : 'AUTH_RATE_LIMITER_NOT_CONFIGURED' }, 503);
-      }
       const authorization = request.headers.get('authorization') ?? '';
       if (!authorization.startsWith('Bearer ')) return json({ error: 'MISSING_BEARER_TOKEN' }, 401);
       if (!env.ED25519_PUBLIC_KEY_PEM) return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503);
       let principal: { sub: string; email: string };
       try { principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM); }
       catch { return json({ error: 'INVALID_BEARER_TOKEN' }, 401); }
+      const rateError = rateLimitResponse(await checkRateLimit(env, 'license-lease:' + principal.sub));
+      if (rateError) return rateError;
       return issueOfflineLicenseLease(request, env, principal.sub);
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
