@@ -128,7 +128,7 @@ async function activeFingerprints(db: Awaited<ReturnType<Miniflare['getD1Databas
 }
 
 test('D1 serializes concurrent lease issuance and evicts oldest distinct devices without exceeding plan seats', async () => {
-  const { mf, db, env } = await createHarness();
+  const { mf, db, env, rateLimitKeys } = await createHarness();
   try {
     const account = await register(env);
     const subscriptionId = await seedSubscription(db, account.userId, 'PRO_MONTHLY');
@@ -155,7 +155,7 @@ test('D1 serializes concurrent lease issuance and evicts oldest distinct devices
 });
 
 test('D1 keeps the current device when a subscription tier is downgraded', async () => {
-  const { mf, db, env } = await createHarness();
+  const { mf, db, env, rateLimitKeys } = await createHarness();
   try {
     const account = await register(env);
     const subscriptionId = await seedSubscription(db, account.userId, 'PRO_MONTHLY');
@@ -173,7 +173,7 @@ test('D1 keeps the current device when a subscription tier is downgraded', async
 });
 
 test('D1 rolls back lease revocation and seat changes when lease insertion fails', async () => {
-  const { mf, db, env } = await createHarness();
+  const { mf, db, env, rateLimitKeys } = await createHarness();
   try {
     const account = await register(env);
     const subscriptionId = await seedSubscription(db, account.userId, 'PRO_MONTHLY');
@@ -203,7 +203,7 @@ test('D1 rolls back lease revocation and seat changes when lease insertion fails
 });
 
 test('usage events are authenticated, idempotent and store only allowlisted metrics', async () => {
-  const { mf, db, env } = await createHarness();
+  const { mf, db, env, rateLimitKeys } = await createHarness();
   try {
     const account = await register(env);
     const event = {
@@ -255,7 +255,7 @@ test('usage events are authenticated, idempotent and store only allowlisted metr
 });
 
 test('error reports reject raw stack/message fields and persist only generated sanitized metadata', async () => {
-  const { mf, db, env } = await createHarness();
+  const { mf, db, env, rateLimitKeys } = await createHarness();
   try {
     const account = await register(env);
     const report = {
