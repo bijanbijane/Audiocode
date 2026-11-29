@@ -1,11 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogIn, LogOut, UserRound, X } from 'lucide-react';
-import {
-  PlatformApiAccount,
-  PlatformApiClient,
-  PlatformApiHttpError,
-  PlatformApiUserSession,
-} from './PlatformApiClient';
+import { PlatformApiClient, PlatformApiHttpError } from './PlatformApiClient';
+import type { PlatformApiAccount, PlatformApiUserSession } from './PlatformApiClient';
 import { getPlatformSessionExpiryMs, PlatformSessionStore } from './PlatformSessionStore';
 
 interface PlatformAccountMenuProps {
@@ -20,6 +16,7 @@ export const PlatformAccountMenu: React.FC<PlatformAccountMenuProps> = ({ locale
 
   const [session, setSession] = useState<PlatformApiUserSession | null>(() => store.load());
   const [account, setAccount] = useState<PlatformApiAccount | null>(null);
+  const [accountLoading, setAccountLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -47,11 +44,16 @@ export const PlatformAccountMenu: React.FC<PlatformAccountMenuProps> = ({ locale
       return;
     }
     let active = true;
+    setAccountLoading(true);
     setError('');
     client.getCurrentAccount(session.accessToken).then((result) => {
-      if (active) setAccount(result);
+      if (active) {
+        setAccount(result);
+        setAccountLoading(false);
+      }
     }).catch((cause: unknown) => {
       if (!active) return;
+      setAccountLoading(false);
       if (cause instanceof PlatformApiHttpError && cause.status === 401) {
         onUnauthorized();
         return;
@@ -150,8 +152,13 @@ export const PlatformAccountMenu: React.FC<PlatformAccountMenuProps> = ({ locale
                 {isFa ? 'خروج از این زبانه' : 'Sign out of this tab'}
               </button>
             </div>
+          ) : session && accountLoading ? (
+            <p role="status" className="py-4 text-center text-xs text-[var(--avp-text-muted)]">
+              {isFa ? 'در حال دریافت اطلاعات حساب...' : 'Loading account details...'}
+            </p>
           ) : (
             <form className="space-y-3" onSubmit={(event) => void submit(event)}>
+              {notice && <p role="status" className="rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] p-2 text-xs text-[var(--avp-text-secondary)]">{notice}</p>}
               <p className="text-xs text-[var(--avp-text-muted)]">
                 {isFa ? 'برای ورود به سرویس‌های حساب کاربری AudioCode وارد شوید.' : 'Sign in to access AudioCode account services.'}
               </p>
