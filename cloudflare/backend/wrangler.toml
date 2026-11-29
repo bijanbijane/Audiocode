@@ -1,7 +1,6 @@
 name = "audiocode-backend"
 main = "src/index.ts"
 compatibility_date = "2026-11-29"
-compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
 [[d1_databases]]
