@@ -261,3 +261,26 @@ test('rate limiting returns 429 for a limit and 503 for a binding outage', async
   assert.equal(unavailable.status, 503);
   assert.deepEqual(await unavailable.json(), { error: 'RATE_LIMIT_UNAVAILABLE' });
 });
+
+test('login applies an account-scoped rate limit after the per-IP limit', async () => {
+  const { env } = harness();
+  const keys: string[] = [];
+  const limitedEnv = {
+    ...env,
+    AUTH_RATE_LIMITER: {
+      async limit({ key }: { key: string }) {
+        keys.push(key);
+        return { success: !key.startsWith('auth:login:email:') };
+      },
+    },
+  } as Env;
+  const response = await worker.fetch(post('/api/v1/auth/login', {
+    email: 'Person@Example.com', password: 'StrongPassword2026!',
+  }), limitedEnv);
+  const emailDigest = crypto.createHash('sha256').update('person@example.com', 'utf8').digest('hex');
+  assert.equal(response.status, 429);
+  assert.deepEqual(keys, [
+    'auth:login:203.0.113.10',
+    'auth:login:email:' + emailDigest,
+  ]);
+});
