@@ -45,6 +45,10 @@ jobs:
         run: npm run lint
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
+      - name: Validate isolated staging backend configuration
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/backend/wrangler.toml --env staging
+      - name: Validate isolated staging frontend assets and service binding
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.toml --env staging
       - name: Deploy staging backend only
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
