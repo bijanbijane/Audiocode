@@ -69,10 +69,10 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some((part) => !part)) throw new Error('JWT_MALFORMED');
   const [h, p, s] = parts;
-  let header: { alg?: unknown };
+  let header: { alg?: unknown; typ?: unknown };
   let claims: Partial<JwtClaims> & { nbf?: unknown };
   try {
-    header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: unknown };
+    header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')) as { alg?: unknown; typ?: unknown };
     claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as Partial<JwtClaims> & { nbf?: unknown };
   } catch { throw new Error('JWT_MALFORMED'); }
   if (header.alg !== 'EdDSA' || header.typ !== 'JWT') throw new Error('JWT_UNSUPPORTED_ALG');
