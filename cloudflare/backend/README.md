@@ -69,3 +69,11 @@ The structural unit tests verify request validation, envelope compatibility, and
 - Both endpoints derive user identity from the verified JWT subject and require an ACTIVE account.
 - Arbitrary fields are rejected. Raw error messages, stack traces, file paths, audio, transcripts, project names, model files, and user content are never stored by these routes.
 - All authentication and protected routes require the `AUTH_RATE_LIMITER` binding. Registration/login are keyed by Cloudflare client IP; license, usage, and error-report routes are keyed by authenticated user ID to avoid throttling unrelated users behind a shared IP. Exceeded limits return 429; a missing or failing binding returns 503.
+
+## Staging bootstrap deployment — 2026-11-29
+
+A separate Worker named `audiocode-backend-staging` is deployed with the isolated D1 binding `audiocode-staging-db` and four staging-only rate-limit bindings. Deployment ID: `6ba71d51e2864d4abca68c3b67b60546`.
+
+The current deployed module is `staging-bootstrap.js`, not this full TypeScript backend. It exposes only `GET /healthz` and runs `SELECT 1` through the D1 binding. It intentionally does not expose authentication or data-write routes. The full `src/index.ts` could not be uploaded directly because Cloudflare's module upload endpoint requires compiled JavaScript; Wrangler is the supported build/deploy path.
+
+The branch-scoped staging workflow successfully installed the frozen Bun lock, passed `npm run lint`, and built `dist-cloudflare/`. Deployment stopped because `CLOUDFLARE_API_TOKEN` was empty in GitHub Actions. Do not infer a deployed full backend from the bootstrap Worker or Wrangler configuration.
