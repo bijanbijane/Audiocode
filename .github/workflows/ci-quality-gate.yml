@@ -45,6 +45,9 @@ jobs:
       - name: Guard legacy checksum-only updater from production imports
         run: npm run audit:legacy-updater-reachability
 
+      - name: Verify legacy updater audit fails closed without its target
+        run: npm run test:audit:legacy-updater-reachability
+
       - name: Generate CycloneDX SBOM from Bun lockfile
         run: bunx --bun @cdxgen/cdxgen -t bun -o sbom-bun.cdx.json .
 

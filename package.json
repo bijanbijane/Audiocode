@@ -24,6 +24,7 @@
     "dev:platform-api": "npm run --prefix backend dev",
     "audit:runtime-deps": "node scripts/audit-runtime-dependencies.mjs",
     "audit:legacy-updater-reachability": "node scripts/audit-legacy-updater-reachability.mjs",
+    "test:audit:legacy-updater-reachability": "node --test scripts/audit-legacy-updater-reachability.spec.mjs",
     "audit:express-routes": "node scripts/audit-express-route-ownership.mjs",
     "benchmark:shahab:fleurs": "tsx scripts/benchmark-shahab-fleurs.ts"
   },
