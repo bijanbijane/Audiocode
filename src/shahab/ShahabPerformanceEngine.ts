@@ -25,8 +25,8 @@ export interface ShahabPercentileSummary {
   readonly sampleCount: number;
   readonly min: number;
   readonly medianP50: number;
-  readonly p95: number;
-  readonly p99: number;
+  readonly p95: number | null;
+  readonly p99: number | null;
   readonly mean: number;
   readonly stdDev: number;
   readonly unit: string;
@@ -34,7 +34,7 @@ export interface ShahabPercentileSummary {
 
 export function computePercentileSummary(samples: readonly number[], unit: string): ShahabPercentileSummary {
   if (samples.length === 0) {
-    return { sampleCount: 0, min: 0, medianP50: 0, p95: 0, p99: 0, mean: 0, stdDev: 0, unit };
+    return { sampleCount: 0, min: 0, medianP50: 0, p95: null, p99: null, mean: 0, stdDev: 0, unit };
   }
   const sorted = [...samples].sort((a, b) => a - b);
   const n = sorted.length;
@@ -48,8 +48,8 @@ export function computePercentileSummary(samples: readonly number[], unit: strin
     sampleCount: n,
     min: Number(sorted[0].toFixed(3)),
     medianP50: pick(0.5),
-    p95: pick(0.95),
-    p99: pick(0.99),
+    p95: n >= 20 ? pick(0.95) : null,
+    p99: n >= 20 ? pick(0.99) : null,
     mean: Number(mean.toFixed(3)),
     stdDev: Number(Math.sqrt(variance).toFixed(3)),
     unit,

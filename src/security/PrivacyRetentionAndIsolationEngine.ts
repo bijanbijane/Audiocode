@@ -386,6 +386,21 @@ export class PrivacyRetentionAndIsolationEngine {
     if (!params.recordingId || !params.recordingId.trim()) {
       throw new Error('VALIDATION_ERROR: recordingId is required for deletion cascade.');
     }
+    const owner = this.recordingOwners.get(params.recordingId);
+    if (owner !== params.tenantId) {
+      this.recordSecurityEvent({
+        tenantId: params.tenantId,
+        eventType: 'TENANT_CROSS_BOUNDARY_ACCESS_DENIED',
+        severity: 'CRITICAL',
+        actorId: params.actorId,
+        resourceType: 'recording_privacy_cascade',
+        resourceId: params.recordingId,
+        actionOutcome: 'DENIED',
+        summary: 'Deletion denied: recording ownership is missing or belongs to another tenant.',
+        metadata: { recordingId: params.recordingId },
+      });
+      throw new Error('TENANT_ISOLATION_DENIED: Recording ownership could not be established.');
+    }
     // Fail closed prior to any store mutation if recording belongs to another tenant
     this.assertRecordingAccess({
       requesterTenantId: params.tenantId,

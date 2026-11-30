@@ -9,6 +9,39 @@ import { SupplyChainAndPoisoningGuard } from '../SupplyChainAndPoisoningGuard';
 import { PrivacyRetentionAndIsolationEngine } from '../PrivacyRetentionAndIsolationEngine';
 import { AudioIngestionAndUrlGuard } from '../AudioIngestionAndUrlGuard';
 
+test('Privacy deletion cascade fails closed for missing or cross-tenant recording ownership', () => {
+  const privacy = new PrivacyRetentionAndIsolationEngine();
+
+  assert.throws(
+    () =>
+      privacy.executeDeletionCascade({
+        tenantId: 'tenant-a',
+        recordingId: 'unowned-recording',
+        actorId: 'actor-a',
+      }),
+    /TENANT_ISOLATION_DENIED/,
+  );
+
+  privacy.registerRecordingOwner('tenant-a', 'owned-recording');
+  assert.throws(
+    () =>
+      privacy.executeDeletionCascade({
+        tenantId: 'tenant-b',
+        recordingId: 'owned-recording',
+        actorId: 'actor-b',
+      }),
+    /TENANT_ISOLATION_DENIED/,
+  );
+
+  const report = privacy.executeDeletionCascade({
+    tenantId: 'tenant-a',
+    recordingId: 'owned-recording',
+    actorId: 'actor-a',
+  });
+  assert.equal(report.status, 'PARTIAL_PENDING_BACKUP_EXPIRY');
+  assert.equal(report.retainedSecurityAuditTrail, true);
+});
+
 test('Phase 14 Groups A–G: Audio limits, SSRF, Streaming ASR1 replay/overload, Robustness isolation, Prompt injection, Supply chain & Multi-tenant privacy', async () => {
   const cp = new PlatformControlPlaneService();
   const df = new SpeechDataFactoryService(cp);
@@ -89,6 +122,7 @@ test('Phase 14 Groups A–G: Audio limits, SSRF, Streaming ASR1 replay/overload,
   assert.equal(tamperRes.safeToLoad, false);
 
   // Deletion cascade honors live cleanup and discloses backup window honestly
+  sec.registerOwnedRecording('org_avapardaz_sandbox', 'rec_pii_test');
   const del = sec.deleteRecordingWithCascade({
     tenantId: 'org_avapardaz_sandbox',
     recordingId: 'rec_pii_test',

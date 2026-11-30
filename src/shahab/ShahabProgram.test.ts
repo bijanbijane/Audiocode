@@ -202,6 +202,8 @@ test(
 
     const pct = computePercentileSummary([10, 20, 30, 40, 50], 'ms');
     assert.equal(pct.medianP50, 30);
+    assert.equal(pct.p95, null);
+    assert.equal(pct.p99, null);
     assert.equal(computeRtf(500, 5), 0.1);
   } finally {
     await adapter.dispose();

@@ -172,11 +172,15 @@ describe('Phase 14 Security Hardening — Adversarial Authorization, RBAC, Tenan
             body: { rawAudioTtlDays: 14 },
           }).status;
         case 'SECURITY_EXECUTE_DELETION_CASCADE':
-          return gw.executeDeletion({
+          {
+            const recordingId = `rec_del_${idx}`;
+            sec.registerOwnedRecording(orgId, recordingId);
+            return gw.executeDeletion({
             bearerToken: bearer,
             actorRole: 'OWNER',
-            recordingId: `rec_del_${idx}`,
-          }).status;
+            recordingId,
+            }).status;
+          }
         case 'SECURITY_RUN_RED_TEAM_SUITE':
           return gw.runRedTeamSuite({ bearerToken: bearer, actorRole: 'OWNER' }).status;
         case 'SECURITY_READ_AUDIT_EVENTS':

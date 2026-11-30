@@ -13,7 +13,7 @@ export interface AggregatedMetricStats {
   readonly max: number;
   readonly mean: number;
   readonly p50: number;
-  readonly p95: number;
+  readonly p95: number | null;
   readonly p99: number | null;
   readonly overBudgetCount: number;
 }

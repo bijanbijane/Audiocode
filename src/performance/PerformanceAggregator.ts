@@ -55,7 +55,7 @@ export class PerformanceAggregator {
       max: sorted[sorted.length - 1],
       mean: Number((sum / sorted.length).toFixed(2)),
       p50: Number(percentileSorted(sorted, 50).toFixed(2)),
-      p95: Number(percentileSorted(sorted, 95).toFixed(2)),
+      p95: sorted.length >= 20 ? Number(percentileSorted(sorted, 95).toFixed(2)) : null,
       p99: sorted.length >= 20 ? Number(percentileSorted(sorted, 99).toFixed(2)) : null,
       overBudgetCount: this.overBudgetCounts.get(metric) ?? 0,
     };

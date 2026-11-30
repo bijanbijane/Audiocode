@@ -316,7 +316,11 @@ def _run_sherpa_batch(model_id: str, clips: List[Dict[str, Any]], threads: int) 
             est_dt = warm_chunk * (float(c["duration_sec"]) / chunk_audio)
             rows.append({"clip": c, "hyp": hyp, "elapsed_sec": est_dt})
 
-    child_rss_mib = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0, 2)
+    child_rss_raw = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    child_rss_mib = round(
+        child_rss_raw / (1024.0 * 1024.0) if sys.platform == 'darwin' else child_rss_raw / 1024.0,
+        2,
+    )
     return cold_sec, child_rss_mib, rows
 
 

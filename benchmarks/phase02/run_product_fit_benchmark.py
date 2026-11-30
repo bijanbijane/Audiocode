@@ -126,7 +126,7 @@ def run_sherpa_measured(
         "  'wall_sec': wall,\n"
         "  'cpu_user_sec': ru.ru_utime,\n"
         "  'cpu_sys_sec': ru.ru_stime,\n"
-        "  'peak_rss_kb': ru.ru_maxrss,\n"
+        "  'peak_rss_kb': (ru.ru_maxrss / 1024.0 if sys.platform == 'darwin' else ru.ru_maxrss),\n"
         "  'stdout': p.stdout,\n"
         "  'stderr': p.stderr,\n"
         "}))\n"

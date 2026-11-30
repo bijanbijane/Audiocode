@@ -3256,6 +3256,9 @@ test('PerformanceAggregator, LongSessionMonitor, PerformanceAnomalyDetector, Per
   const agg = new PerformanceAggregator(Number.NaN);
   for (let i = 0; i < 250; i++) agg.record('seek_latency_ms', i, false);
   assert.ok(agg.getStoredSampleCount() <= 200);
+  const small = new PerformanceAggregator();
+  small.record('seek_latency_ms', 10, false);
+  assert.equal(small.getStats('seek_latency_ms')?.p95, null);
 
   // 2. LongSessionMonitor ignores NaN/Infinity metric and counter patches
   const monitor = new LongSessionMonitor();

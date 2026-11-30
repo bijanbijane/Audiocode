@@ -119,7 +119,7 @@ def run_sherpa_process(
         "print(json.dumps({\n"
         "  'returncode': proc.returncode,\n"
         "  'wall_sec': wall,\n"
-        "  'peak_rss_kb': ru.ru_maxrss,\n"
+        "  'peak_rss_kb': (ru.ru_maxrss / 1024.0 if sys.platform == 'darwin' else ru.ru_maxrss),\n"
         "  'stdout': proc.stdout,\n"
         "  'stderr': proc.stderr,\n"
         "}))\n"

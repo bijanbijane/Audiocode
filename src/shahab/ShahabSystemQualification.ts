@@ -214,7 +214,7 @@ export interface ShahabSystemQualificationState {
   readonly integratedPerformance: {
     readonly coldLoadMs: number;
     readonly warmMedianWallMs: number;
-    readonly warmP95WallMs: number;
+    readonly warmP95WallMs: number | null;
     readonly warmMedianRtf: number;
     readonly streamingFirstPartialMs: number | null;
     readonly streamingFinalizationMs: number;

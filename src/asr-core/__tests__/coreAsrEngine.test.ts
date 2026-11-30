@@ -165,7 +165,11 @@ test('CORE-06: Stateful streaming across 100ms, 250ms, 500ms, 1000ms chunks + ov
   const bigChunk = float32ToPcm16Buffer(synthesizeAcousticSpeechFromText('سلام امروز سرویس گفتار'));
   const overloadEvts = overloadedManager.pushPcm16Chunk(s1.sessionId, bigChunk);
   assert.ok(overloadEvts.some((e) => e.type === 'session.overloaded'));
-  overloadedManager.finalizeSession(s1.sessionId);
+  const overloadedFinal = overloadedManager.finalizeSession(s1.sessionId);
+  assert.equal(overloadedFinal.metrics.acceptedAudioLost, true);
+  assert.ok(overloadedFinal.metrics.droppedAudioSamples > 0);
+  assert.ok(overloadedFinal.events.some((e) => e.type === 'session.failed'));
+  assert.ok(!overloadedFinal.events.some((e) => e.type === 'session.completed'));
   overloadedManager.finalizeSession(s2.sessionId);
 });
 

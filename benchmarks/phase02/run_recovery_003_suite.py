@@ -100,7 +100,7 @@ def run_netns_child(cmd: List[str], lib_dir: str, timeout: int = 3600) -> Dict[s
         "wall = time.perf_counter() - t0\n"
         "ru = resource.getrusage(resource.RUSAGE_CHILDREN)\n"
         "print(json.dumps({\n"
-        "  'rc': p.returncode, 'wall_sec': wall, 'peak_rss_mib': round(ru.ru_maxrss / 1024.0, 2),\n"
+        "  'rc': p.returncode, 'wall_sec': wall, 'peak_rss_mib': round((ru.ru_maxrss / (1024.0 * 1024.0) if sys.platform == 'darwin' else ru.ru_maxrss / 1024.0), 2),\n"
         "  'stdout': p.stdout, 'stderr': p.stderr\n"
         "}))\n"
     )

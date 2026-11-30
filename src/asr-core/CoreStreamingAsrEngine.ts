@@ -45,6 +45,8 @@ export interface StreamingLatencyMetrics {
   revisionCount: number;
   finalizedSegmentCount: number;
   droppedOverloadChunks: number;
+  droppedAudioSamples: number;
+  acceptedAudioLost: boolean;
 }
 
 interface InternalStreamingSession {
@@ -70,6 +72,8 @@ interface InternalStreamingSession {
   revisionCount: number;
   finalizedSegmentCount: number;
   droppedOverloadChunks: number;
+  droppedAudioSamples: number;
+  acceptedAudioLost: boolean;
   chunksReceived: number;
   closed: boolean;
   events: CoreStreamingEvent[];
@@ -209,6 +213,8 @@ export class CoreStreamingAsrManager {
       revisionCount: 0,
       finalizedSegmentCount: 0,
       droppedOverloadChunks: 0,
+      droppedAudioSamples: 0,
+      acceptedAudioLost: false,
       chunksReceived: 0,
       closed: false,
       events: [],
@@ -238,8 +244,10 @@ export class CoreStreamingAsrManager {
 
     if (pcm16Chunk.byteLength > session.maxQueuedSamples * 2) {
       session.droppedOverloadChunks++;
+      session.droppedAudioSamples += Math.floor(pcm16Chunk.byteLength / 2);
+      session.acceptedAudioLost = true;
       const evt = this.pushEvent(session, 'session.overloaded', {
-        detail: `Single chunk exceeds queue limit (${session.maxQueuedSamples} samples).`,
+        detail: `Single chunk exceeds queue limit (${session.maxQueuedSamples} samples); ${Math.floor(pcm16Chunk.byteLength / 2)} accepted audio samples were not processed.`,
       });
       return [evt];
     }
@@ -247,8 +255,10 @@ export class CoreStreamingAsrManager {
     const floatChunk = pcm16BufferToFloat32(pcm16Chunk);
     if (session.activeSamples.length + floatChunk.length > session.maxQueuedSamples) {
       session.droppedOverloadChunks++;
+      session.droppedAudioSamples += floatChunk.length;
+      session.acceptedAudioLost = true;
       const evt = this.pushEvent(session, 'session.overloaded', {
-        detail: `Queue limit (${session.maxQueuedSamples} samples) exceeded.`,
+        detail: `Queue limit (${session.maxQueuedSamples} samples) exceeded; ${floatChunk.length} accepted audio samples were not processed.`,
       });
       return [evt];
     }
@@ -351,11 +361,19 @@ export class CoreStreamingAsrManager {
         emitted.push(...this.finalizeCurrentUtterance(session));
       }
       session.activeSamples = [];
-      emitted.push(
-        this.pushEvent(session, 'session.completed', {
-          detail: `Finalized ${session.finalizedSegmentCount} segments cleanly.`,
-        }),
-      );
+      if (session.acceptedAudioLost) {
+        emitted.push(
+          this.pushEvent(session, 'session.failed', {
+            detail: `Finalization aborted because ${session.droppedAudioSamples} accepted audio samples were lost; no clean completion is reported.`,
+          }),
+        );
+      } else {
+        emitted.push(
+          this.pushEvent(session, 'session.completed', {
+            detail: `Finalized ${session.finalizedSegmentCount} segments cleanly.`,
+          }),
+        );
+      }
       session.closed = true;
       finMs = performance.now() - tFin0;
       session.totalProcessingMs += finMs;
@@ -381,6 +399,8 @@ export class CoreStreamingAsrManager {
         revisionCount: session.revisionCount,
         finalizedSegmentCount: session.finalizedSegmentCount,
         droppedOverloadChunks: session.droppedOverloadChunks,
+        droppedAudioSamples: session.droppedAudioSamples,
+        acceptedAudioLost: session.acceptedAudioLost,
       },
     };
   }
