@@ -26,6 +26,22 @@ test('Static source verification: src/App.tsx contains zero /api/v1/asr/transcri
   );
 });
 
+test('Studio local ASR aborts on project changes and ignores stale results', () => {
+  const appPath = path.resolve(process.cwd(), 'src/App.tsx');
+  const source = fs.readFileSync(appPath, 'utf8');
+
+  assert.match(
+    source,
+    /const advanceProjectSession = \(preserveActiveAsr = false\) => \{\s*asrProjectEpochRef\.current \+= 1;\s*activeLocalWorkflowAbortRef\.current\?\.abort\(\);/,
+  );
+  assert.match(source, /signal:\s*localWorkflowAbort\.signal/);
+  assert.match(
+    source,
+    /if \(localWorkflowAbort\.signal\.aborted \|\| !isCurrentAsrRequest\(\)\) return;/,
+  );
+  assert.match(source, /activeLocalWorkflowAbortRef\.current\?\.abort\(\);/);
+});
+
 test('Static source verification: server.ts contains zero @google/genai imports and enforces 410 Local-Only guard on /api/v1/asr/transcribe', () => {
   const serverPath = path.resolve(process.cwd(), 'server.ts');
   const source = fs.readFileSync(serverPath, 'utf8');

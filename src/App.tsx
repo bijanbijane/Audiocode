@@ -217,6 +217,7 @@ export default function App() {
   const shahabProbeSeqRef = useRef<number>(0);
   const shahabProbeAbortRef = useRef<AbortController | null>(null);
   const activeShahabTranscribeAbortRef = useRef<AbortController | null>(null);
+  const activeLocalWorkflowAbortRef = useRef<AbortController | null>(null);
   const [asrInlineFeedback, setAsrInlineFeedback] =
     useState<AsrInlineFeedbackState | null>(null);
   const [englishRenderMode, setEnglishRenderMode] =
@@ -489,6 +490,18 @@ export default function App() {
   const [recoveryInspection, setRecoveryInspection] =
     useState<CrashRecoveryInspectionResult | null>(null);
   const [projectSessionNonce, setProjectSessionNonce] = useState(0);
+  const asrProjectEpochRef = useRef(0);
+  const advanceProjectSession = (preserveActiveAsr = false) => {
+    asrProjectEpochRef.current += 1;
+    activeLocalWorkflowAbortRef.current?.abort();
+    activeLocalWorkflowAbortRef.current = null;
+    if (!preserveActiveAsr) {
+      activeShahabTranscribeAbortRef.current?.abort();
+      activeShahabTranscribeAbortRef.current = null;
+      setIsTranscribingAsr(false);
+    }
+    setProjectSessionNonce((nonce) => nonce + 1);
+  };
   const projectRevisionRef = useRef<number>(1);
   const latestTracksRef = useRef<Track[]>(tracks);
   latestTracksRef.current = tracks;
@@ -671,12 +684,15 @@ export default function App() {
     return () => {
       cancelled = true;
       isMountedRef.current = false;
+      asrProjectEpochRef.current += 1;
       activeImportAbortRef.current?.abort();
       activeImportAbortRef.current = null;
       shahabProbeAbortRef.current?.abort();
       shahabProbeAbortRef.current = null;
       activeShahabTranscribeAbortRef.current?.abort();
       activeShahabTranscribeAbortRef.current = null;
+      activeLocalWorkflowAbortRef.current?.abort();
+      activeLocalWorkflowAbortRef.current = null;
       isImportingAudioRef.current = false;
       brokerReadyPromiseRef.current = null;
       unregisterEviction();
@@ -1071,7 +1087,7 @@ export default function App() {
         const hydratedRecs = cloneRecommendations(loadedRec.record.recommendations);
 
         setProject(hydratedProject);
-        setProjectSessionNonce((n) => n + 1);
+        advanceProjectSession();
         setTracks(hydratedTracks);
         setTokens(hydratedTokens);
         setRecommendations(hydratedRecs);
@@ -1183,7 +1199,7 @@ export default function App() {
       historyRef.current = new TimelineHistoryManager();
 
       setProject({ ...imported, projectName: created.name });
-      setProjectSessionNonce((n) => n + 1);
+      advanceProjectSession();
       setTracks(cloneTracks(imported.tracks));
       setTokens(cloneTokens(imported.tokens));
       setRecommendations(cloneRecommendations(imported.recommendations));
@@ -2274,7 +2290,12 @@ export default function App() {
       return;
     }
 
+    const requestProjectEpoch = asrProjectEpochRef.current;
+    const isCurrentAsrRequest = () =>
+      isMountedRef.current && asrProjectEpochRef.current === requestProjectEpoch;
+
     const resolved = await resolveTrackAssetAndPcm(primaryTrack);
+    if (!isCurrentAsrRequest()) return;
     if (!resolved) {
       setStatusNotice('داده‌های صوتی PCM برای ترک اصلی در دسترس نیست.');
       return;
@@ -2282,6 +2303,7 @@ export default function App() {
 
     // Primary local ASR path: Real SHAHAB Zipformer-Transducer engine on local runtime
     const liveShahab = shahabRuntimeStatus ?? (await fetchShahabRuntimeStatus());
+    if (!isCurrentAsrRequest()) return;
     if (liveShahab && !shahabRuntimeStatus) {
       setShahabRuntimeStatus(liveShahab);
     }
@@ -2309,15 +2331,17 @@ export default function App() {
           decodePolicy: 'BALANCED',
           signal: transcribeAbort.signal,
           onProgress: (p) => {
-            if (p.totalChunks > 1) {
+            if (isCurrentAsrRequest() && p.totalChunks > 1) {
               setStatusNotice(
                 `در حال رونویسی با موتور شهاب — قطعه ${p.currentChunk} از ${p.totalChunks} (${p.percent}٪)...`,
               );
             }
           },
         });
+        if (!isCurrentAsrRequest()) return;
 
         await refreshShahabRuntimeStatus(false);
+        if (!isCurrentAsrRequest()) return;
 
         if (nextTokens.length === 0) {
           workflowRef.current?.setAsrState({
@@ -2366,6 +2390,7 @@ export default function App() {
         );
         return;
       } catch (err) {
+        if (!isCurrentAsrRequest()) return;
         const msg = err instanceof Error ? err.message : String(err);
         workflowRef.current?.setAsrState({
           state: 'INFERENCE_FAILED',
@@ -2387,10 +2412,12 @@ export default function App() {
         setStatusNotice(`خطا در اجرای موتور شهاب: ${msg}`);
         return;
       } finally {
-        if (activeShahabTranscribeAbortRef.current === transcribeAbort) {
+        const ownsActiveShahabRequest =
+          activeShahabTranscribeAbortRef.current === transcribeAbort;
+        if (ownsActiveShahabRequest) {
           activeShahabTranscribeAbortRef.current = null;
+          if (isCurrentAsrRequest()) setIsTranscribingAsr(false);
         }
-        setIsTranscribingAsr(false);
       }
     }
 
@@ -2429,8 +2456,13 @@ export default function App() {
 
     if (!modelManagerRef.current.getSnapshot().initialized) {
       await modelManagerRef.current.initialize();
+      if (!isCurrentAsrRequest()) return;
       syncModelSnapshotToWorkflow();
     }
+
+    const localWorkflowAbort = new AbortController();
+    activeLocalWorkflowAbortRef.current?.abort();
+    activeLocalWorkflowAbortRef.current = localWorkflowAbort;
 
     // If no local model is installed in browser OPFS yet and Companion is not active,
     // automatically provision and SHA-256-verify Shenava-Rizeh INT8 ONNX + tokens.txt.
@@ -2442,6 +2474,7 @@ export default function App() {
       } catch {
         companionAvailable = false;
       }
+      if (!isCurrentAsrRequest() || localWorkflowAbort.signal.aborted) return;
 
       if (!companionAvailable) {
         setIsInstallingBrowserModel(true);
@@ -2454,7 +2487,9 @@ export default function App() {
         try {
           const installOutcome = await installShenavaRizehInBrowser({
             modelManager: modelManagerRef.current,
+            abortSignal: localWorkflowAbort.signal,
             onProgress: (pct, stage) => {
+              if (!isCurrentAsrRequest() || localWorkflowAbort.signal.aborted) return;
               setBrowserModelInstallPct(pct);
               const stageFa =
                 stage === 'PREPARING'
@@ -2467,9 +2502,13 @@ export default function App() {
               setStatusNotice(`${stageFa} (${pct}٪)...`);
             },
           });
+          if (!isCurrentAsrRequest() || localWorkflowAbort.signal.aborted) return;
           syncModelSnapshotToWorkflow();
 
           if (!installOutcome.ok) {
+            if (activeLocalWorkflowAbortRef.current === localWorkflowAbort) {
+              activeLocalWorkflowAbortRef.current = null;
+            }
             const msgFa =
               installOutcome.errorMessageFa ??
               'نصب خودکار مدل فارسی محلی ناموفق بود. می‌توانید فایل .onnx و tokens.txt را به‌صورت دستی وارد کنید.';
@@ -2495,11 +2534,15 @@ export default function App() {
             return;
           }
         } finally {
-          setIsInstallingBrowserModel(false);
-          setBrowserModelInstallPct(null);
+          if (isMountedRef.current) {
+            setIsInstallingBrowserModel(false);
+            setBrowserModelInstallPct(null);
+          }
         }
       }
     }
+
+    if (!isCurrentAsrRequest() || localWorkflowAbort.signal.aborted) return;
 
     const workflowService = new UnifiedLocalAsrWorkflowService({
       browserAdapter,
@@ -2537,10 +2580,15 @@ export default function App() {
         preferNativeCompanionWhenReady: true,
         requestedCloudMode: false,
         languageHint: 'fa',
+        signal: localWorkflowAbort.signal,
         onProgress: (ev) => {
-          setStatusNotice(`${ev.messageFa} (${ev.percent}٪)`);
+          if (!localWorkflowAbort.signal.aborted && isMountedRef.current) {
+            setStatusNotice(`${ev.messageFa} (${ev.percent}٪)`);
+          }
         },
       });
+
+      if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) return;
 
       if (!outcome.ok || !outcome.result) {
         const isNotInstalled = outcome.errorCode === 'MODEL_NOT_INSTALLED';
@@ -2625,7 +2673,11 @@ export default function App() {
       );
     } finally {
       await browserAdapter.dispose().catch(() => {});
-      setIsTranscribingAsr(false);
+      const ownsActiveLocalRequest = activeLocalWorkflowAbortRef.current === localWorkflowAbort;
+      if (ownsActiveLocalRequest) {
+        activeLocalWorkflowAbortRef.current = null;
+        if (isCurrentAsrRequest()) setIsTranscribingAsr(false);
+      }
     }
   };
 
@@ -2735,7 +2787,7 @@ export default function App() {
       const nextTracks = cloneTracks(loaded.tracks);
       const nextRecs = cloneRecommendations(loaded.recommendations);
       setProject(loaded);
-      setProjectSessionNonce((n) => n + 1);
+      advanceProjectSession(true);
       setTracks(nextTracks);
       setTokens([]);
       setRecommendations(nextRecs);
@@ -3695,7 +3747,7 @@ export default function App() {
 
     projectResourceLeaseRef.current.replaceWith(recordedProject.runtimeResourceLease ?? null);
     setProject(recordedProject);
-    setProjectSessionNonce((n) => n + 1);
+    advanceProjectSession();
     setTracks(cloneTracks(recordedProject.tracks));
     setTokens(cloneTokens(recordedProject.tokens));
     setRecommendations(cloneRecommendations(recordedProject.recommendations));
@@ -4098,7 +4150,7 @@ export default function App() {
       projectResourceLeaseRef.current.replaceWith(loaded.runtimeResourceLease ?? null);
       historyRef.current = new TimelineHistoryManager();
       setProject(loaded);
-      setProjectSessionNonce((n) => n + 1);
+      advanceProjectSession();
       setTracks(cloneTracks(loaded.tracks));
       setTokens(cloneTokens(loaded.tokens));
       setRecommendations(cloneRecommendations(loaded.recommendations));
@@ -4195,7 +4247,7 @@ export default function App() {
     projectResourceLeaseRef.current.clear();
     historyRef.current = new TimelineHistoryManager();
     setProject(fresh);
-    setProjectSessionNonce((n) => n + 1);
+    advanceProjectSession();
     setTracks(cloneTracks(fresh.tracks));
     setTokens(cloneTokens(fresh.tokens));
     setRecommendations(cloneRecommendations(fresh.recommendations));
