@@ -1,11 +1,29 @@
 # AudioCode Execution State
 
-**Updated:** 2026-11-29  
+## Current authoritative reconciliation — 2026-11-30 (GitHub main-only resume)
+
+This section supersedes the 2026-11-29 reconciliation and historical statements below. The code/CI base SHA for this record is `8a9c6c5f06ff7e1f21e55be11fd473e0e88d0adc`; this documentation-only update is committed after that reviewed base.
+
+- **Repository and branch:** official repository `bijanbijane/Audiocode`; development and direct commits are restricted to GitHub `main`. No Remote Desktop Commander, local Terminal, local checkout, worktree, feature branch, or PR was used/created in this execution.
+- **Selected work package:** R6-WP08 — make cross-target release qualification executable from main. This is continuation of existing R6 scope, not authorization to start a new roadmap phase. Master Roadmap remains Planned.
+- **Implementation commits:** `ccde119` narrowed workflow triggers but its run `46439299275` still skipped all release jobs; `413b67b` introduced full-history diff-based scope detection; `b11929b` added fail-closed handling for missing/zero before SHA, full-range diff, rename/non-ASCII handling, broad non-documentation path coverage, timeouts/logging, main-only job guards, and package dependencies on core quality plus binary verification; `8a9c6c5` moved the same parser fixture test onto the existing Apple Silicon runtime job after a duplicate macOS-15 binary runner remained queued in two consecutive runs. No tests/assertions were removed.
+- **Workflow behavior:** push and PR triggers are restricted to main. Release qualification runs only on main push or main workflow_dispatch. The scope job skips full-history checkout on PRs, logs non-main dispatches as notices, and fails closed (runs qualification) if the before SHA is zero or unavailable. It diffs the full before-to-current range with `--no-renames` and `core.quotePath=false`; every non-documentation change triggers qualification, while docs-only changes skip the expensive target jobs. The package build waits for the core reliability gate, native binary matrix, all native runtime targets, and model provenance.
+- **Exact-SHA evidence on base `b11929b`:** AVAPARDAZ run `46440941335` completed SUCCESS across Levels 1–5. Architecture run `46440941244` completed core quality, scope, Koochik provenance, all three native runtime jobs, and Linux/Windows/macOS Intel binary parser tests successfully; the duplicate macOS-15 binary parser job remained queued, so the package build did not start.
+- **Latest exact-SHA evidence on `8a9c6c5`:** Architecture run `46441783491` scope job SUCCESS; Koochik provenance SUCCESS; Windows x64 and macOS Intel runtime provisioning SUCCESS; macOS ARM runtime QUEUED at last poll; Linux, Windows and macOS Intel parser tests SUCCESS. Core reliability/unit/fault-injection job was still IN PROGRESS (dependency audit, circular-dependency check, SBOM, TypeScript compile and Vitest integration steps had passed; unit/reliability/fault-injection step was running). Package build had not started because the ARM runtime prerequisite was queued. AVAPARDAZ run `46441783322` completed SUCCESS across all three levels.
+- **Independent review:** read-only review of `413b67b` found four important workflow issues and no critical issue; those findings were corrected in `b11929b`. A second independent review request for `b11929b` could not start because the review service reported insufficient CPU; the `8a9c6c5` diff was manually reviewed and is limited to moving the unchanged parser test from a duplicate macOS-15 matrix job into the darwin-arm64 runtime job.
+- **Validation boundaries:** GitHub-hosted CI is the only test execution in this session. No local lint/test/build was run. Physical Adobe Audition 25.x installation and user-host acceptance remain NOT RUN. No package signing, trust-root provisioning, public release publication, Cloudflare/D1 mutation, staging deployment, Production deployment, DNS/domain change, or user-data operation occurred. The CI package workflow uploads only target manifests; unsigned installer/update tarballs remain in the ephemeral runner workspace.
+- **PR state:** no open PRs. PR #9 and #8 are merged; PR #10 and #7 are closed without merge. No new PR was opened.
+- **Status:** R6-WP08 PARTIAL pending completion of exact-SHA `46441783491`, including the Apple Silicon parser step, target package build, manifest/hash/component verification, and artifact inspection. R6-WP09C / FR-035 remains PARTIAL and is not closed by this CI work.
+
+**Next action:** poll run `46441783491` and confirm the Apple Silicon runtime/parser job, core reliability gate, cross-target package build, and manifest/component integrity verification. Do not promote this work package to COMPLETED until all exact-SHA jobs pass.
+
+
+**Updated:** 2026-11-30  
 **Repository:** `bijanbijane/Audiocode` (public)  
 **Roadmap:** `AVP-COMPLETION-ROADMAP-1.0` — Notion Master Roadmap `آواپرداز — نقشه راه جامع تکمیل پروژه (Post-PHASE-15)`; existing R6 work remains tracked by accepted engineering records.  
 **Scope:** Adobe Audition CEP + Native Companion + shared Core; Internal Release; macOS + Windows.
 
-## Current authoritative reconciliation — 2026-11-29
+## Previous authoritative reconciliation — 2026-11-29 (superseded by 2026-11-30)
 
 This section supersedes stale branch, PR, and HEAD statements in the historical snapshot below. Historical evidence is retained for traceability and must not be treated as current state.
 
