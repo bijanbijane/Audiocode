@@ -41,9 +41,10 @@ import { HASH_CHUNK_BYTES, sha256Blob } from '../utils/StreamingSha256';
 
 export function createProjectRuntimeResourceLease(
   memoryBudgetManager: MemoryBudgetManager,
-  reservation: MemoryReservation,
+  reservations: MemoryReservation | readonly MemoryReservation[],
 ): ProjectRuntimeResourceLease {
   let isDisposed = false;
+  const ownedReservations = Array.isArray(reservations) ? reservations : [reservations];
   return {
     get disposed(): boolean {
       return isDisposed;
@@ -51,7 +52,9 @@ export function createProjectRuntimeResourceLease(
     dispose(): void {
       if (isDisposed) return;
       isDisposed = true;
-      memoryBudgetManager.release(reservation);
+      for (const reservation of ownedReservations) {
+        memoryBudgetManager.release(reservation);
+      }
     },
   };
 }
@@ -618,18 +621,23 @@ export async function parseWavHeaderStreaming(file: {
   );
   if (riffTag !== 'RIFF' || waveTag !== 'WAVE') return null;
 
+  const declaredRiffSize = riffView.getUint32(4, true);
+  const riffEnd = declaredRiffSize + 8;
+  if (!Number.isSafeInteger(riffEnd) || riffEnd !== file.size || riffEnd < 12) return null;
+
   let cursor = 12;
   let audioFormat: number | null = null;
   let numChannels = 0;
   let sampleRate = 0;
   let bitsPerSample = 0;
   let blockAlign = 0;
+  let byteRate = 0;
 
   let safetyChunks = 0;
-  while (cursor + 8 <= file.size && safetyChunks < 128) {
+  while (cursor + 8 <= riffEnd && safetyChunks < 128) {
     safetyChunks++;
     const chunkHdrBuf = await file.slice(cursor, cursor + 8).arrayBuffer();
-    if (chunkHdrBuf.byteLength < 8) break;
+    if (chunkHdrBuf.byteLength < 8) return null;
     const hdrView = new DataView(chunkHdrBuf);
     const id = String.fromCharCode(
       hdrView.getUint8(0),
@@ -639,23 +647,58 @@ export async function parseWavHeaderStreaming(file: {
     );
     const chunkSize = hdrView.getUint32(4, true);
     const payloadStart = cursor + 8;
+    const chunkEnd = payloadStart + chunkSize;
+    const paddedEnd = chunkEnd + (chunkSize % 2);
+    if (!Number.isSafeInteger(paddedEnd) || paddedEnd > riffEnd) return null;
 
     if (id === 'fmt ') {
-      if (chunkSize < 16 || payloadStart + 16 > file.size) return null;
+      if (chunkSize < 16 || payloadStart + 16 > chunkEnd) return null;
       const fmtBuf = await file.slice(payloadStart, payloadStart + 16).arrayBuffer();
+      if (fmtBuf.byteLength !== 16) return null;
       const fmtView = new DataView(fmtBuf);
       audioFormat = fmtView.getUint16(0, true);
       numChannels = fmtView.getUint16(2, true);
       sampleRate = fmtView.getUint32(4, true);
+      byteRate = fmtView.getUint32(8, true);
       blockAlign = fmtView.getUint16(12, true);
       bitsPerSample = fmtView.getUint16(14, true);
+      if (audioFormat === 0xfffe) {
+        if (chunkSize < 40) return null;
+        const extension = await file.slice(payloadStart + 16, payloadStart + 40).arrayBuffer();
+        if (extension.byteLength !== 24) return null;
+        const extensionView = new DataView(extension);
+        const validBitsPerSample = extensionView.getUint16(2, true);
+        const subFormatTag = extensionView.getUint16(8, true);
+        const validExtGuidTail =
+          extensionView.getUint16(10, true) === 0 &&
+          extensionView.getUint16(12, true) === 0 &&
+          extensionView.getUint16(14, true) === 0x0010 &&
+          extensionView.getUint8(16) === 0x80 &&
+          extensionView.getUint8(17) === 0x00 &&
+          extensionView.getUint8(18) === 0x00 &&
+          extensionView.getUint8(19) === 0xaa &&
+          extensionView.getUint8(20) === 0x00 &&
+          extensionView.getUint8(21) === 0x38 &&
+          extensionView.getUint8(22) === 0x9b &&
+          extensionView.getUint8(23) === 0x71;
+        if (
+          extensionView.getUint16(0, true) < 22 ||
+          !validExtGuidTail ||
+          (subFormatTag !== 1 && subFormatTag !== 3) ||
+          (validBitsPerSample !== 0 && validBitsPerSample !== bitsPerSample)
+        ) {
+          return null;
+        }
+        audioFormat = subFormatTag;
+      }
     } else if (id === 'data') {
       if (
         (audioFormat !== 1 && audioFormat !== 3) ||
         numChannels <= 0 ||
         numChannels > 32 ||
         sampleRate <= 0 ||
-        blockAlign <= 0
+        blockAlign <= 0 ||
+        chunkSize <= 0
       ) {
         return null;
       }
@@ -672,11 +715,14 @@ export async function parseWavHeaderStreaming(file: {
         return null;
       }
       const minBlockAlign = numChannels * (bitsPerSample / 8);
-      if (blockAlign < minBlockAlign) {
+      if (
+        blockAlign !== minBlockAlign ||
+        byteRate !== sampleRate * blockAlign ||
+        chunkSize % blockAlign !== 0
+      ) {
         return null;
       }
-      const availableBytes = Math.max(0, Math.min(chunkSize, file.size - payloadStart));
-      const totalSamples = Math.floor(availableBytes / blockAlign);
+      const totalSamples = chunkSize / blockAlign;
       return {
         audioFormat,
         numChannels,
@@ -684,13 +730,12 @@ export async function parseWavHeaderStreaming(file: {
         bitsPerSample,
         blockAlign,
         dataOffsetBytes: payloadStart,
-        dataByteLength: totalSamples * blockAlign,
+        dataByteLength: chunkSize,
         totalSamples,
       };
     }
 
-    const paddedSize = chunkSize + (chunkSize % 2);
-    cursor = payloadStart + paddedSize;
+    cursor = paddedEnd;
   }
 
   return null;
@@ -868,7 +913,7 @@ export async function ingestAudioFileStreaming(
   const wavLayout = verifiedContainer === 'WAV' ? await parseWavHeaderStreaming(file) : null;
 
   let sampleRate = 0;
-  let channelCount: 1 | 2 = 1;
+  let sourceChannelCount = 1;
   let totalSamples = 0;
   let decodedAudioBuffer: {
     sampleRate: number;
@@ -882,6 +927,8 @@ export async function ingestAudioFileStreaming(
   let decodedAudioReservation: MemoryReservation | null = null;
   let decodedAudioReleased = false;
   let pcmReservation: MemoryReservation | null = null;
+  let peakReservation: MemoryReservation | null = null;
+  let peakBuilder: StreamingPeakPyramidBuilder | null = null;
   let fallbackPcm: Float32Array | null = null;
   let ownershipTransferred = false;
 
@@ -909,7 +956,7 @@ export async function ingestAudioFileStreaming(
   try {
     if (wavLayout) {
       sampleRate = wavLayout.sampleRate;
-      channelCount = wavLayout.numChannels > 1 ? 2 : 1;
+      sourceChannelCount = wavLayout.numChannels;
       totalSamples = wavLayout.totalSamples;
       AudioSecurityGuard.assertSafeDecodedDuration(
         totalSamples / sampleRate,
@@ -931,6 +978,22 @@ export async function ingestAudioFileStreaming(
         owner: `streaming-ingest:encoded-input:${file.name}`,
         category: 'decoded-audio',
         bytes: encodedInputBytes,
+        priority: 'protected',
+        protectedUserData: true,
+      });
+
+      const decodedAllocationCeiling = Math.ceil(
+        encodedInputBytes * AudioSecurityGuard.MAX_DECODE_EXPANSION_RATIO,
+      );
+      if (!Number.isSafeInteger(decodedAllocationCeiling) || decodedAllocationCeiling <= 0) {
+        throw new RangeError(
+          'INGEST_INVALID_DECODED_SIZE: Safe decoded-audio allocation ceiling exceeds integer bounds.',
+        );
+      }
+      decodedAudioReservation = memoryBudgetManager.reserve({
+        owner: `streaming-ingest:decoded-buffer:${file.name}`,
+        category: 'decoded-audio',
+        bytes: decodedAllocationCeiling,
         priority: 'protected',
         protectedUserData: true,
       });
@@ -974,16 +1037,18 @@ export async function ingestAudioFileStreaming(
         decodedAudioBuffer.length,
         decodedAudioBuffer.numberOfChannels,
       );
-      decodedAudioReservation = memoryBudgetManager.reserve({
-        owner: `streaming-ingest:decoded-buffer:${file.name}`,
-        category: 'decoded-audio',
-        bytes: decodedSampleBytes,
-        priority: 'protected',
-        protectedUserData: true,
-      });
+      if (!decodedAudioReservation || decodedSampleBytes > decodedAudioReservation.bytes) {
+        throw new RangeError(
+          `INGEST_DECODED_SIZE_EXCEEDS_ADMISSION: Decoded AudioBuffer requires ${decodedSampleBytes} B, above its pre-decode reservation of ${decodedAudioReservation?.bytes ?? 0} B.`,
+        );
+      }
+      decodedAudioReservation = memoryBudgetManager.shrinkReservation(
+        decodedAudioReservation,
+        decodedSampleBytes,
+      );
 
       sampleRate = decodedAudioBuffer.sampleRate;
-      channelCount = decodedAudioBuffer.numberOfChannels > 1 ? 2 : 1;
+      sourceChannelCount = decodedAudioBuffer.numberOfChannels;
       totalSamples = decodedAudioBuffer.length;
     }
 
@@ -1055,7 +1120,6 @@ export async function ingestAudioFileStreaming(
     let beginAttempted = false;
     let opfsCommitted = false;
 
-    const peakBuilder = new StreamingPeakPyramidBuilder(assetId, sampleRate);
     const resampler = new StreamingKaiserSincResampler(sampleRate, 16_000);
     const acousticAcc = new StreamingAcousticProfileAccumulator(assetId, sampleRate);
     const collectedPauseCandidates: Array<{ startSample: number; endSample: number; durationMs: number }> = [];
@@ -1081,6 +1145,12 @@ export async function ingestAudioFileStreaming(
         });
         fallbackPcm = new Float32Array(totalSamples);
       }
+
+      peakBuilder = new StreamingPeakPyramidBuilder(assetId, sampleRate, undefined, {
+        memoryBudgetManager,
+        expectedSampleCount: totalSamples,
+      });
+      peakReservation = peakBuilder.takeMemoryReservation();
 
       if (shouldPersistChunks && broker) {
         if (broker.isDisposed()) {
@@ -1110,10 +1180,16 @@ export async function ingestAudioFileStreaming(
         const count = Math.min(blockSizeSamples, totalSamples - startSample);
         const chunkBytes = count * Float32Array.BYTES_PER_ELEMENT;
 
+        const chunkMemoryBytes = count * (
+          Float32Array.BYTES_PER_ELEMENT + (wavLayout?.blockAlign ?? Float32Array.BYTES_PER_ELEMENT)
+        );
+        if (!Number.isSafeInteger(chunkMemoryBytes) || chunkMemoryBytes <= 0) {
+          throw new RangeError('INGEST_INVALID_CHUNK_SIZE: Chunk allocation exceeds safe integer bounds.');
+        }
         const chunkReservation = memoryBudgetManager.reserve({
           owner: `streaming-ingest:${assetId}:chunk-${chunkIdx}`,
           category: 'render-export-buffers',
-          bytes: chunkBytes,
+          bytes: chunkMemoryBytes,
           priority: 'normal',
         });
 
@@ -1153,7 +1229,7 @@ export async function ingestAudioFileStreaming(
             throw tx.createError('INGEST_CHUNK_BYTE_MISMATCH', reason);
           }
 
-          peakBuilder.pushMonoChunk(monoChunk);
+          peakBuilder!.pushMonoChunk(monoChunk);
           acousticAcc.pushMonoChunk(monoChunk);
 
           const chunk16k = resampler.pushChunk(monoChunk);
@@ -1351,7 +1427,7 @@ export async function ingestAudioFileStreaming(
     }
 
     const acousticProfile = acousticAcc.finalize();
-    const peakPyramid = peakBuilder.finalize();
+    const peakPyramid = peakBuilder!.finalize();
     const durationFlicks = secondsToFlicks(totalSamples / sampleRate);
 
     const containerMap: Record<SupportedAudioContainer, AudioAsset['container']> = {
@@ -1373,7 +1449,8 @@ export async function ingestAudioFileStreaming(
       container: containerMap[verifiedContainer],
       codec: wavLayout ? `wav-${wavLayout.bitsPerSample}bit` : 'decoded-pcm',
       nativeSampleRate: sampleRate,
-      channelLayout: channelCount > 1 ? 'stereo' : 'mono',
+      sourceChannelCount,
+      channelLayout: 'mono',
       exactSampleCount: totalSamples,
       durationFlicks,
       importTimestamp: Date.now(),
@@ -1483,8 +1560,11 @@ export async function ingestAudioFileStreaming(
     const stats = resampler.getStats();
 
     // Transfer resident PCM reservation ownership ONLY after the complete project is constructed.
-    const runtimeResourceLease = pcmReservation
-      ? createProjectRuntimeResourceLease(memoryBudgetManager, pcmReservation)
+    const ownedReservations = [pcmReservation, peakReservation].filter(
+      (reservation): reservation is MemoryReservation => reservation !== null,
+    );
+    const runtimeResourceLease = ownedReservations.length > 0
+      ? createProjectRuntimeResourceLease(memoryBudgetManager, ownedReservations)
       : undefined;
 
     const loadedProject: LoadedStudioProject = {
@@ -1516,5 +1596,10 @@ export async function ingestAudioFileStreaming(
       pcmReservation = null;
       fallbackPcm = null;
     }
+    if (!ownershipTransferred && peakReservation) {
+      memoryBudgetManager.release(peakReservation);
+      peakReservation = null;
+    }
+    peakBuilder?.dispose(memoryBudgetManager);
   }
 }

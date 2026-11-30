@@ -51,7 +51,7 @@ jobs:
       - name: Generate CycloneDX SBOM from Bun lockfile
         run: bunx --bun @cdxgen/cdxgen -t bun -o sbom-bun.cdx.json .
 
-      - name: Verify TypeScript Compilation (Lint Gate)
+      - name: Verify TypeScript Compilation
         run: npm run lint
 
       - name: Run Vitest Integration & Quality Suites

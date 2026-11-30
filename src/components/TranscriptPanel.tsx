@@ -47,7 +47,7 @@ import {
   searchTranscriptPhonetically,
 } from '../engine/persianAsrTranscriber';
 import { EnglishScriptRenderMode } from '../ai-engine/asr/MultilingualCodeSwitchAndArabicEngine';
-import { AudioRedactionMaskMode } from '../../packages/audio-runtime/src/SensitiveContentAndPiiRedactorEngine';
+import { AudioRedactionMaskMode } from '../../packages/audio-runtime';
 import type { CompanionHealthResponse } from '../host-bridge/companion/CompanionWebClient';
 import type { ShahabLocalRuntimeStatusResponse } from '../asr-core/ShahabLocalHttpClient';
 import {

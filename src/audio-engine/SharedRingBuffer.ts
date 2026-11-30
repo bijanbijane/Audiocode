@@ -28,34 +28,50 @@ export class SharedAudioRingBuffer {
     channelCount = 2,
     existingBuffers?: { controlBuffer: RingBufferBacking; audioBuffer: RingBufferBacking },
   ) {
-    const safeCapacity =
-      Number.isFinite(capacityFrames) && capacityFrames >= 2
-        ? Math.floor(capacityFrames)
-        : 2;
-    const safeChannels =
-      Number.isFinite(channelCount) && channelCount >= 1
-        ? Math.floor(channelCount)
-        : 1;
+    const safeCapacity = Number.isSafeInteger(capacityFrames) && capacityFrames >= 2
+      ? capacityFrames
+      : 2;
+    const safeChannels = Number.isSafeInteger(channelCount) && channelCount >= 1 && channelCount <= 32
+      ? channelCount
+      : 1;
+    const audioByteLength = safeCapacity * safeChannels * Float32Array.BYTES_PER_ELEMENT;
+    if (!Number.isSafeInteger(audioByteLength)) {
+      throw new RangeError('Audio ring-buffer size exceeds safe integer bounds.');
+    }
     this.capacityFrames = safeCapacity;
     this.channelCount = safeChannels;
 
-    const canUseSab = typeof SharedArrayBuffer !== 'undefined';
+    const canUseSab =
+      typeof SharedArrayBuffer !== 'undefined' &&
+      (typeof crossOriginIsolated === 'undefined' || crossOriginIsolated);
 
     if (existingBuffers) {
       this.controlBuffer = existingBuffers.controlBuffer;
       this.audioBuffer = existingBuffers.audioBuffer;
-      this.isShared = canUseSab && this.controlBuffer instanceof SharedArrayBuffer;
+      this.isShared =
+        typeof SharedArrayBuffer !== 'undefined' &&
+        this.controlBuffer instanceof SharedArrayBuffer &&
+        this.audioBuffer instanceof SharedArrayBuffer;
+      if (
+        this.controlBuffer.byteLength < 4 * Int32Array.BYTES_PER_ELEMENT ||
+        this.audioBuffer.byteLength < audioByteLength ||
+        (this.controlBuffer instanceof ArrayBuffer) !== (this.audioBuffer instanceof ArrayBuffer)
+      ) {
+        throw new RangeError('Existing audio ring buffers do not match the requested layout.');
+      }
     } else if (canUseSab) {
-      this.controlBuffer = new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT);
-      this.audioBuffer = new SharedArrayBuffer(
-        safeCapacity * safeChannels * Float32Array.BYTES_PER_ELEMENT,
-      );
-      this.isShared = true;
+      try {
+        this.controlBuffer = new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT);
+        this.audioBuffer = new SharedArrayBuffer(audioByteLength);
+        this.isShared = true;
+      } catch {
+        this.controlBuffer = new ArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT);
+        this.audioBuffer = new ArrayBuffer(audioByteLength);
+        this.isShared = false;
+      }
     } else {
       this.controlBuffer = new ArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT);
-      this.audioBuffer = new ArrayBuffer(
-        safeCapacity * safeChannels * Float32Array.BYTES_PER_ELEMENT,
-      );
+      this.audioBuffer = new ArrayBuffer(audioByteLength);
       this.isShared = false;
     }
 
@@ -88,6 +104,10 @@ export class SharedAudioRingBuffer {
 
   public setPlaying(playing: boolean): void {
     this.storeCtrl(CTRL_STATE.IS_PLAYING, playing ? 1 : 0);
+  }
+
+  public isPlaying(): boolean {
+    return this.loadCtrl(CTRL_STATE.IS_PLAYING) === 1;
   }
 
   public getUnderrunCount(): number {
@@ -164,15 +184,15 @@ export class SharedAudioRingBuffer {
     }
 
     const avail = this.availableRead();
-    if (avail < requested) {
+    const framesToRead = Math.min(avail, requested);
+    const underrun = avail < requested;
+    if (underrun) {
       this.addCtrl(CTRL_STATE.UNDERRUN_COUNT, 1);
-      this.fillSilence(outputChannels, requested);
-      return false;
     }
 
     const readIdx = this.normalizeIndex(this.loadCtrl(CTRL_STATE.READ_INDEX));
-    const firstPart = Math.min(requested, this.capacityFrames - readIdx);
-    const secondPart = requested - firstPart;
+    const firstPart = Math.min(framesToRead, this.capacityFrames - readIdx);
+    const secondPart = framesToRead - firstPart;
 
     for (let c = 0; c < this.channelCount; c++) {
       const src = this.channels[c];
@@ -187,10 +207,15 @@ export class SharedAudioRingBuffer {
       if (safeSecond > 0) {
         dst.set(src.subarray(0, safeSecond), safeFirst);
       }
+      if (underrun) {
+        dst.fill(0, Math.min(framesToRead, dst.length), Math.min(requested, dst.length));
+      }
     }
 
-    this.storeCtrl(CTRL_STATE.READ_INDEX, (readIdx + requested) % this.capacityFrames);
-    return true;
+    if (framesToRead > 0) {
+      this.storeCtrl(CTRL_STATE.READ_INDEX, (readIdx + framesToRead) % this.capacityFrames);
+    }
+    return !underrun;
   }
 
   private fillSilence(outputChannels: Float32Array[], frameCount: number): void {

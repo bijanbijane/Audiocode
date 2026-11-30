@@ -3756,6 +3756,14 @@ function createDeterministicMultiBlockWavFile(params?: {
   return { file, pcm, sampleRate, totalSamples };
 }
 
+function expectedPeakPyramidBytes(totalSamples: number): number {
+  const bins = [64, 256, 1024, 4096].reduce(
+    (total, binSize) => total + Math.ceil(totalSamples / binSize),
+    0,
+  );
+  return bins * 36;
+}
+
 interface InjectedIngestBrokerHooks {
   readonly opfsAvailable?: boolean;
   readonly onWriteChunk?: (params: {
@@ -4647,10 +4655,13 @@ test('67. Memory fallback retention: OPFS-committed ingest retains zero resident
     memoryBudgetManager: opfsBudget,
     chunkSeconds: 1,
   });
+  const peakBytes = expectedPeakPyramidBytes(totalSamples);
   assert.equal(Object.keys(opfsLoaded.pcmSources).length, 0);
-  assert.equal(opfsLoaded.runtimeResourceLease, undefined);
+  assert.ok(opfsLoaded.runtimeResourceLease);
+  assert.equal(opfsBudget.getSnapshot().accountedBytes, peakBytes);
+  assert.equal(opfsBudget.getSnapshot().reservationCount, 1);
+  opfsLoaded.runtimeResourceLease.dispose();
   assert.equal(opfsBudget.getSnapshot().accountedBytes, 0);
-  assert.equal(opfsBudget.getSnapshot().reservationCount, 0);
 
   // OPFS unavailable: single resident PCM buffer + exact reservation transferred to runtimeResourceLease
   const memBudget = new MemoryBudgetManager(AVAPARDAZ_MEMORY_POLICY);
@@ -4661,7 +4672,7 @@ test('67. Memory fallback retention: OPFS-committed ingest retains zero resident
     chunkSeconds: 1,
   });
   const assetId = Object.keys(memLoaded.assets)[0];
-  const expectedBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT;
+  const expectedBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT + peakBytes;
   assert.equal(memLoaded.pcmSources[assetId]?.length, totalSamples);
   assert.equal(memBudget.getSnapshot().accountedBytes, expectedBytes);
   assert.ok(memLoaded.runtimeResourceLease);
@@ -4798,8 +4809,9 @@ test('69. Application upload-to-OPFS integration: single real-backed StorageBrok
   assert.equal(readyManifest.bytesPerSample, Float32Array.BYTES_PER_ELEMENT);
   assert.equal(readyManifest.blockSizeSamples, asset.blockSizeSamples);
 
-  // Active PCM mirror is populated and accounted for exact totalSamples * 4 bytes (OPFS disk not counted)
-  const expectedRamBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT;
+  // Active PCM mirror and peak pyramid are accounted independently of OPFS disk storage.
+  const expectedRamBytes =
+    totalSamples * Float32Array.BYTES_PER_ELEMENT + expectedPeakPyramidBytes(totalSamples);
   assert.equal(loaded.pcmSources[assetId]?.length, totalSamples);
   assert.ok(loaded.runtimeResourceLease && !loaded.runtimeResourceLease.disposed);
   assert.equal(budget.getSnapshot().accountedBytes, expectedRamBytes);

@@ -11,6 +11,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SampleRate } from '../contracts/timebase.contract';
+import type {
+  MemoryBudgetManager,
+  MemoryReservation,
+} from '../runtime/memory/MemoryBudgetManager';
 import {
   ingestAudioBufferToCanonical16kMono,
   inspectAndDownmixChannels,
@@ -74,6 +78,7 @@ export interface ImportedAudioContext {
   readonly canonical16kMono: Float32Array;
   readonly waveformPeaks: readonly number[];
   readonly pcmSource: ChunkedPcmSource;
+  dispose?(): void;
 }
 
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
@@ -133,15 +138,18 @@ export class SmartAudioEditPipeline {
   private readonly asrEngine: ShahabAsrEngine;
   private readonly decisionEngine: SmartEditDecisionEngine;
   private readonly renderer: PrecisionAudioRenderer;
+  private readonly memoryBudgetManager?: MemoryBudgetManager;
 
   constructor(deps?: {
     readonly asrEngine?: ShahabAsrEngine;
     readonly decisionEngine?: SmartEditDecisionEngine;
     readonly renderer?: PrecisionAudioRenderer;
+    readonly memoryBudgetManager?: MemoryBudgetManager;
   }) {
     this.asrEngine = deps?.asrEngine ?? new ShahabLocalAsrRuntime();
     this.decisionEngine = deps?.decisionEngine ?? new DefaultSmartEditDecisionAdapter();
     this.renderer = deps?.renderer ?? new SmartEditPreviewRenderer();
+    this.memoryBudgetManager = deps?.memoryBudgetManager;
   }
 
   /**
@@ -165,11 +173,32 @@ export class SmartAudioEditPipeline {
     job = transitionAudioEditJob(job, 'VALIDATING', { progress: 5 });
 
     const tImport = performance.now();
+    let sourceReservation: MemoryReservation | undefined;
+    let decodedReservation: MemoryReservation | undefined;
+    let reservationsReleased = false;
+    const releaseImportReservations = () => {
+      if (reservationsReleased) return;
+      reservationsReleased = true;
+      if (sourceReservation) this.memoryBudgetManager?.release(sourceReservation);
+      if (decodedReservation) this.memoryBudgetManager?.release(decodedReservation);
+    };
     let rawBytes: Buffer;
     let filename = params.filename ?? 'audio.wav';
     if (params.audioBytes && params.audioBytes.byteLength > 0) {
       // Defensive copy so caller mutations to external buffer cannot silently corrupt hash checks unless explicit
-      rawBytes = Buffer.from(params.audioBytes);
+      sourceReservation = this.memoryBudgetManager?.reserve({
+        owner: `smart-audio-edit:${jobId}:source-input`,
+        category: 'decoded-audio',
+        bytes: params.audioBytes.byteLength,
+        priority: 'protected',
+        protectedUserData: true,
+      });
+      try {
+        rawBytes = Buffer.from(params.audioBytes);
+      } catch (error) {
+        releaseImportReservations();
+        throw error;
+      }
     } else if (params.audioFilePath) {
       if (params.audioFilePath.includes('\0')) {
         throw new SmartAudioEditError(
@@ -193,7 +222,21 @@ export class SmartAudioEditPipeline {
           'INVALID_AUDIO_INPUT: Audio path must point to a regular file.',
         );
       }
-      rawBytes = fs.readFileSync(resolvedPath);
+      if (stat.size > 0) {
+        sourceReservation = this.memoryBudgetManager?.reserve({
+          owner: `smart-audio-edit:${jobId}:source-input`,
+          category: 'decoded-audio',
+          bytes: stat.size,
+          priority: 'protected',
+          protectedUserData: true,
+        });
+      }
+      try {
+        rawBytes = fs.readFileSync(resolvedPath);
+      } catch (error) {
+        releaseImportReservations();
+        throw error;
+      }
       filename = path.basename(resolvedPath);
     } else {
       throw new SmartAudioEditError(
@@ -212,8 +255,16 @@ export class SmartAudioEditPipeline {
     });
 
     const tNorm = performance.now();
-    const nativeWav = decodeNativeWavToPlanar(rawBytes);
+    let nativeWav: ReturnType<typeof decodeNativeWavToPlanar>;
+    try {
+      nativeWav = decodeNativeWavToPlanar(rawBytes, this.memoryBudgetManager);
+      decodedReservation = nativeWav?.memoryReservation;
+    } catch (error) {
+      releaseImportReservations();
+      throw error;
+    }
 
+    try {
     let canonical16kMono: Float32Array;
     let effectiveRate: SampleRate;
     let renderChannels: readonly Float32Array[];
@@ -310,8 +361,13 @@ export class SmartAudioEditPipeline {
         canonical16kMono,
         waveformPeaks,
         pcmSource,
+        dispose: releaseImportReservations,
       },
     };
+    } catch (error) {
+      releaseImportReservations();
+      throw error;
+    }
   }
 
   /**

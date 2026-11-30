@@ -123,6 +123,8 @@ export interface AudioAsset {
   container: 'wav' | 'mp3' | 'ogg' | 'webm' | 'synthetic-pcm';
   codec: string;
   nativeSampleRate: number;
+  /** Number of channels in the original encoded source before the ingest mono-fold. */
+  sourceChannelCount?: number;
   channelLayout: ChannelLayout;
   exactSampleCount: number;
   durationFlicks: number;

@@ -3,7 +3,7 @@ import {
   DEFAULT_PERSIAN_VOICE_8BAND_EQ,
   EqBandConfig,
   Parametric8BandBiquadEq,
-} from '../../../packages/audio-runtime/src/Parametric8BandBiquadEq';
+} from '../../../packages/audio-runtime';
 import { SampleRate } from '../../contracts/timebase.contract';
 
 interface ProcessingPanelProps {

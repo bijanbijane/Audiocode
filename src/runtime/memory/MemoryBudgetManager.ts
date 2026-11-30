@@ -476,6 +476,30 @@ export class MemoryBudgetManager {
     return true;
   }
 
+  public shrinkReservation(
+    reservationOrId: string | MemoryReservation,
+    bytes: number,
+  ): MemoryReservation {
+    const id = typeof reservationOrId === 'string' ? reservationOrId : reservationOrId.id;
+    const current = this.reservations.get(id);
+    if (!current) {
+      throw new InvalidMemoryReservationError(`Cannot shrink inactive reservation "${id}".`);
+    }
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > current.bytes) {
+      throw new InvalidMemoryReservationError(
+        `Reservation size must be a positive safe integer no greater than ${current.bytes} B.`,
+      );
+    }
+    if (bytes === current.bytes) return current;
+
+    const resized = { ...current, bytes };
+    const releasedBytes = current.bytes - bytes;
+    this.reservations.set(id, resized);
+    this.accountedBytes -= releasedBytes;
+    this.categoryTotals[current.category] -= releasedBytes;
+    return resized;
+  }
+
   /**
    * Reconciles worker-side or cancelled-task releases by owner prefix or explicit ID list,
    * returning total reclaimed bytes without ever underflowing.

@@ -154,21 +154,18 @@ test('SHB-F01 / SHB-F07: verifyManifestEd25519Signature enforces strict cryptogr
 });
 
 // ============================================================================
-// SHB-F02: Kaldi FBANK80 Amplitude Scaling (32768) & BASELINE === OPTIMIZED Parity
+// SHB-F02: Configurable Kaldi FBANK80 Amplitude Scaling & BASELINE === OPTIMIZED Parity
 // ============================================================================
 
-test('SHB-F02: extractKaldiFbank80 applies Kaldi 32768 scaling (+2*ln(32768) power-log shift) and maintains BASELINE === OPTIMIZED parity', () => {
-  assert.equal(DEFAULT_SHAHAB_FBANK_CONFIG.pcmScaleFactor, 32768);
-  assert.equal(SHAHAB_FEATURE_CONFIG_VERSION, 'KALDI_FBANK_80_16K_POVEY_25MS_10MS_SCALE32768_V2');
+test('SHB-F02: extractKaldiFbank80 applies configured 32768 scaling (+2*ln(32768) power-log shift) and maintains BASELINE === OPTIMIZED parity', () => {
+  assert.equal(DEFAULT_SHAHAB_FBANK_CONFIG.pcmScaleFactor, 1);
+  assert.equal(SHAHAB_FEATURE_CONFIG_VERSION, 'KALDI_FBANK_80_16K_POVEY_25MS_10MS_SCALE1_V3');
 
   const pcm = buildSpeechLikeWaveform(1.0, 16000, 0.25);
-  const featScaledOpt = extractKaldiFbank80(pcm, DEFAULT_SHAHAB_FBANK_CONFIG, 'OPTIMIZED');
-  const featScaledBase = extractKaldiFbank80(pcm, DEFAULT_SHAHAB_FBANK_CONFIG, 'BASELINE');
-  const featUnscaledOpt = extractKaldiFbank80(
-    pcm,
-    { ...DEFAULT_SHAHAB_FBANK_CONFIG, pcmScaleFactor: 1 },
-    'OPTIMIZED',
-  );
+  const scaledConfig = { ...DEFAULT_SHAHAB_FBANK_CONFIG, pcmScaleFactor: 32768 };
+  const featScaledOpt = extractKaldiFbank80(pcm, scaledConfig, 'OPTIMIZED');
+  const featScaledBase = extractKaldiFbank80(pcm, scaledConfig, 'BASELINE');
+  const featUnscaledOpt = extractKaldiFbank80(pcm, DEFAULT_SHAHAB_FBANK_CONFIG, 'OPTIMIZED');
 
   assert.equal(featScaledOpt.numFrames, featScaledBase.numFrames);
   assert.equal(featScaledOpt.data.length, featScaledBase.data.length);

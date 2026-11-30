@@ -51,6 +51,13 @@ function makeTightPolicy(hardLimitBytes: number): MemoryPolicyConfig {
   };
 }
 
+function estimatedPeakPyramidBytes(totalSamples: number): number {
+  return [64, 256, 1024, 4096].reduce(
+    (sum, binSize) => sum + Math.ceil(totalSamples / binSize) * 36,
+    0,
+  );
+}
+
 test('1. Small WAV fallback import produces exactly one resident PCM source with no duplicate full allocation', async () => {
   const sampleRate = 16_000;
   const totalSamples = sampleRate * 2; // 2s = 32,000 samples = 128,000 bytes
@@ -76,12 +83,13 @@ test('1. Small WAV fallback import produces exactly one resident PCM source with
   assert.ok(loaded.runtimeResourceLease, 'Expected runtimeResourceLease on fallback project');
   assert.equal(loaded.runtimeResourceLease.disposed, false);
 
-  // High-water mark must be single resident PCM + 1 transient chunk (never ~2x resident PCM)
+  // Account for one resident PCM, all peak levels, and one bounded decode chunk.
   const expectedResidentBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT;
-  const oneChunkBytes = sampleRate * 1 * Float32Array.BYTES_PER_ELEMENT;
+  const expectedPeakBytes = estimatedPeakPyramidBytes(totalSamples);
+  const oneChunkBytes = sampleRate * (Float32Array.BYTES_PER_ELEMENT + 2);
   const snap = budget.getSnapshot();
-  assert.equal(snap.accountedBytes, expectedResidentBytes);
-  assert.equal(snap.highWaterMarkBytes, expectedResidentBytes + oneChunkBytes);
+  assert.equal(snap.accountedBytes, expectedResidentBytes + expectedPeakBytes);
+  assert.equal(snap.highWaterMarkBytes, expectedResidentBytes + expectedPeakBytes + oneChunkBytes);
 
   loaded.runtimeResourceLease.dispose();
   assert.equal(budget.getSnapshot().accountedBytes, 0);
@@ -150,19 +158,28 @@ test('3 & 4. Resident PCM reservation equals exact totalSamples x 4 bytes and re
 
   const assetId = Object.keys(loaded.assets)[0];
   const expectedBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT;
+  const expectedPeakBytes = estimatedPeakPyramidBytes(totalSamples);
   const snap = budget.getSnapshot();
   const active = budget.listActiveReservations();
 
-  assert.equal(snap.accountedBytes, expectedBytes);
+  assert.equal(snap.accountedBytes, expectedBytes + expectedPeakBytes);
   assert.equal(snap.byCategory['decoded-audio'], expectedBytes);
+  assert.equal(snap.byCategory['audio-cache'], expectedPeakBytes);
   assert.equal(snap.byCategory['render-export-buffers'], 0);
-  assert.equal(snap.reservationCount, 1);
-  assert.equal(active.length, 1);
-  assert.equal(active[0].owner, `streaming-ingest:${assetId}:resident-pcm`);
-  assert.equal(active[0].category, 'decoded-audio');
-  assert.equal(active[0].bytes, expectedBytes);
-  assert.equal(active[0].priority, 'protected');
-  assert.equal(active[0].protectedUserData, true);
+  assert.equal(snap.reservationCount, 2);
+  assert.equal(active.length, 2);
+  const pcmReservation = active.find((reservation) =>
+    reservation.owner === `streaming-ingest:${assetId}:resident-pcm`,
+  );
+  assert.equal(pcmReservation?.category, 'decoded-audio');
+  assert.equal(pcmReservation?.bytes, expectedBytes);
+  assert.equal(pcmReservation?.priority, 'protected');
+  assert.equal(pcmReservation?.protectedUserData, true);
+  assert.ok(active.some((reservation) =>
+    reservation.owner === `peak-pyramid:${assetId}` &&
+    reservation.category === 'audio-cache' &&
+    reservation.bytes === expectedPeakBytes,
+  ));
   assert.equal(loaded.runtimeResourceLease?.disposed, false);
 
   loaded.runtimeResourceLease?.dispose();
@@ -188,10 +205,11 @@ test('5 & 6. Project lease disposal releases reservation and repeated disposal c
   });
 
   const residentBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT;
-  assert.equal(budget.getSnapshot().accountedBytes, 65_536 + residentBytes);
+  const peakBytes = estimatedPeakPyramidBytes(totalSamples);
+  assert.equal(budget.getSnapshot().accountedBytes, 65_536 + residentBytes + peakBytes);
   assert.equal(loaded.runtimeResourceLease?.disposed, false);
 
-  // First disposal releases resident PCM reservation
+  // First disposal releases resident PCM and peak-pyramid reservations.
   loaded.runtimeResourceLease?.dispose();
   assert.equal(loaded.runtimeResourceLease?.disposed, true);
   assert.equal(budget.getSnapshot().accountedBytes, 65_536);
@@ -340,8 +358,11 @@ test('10, 11, 12 & 13. Compressed mono & stereo decoding enforce separate encode
 
     // After ingestion completes: decoded buffer released, ONLY resident PCM remains owned by project lease
     const snap = budget.getSnapshot();
-    assert.equal(snap.accountedBytes, length * Float32Array.BYTES_PER_ELEMENT);
-    assert.equal(snap.reservationCount, 1);
+    assert.equal(
+      snap.accountedBytes,
+      length * Float32Array.BYTES_PER_ELEMENT + estimatedPeakPyramidBytes(length),
+    );
+    assert.equal(snap.reservationCount, 2);
     assert.equal(loaded.runtimeResourceLease?.disposed, false);
 
     loaded.runtimeResourceLease?.dispose();
@@ -388,6 +409,7 @@ test('10, 11, 12 & 13. Compressed mono & stereo decoding enforce separate encode
 
     const expectedStereoDecodedBytes = length * 2 * Float32Array.BYTES_PER_ELEMENT;
     const expectedResidentMonoBytes = length * Float32Array.BYTES_PER_ELEMENT;
+    const expectedPeakBytes = estimatedPeakPyramidBytes(length);
     assert.equal(decodedBytesDuringPersisting, expectedStereoDecodedBytes);
     assert.equal(residentBytesDuringPersisting, expectedResidentMonoBytes);
     assert.equal(
@@ -398,10 +420,12 @@ test('10, 11, 12 & 13. Compressed mono & stereo decoding enforce separate encode
     // Mono fold verified: (0.4 + 0.2) / 2 = 0.3
     const assetId = Object.keys(loaded.assets)[0];
     assert.ok(Math.abs(loaded.pcmSources[assetId][100] - 0.3) < 1e-5);
+    assert.equal(loaded.assets[assetId].sourceChannelCount, 2);
+    assert.equal(loaded.assets[assetId].channelLayout, 'mono');
 
     // Post-ingest: stereo decoded reservation released; only mono resident PCM remains
-    assert.equal(budget.getSnapshot().accountedBytes, expectedResidentMonoBytes);
-    assert.equal(budget.getSnapshot().reservationCount, 1);
+    assert.equal(budget.getSnapshot().accountedBytes, expectedResidentMonoBytes + expectedPeakBytes);
+    assert.equal(budget.getSnapshot().reservationCount, 2);
 
     loaded.runtimeResourceLease?.dispose();
     assert.equal(budget.getSnapshot().accountedBytes, 0);
@@ -417,7 +441,7 @@ test('10, 11, 12 & 13. Compressed mono & stereo decoding enforce separate encode
       ingestAudioFileStreaming(brokenFile, {
         memoryBudgetManager: budget,
         decodeCompressedAudioFn: async () => {
-          assert.equal(budget.getSnapshot().accountedBytes, encodedSize);
+          assert.equal(budget.getSnapshot().accountedBytes, encodedSize * 251);
           throw new Error('DECODER_CORRUPT_FRAME');
         },
       }),
@@ -446,7 +470,8 @@ test('14, 15 & 16. Project replacement releases previous lease once, failed repl
   });
   slot.replaceWith(projectA.runtimeResourceLease);
   const bytesA = samplesA * Float32Array.BYTES_PER_ELEMENT;
-  assert.equal(budget.getSnapshot().accountedBytes, bytesA);
+  const peaksA = estimatedPeakPyramidBytes(samplesA);
+  assert.equal(budget.getSnapshot().accountedBytes, bytesA + peaksA);
   assert.equal(projectA.runtimeResourceLease?.disposed, false);
 
   // Failed replacement (TooBig rejected by MemoryBudgetManager): Project A & its reservation remain protected
@@ -464,8 +489,8 @@ test('14, 15 & 16. Project replacement releases previous lease once, failed repl
   );
   assert.equal(projectA.runtimeResourceLease?.disposed, false);
   assert.equal(slot.current, projectA.runtimeResourceLease);
-  assert.equal(budget.getSnapshot().accountedBytes, bytesA);
-  assert.equal(budget.getSnapshot().reservationCount, 1);
+  assert.equal(budget.getSnapshot().accountedBytes, bytesA + peaksA);
+  assert.equal(budget.getSnapshot().reservationCount, 2);
 
   // Successful replacement with Project B: Project A lease disposed exactly once; Project B becomes active
   const fileB = createWavFileFromSamples(new Float32Array(samplesB).fill(0.4), sampleRate, 'proj-b.wav');
@@ -475,11 +500,12 @@ test('14, 15 & 16. Project replacement releases previous lease once, failed repl
   });
   slot.replaceWith(projectB.runtimeResourceLease);
   const bytesB = samplesB * Float32Array.BYTES_PER_ELEMENT;
+  const peaksB = estimatedPeakPyramidBytes(samplesB);
   assert.equal(projectA.runtimeResourceLease?.disposed, true);
   assert.equal(projectB.runtimeResourceLease?.disposed, false);
   assert.equal(slot.current, projectB.runtimeResourceLease);
-  assert.equal(budget.getSnapshot().accountedBytes, bytesB);
-  assert.equal(budget.getSnapshot().reservationCount, 1);
+  assert.equal(budget.getSnapshot().accountedBytes, bytesB + peaksB);
+  assert.equal(budget.getSnapshot().reservationCount, 2);
 
   // Demo restoration clears imported Project B reservation cleanly
   const demoProject = buildDefaultPersianPodcastProject();
@@ -561,15 +587,18 @@ test('17. Quantitative verification: 1, 10, 30, 60, and 120 min @ 48 kHz mono re
     });
     const assetId = Object.keys(loaded.assets)[0];
     assert.equal(loaded.pcmSources[assetId].length, totalSamples1Min);
-    assert.equal(budget1Min.getSnapshot().accountedBytes, 11_520_000);
-    // Peak must be 11.52 MB + 1 chunk (4s = 768 KB) = 12,288,000 B (nowhere near 2x = 23.04 MB)
-    assert.equal(budget1Min.getSnapshot().highWaterMarkBytes, 11_520_000 + 4 * sampleRate * 4);
+    const peakBytes = estimatedPeakPyramidBytes(totalSamples1Min);
+    assert.equal(budget1Min.getSnapshot().accountedBytes, 11_520_000 + peakBytes);
+    assert.equal(
+      budget1Min.getSnapshot().highWaterMarkBytes,
+      11_520_000 + peakBytes + 4 * sampleRate * 6,
+    );
     loaded.runtimeResourceLease?.dispose();
     assert.equal(budget1Min.getSnapshot().accountedBytes, 0);
   }
 
   // Real end-to-end 120-minute @ 48 kHz mono fallback rejection under 1,024 MiB default policy
-  // (rejected BEFORE allocating 1,382.40 MB Float32Array)
+  // (rejected before decode using the safe encoded-size expansion ceiling)
   {
     const totalSamples120Min = 120 * 60 * sampleRate; // 345,600,000 samples => 1,382,400,000 bytes
     // 10 MiB compressed MP3 keeps expansion ratio ~132x (< 250x security bomb guard)
@@ -592,7 +621,7 @@ test('17. Quantitative verification: 1, 10, 30, 60, and 120 min @ 48 kHz mono re
       (err: unknown) => {
         assert.ok(err instanceof MemoryPressureError);
         assert.equal(err.code, 'MEMORY_PRESSURE_LIMIT');
-        assert.equal(err.requestedBytes, 1_382_400_000);
+        assert.equal(err.requestedBytes, file120Min.size * 250);
         return true;
       },
     );

@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AudioRenderConfig, AudioRenderResult } from '../audio-renderer/AudioRenderTypes';
+import { getSharedMemoryBudgetManager } from '../runtime/memory/MemoryBudgetManager';
 import type { AudioEditJob } from './AudioEditJobStateMachine';
 import { transitionAudioEditJob } from './AudioEditJobStateMachine';
 import type {
@@ -114,7 +115,9 @@ export class SmartAudioEditJobManager {
   private activeRenderCount = 0;
 
   constructor(pipeline?: SmartAudioEditPipeline, limits?: SmartAudioEditJobManagerLimits) {
-    this.pipeline = pipeline ?? new SmartAudioEditPipeline();
+    this.pipeline =
+      pipeline ??
+      new SmartAudioEditPipeline({ memoryBudgetManager: getSharedMemoryBudgetManager() });
     this.limits = {
       maxSimultaneousAsrJobs: Math.max(
         1,
@@ -209,6 +212,7 @@ export class SmartAudioEditJobManager {
       ...params,
       jobId,
     });
+    try {
     const entry: ManagedJobEntry = {
       ownerId,
       job,
@@ -278,6 +282,10 @@ export class SmartAudioEditJobManager {
 
     this.jobs.set(job.jobId, entry);
     return this.toSnapshot(entry);
+    } catch (error) {
+      audio.dispose?.();
+      throw error;
+    }
   }
 
   public async runTranscribeAndAnalyze(
@@ -531,6 +539,7 @@ export class SmartAudioEditJobManager {
       }
 
       if (params?.releaseSourceAfterRender) {
+        entry.audio?.dispose?.();
         entry.audio = null;
       }
 
@@ -661,6 +670,7 @@ export class SmartAudioEditJobManager {
     const entry = this.jobs.get(jobId);
     if (!entry) return false;
     entry.activeAbort?.abort();
+    entry.audio?.dispose?.();
     entry.audio = null;
     entry.lastPreviewWav = null;
     entry.lastOutputFilePath = null;

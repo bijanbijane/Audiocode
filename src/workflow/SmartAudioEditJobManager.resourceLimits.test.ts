@@ -8,6 +8,8 @@ import type { AudioRenderResult } from '../audio-renderer/AudioRenderTypes';
 import type { ImportedAudioContext, SmartAudioEditPipeline } from './SmartAudioEditPipeline';
 import type { SmartAudioEditSession } from './SmartAudioEditContracts';
 import { SmartAudioEditJobManager } from './SmartAudioEditJobManager';
+import { SmartAudioEditPipeline as DefaultSmartAudioEditPipeline } from './SmartAudioEditPipeline';
+import { MemoryBudgetManager } from '../runtime/memory/MemoryBudgetManager';
 
 const ONE_MIB = 1024 * 1024;
 
@@ -51,6 +53,31 @@ function makeAudio(rawBytes: number): ImportedAudioContext {
     waveformPeaks: [],
     pcmSource: {} as ImportedAudioContext['pcmSource'],
   };
+}
+
+function makePcm16Wav(frames: number): Uint8Array {
+  const dataBytes = frames * 2;
+  const bytes = new Uint8Array(44 + dataBytes);
+  const view = new DataView(bytes.buffer);
+  const writeText = (offset: number, value: string) => {
+    for (let index = 0; index < value.length; index++) {
+      view.setUint8(offset + index, value.charCodeAt(index));
+    }
+  };
+  writeText(0, 'RIFF');
+  view.setUint32(4, bytes.byteLength - 8, true);
+  writeText(8, 'WAVE');
+  writeText(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16_000, true);
+  view.setUint32(28, 32_000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeText(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  return bytes;
 }
 
 function makePipeline(options: {
@@ -115,6 +142,32 @@ test('SmartAudioEditJobManager rejects a single job larger than the retained-byt
   );
   assert.equal(manager.getResourceStatus().trackedJobs, 0);
   assert.equal(manager.getTotalRetainedBytes(), 0);
+  manager.disposeAll();
+});
+
+test('SmartAudioEditJobManager releases native WAV decode reservations on rejection and disposal', () => {
+  const memoryBudget = new MemoryBudgetManager();
+  const pipeline = new DefaultSmartAudioEditPipeline({ memoryBudgetManager: memoryBudget });
+  const rejectedManager = makeManager(pipeline, { maxTotalRetainedBytes: 1 });
+  assert.throws(() =>
+    rejectedManager.createJobFromAudio({
+      ownerId: 'owner-1',
+      jobId: 'job-rejected',
+      audioBytes: Buffer.from(makePcm16Wav(300_000)),
+    }),
+  );
+  assert.equal(memoryBudget.getUsedBytes(), 0);
+  rejectedManager.disposeAll();
+
+  const manager = makeManager(pipeline);
+  manager.createJobFromAudio({
+    ownerId: 'owner-1',
+    jobId: 'job-disposed',
+    audioBytes: Buffer.from(makePcm16Wav(16)),
+  });
+  assert.equal(memoryBudget.getUsedBytes(), Buffer.byteLength(makePcm16Wav(16)) + 16 * 4 * 2);
+  manager.disposeJob('job-disposed', 'owner-1');
+  assert.equal(memoryBudget.getUsedBytes(), 0);
   manager.disposeAll();
 });
 

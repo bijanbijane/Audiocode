@@ -14,7 +14,7 @@ import {
   RecommendationId,
 } from '../../contracts/project-schema.contract';
 import { TimeMath } from '../../contracts/timebase.contract';
-import { PreviewAuditionMode } from '../../../packages/audio-runtime/src/SmartSplicePreviewEngine';
+import { PreviewAuditionMode } from '../../../packages/audio-runtime';
 
 export interface MobileCompanionProps {
   projectName: string;

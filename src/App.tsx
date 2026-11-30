@@ -161,7 +161,7 @@ import {
   restorePersianProsodicPunctuation,
 } from './engine/persianAsrTranscriber';
 import { EnglishScriptRenderMode } from './ai-engine/asr/MultilingualCodeSwitchAndArabicEngine';
-import { AudioRedactionMaskMode } from '../packages/audio-runtime/src/SensitiveContentAndPiiRedactorEngine';
+import { AudioRedactionMaskMode } from '../packages/audio-runtime';
 import { buildPeakPyramid } from './engine/peakPyramid';
 import { flicksToSeconds, formatTimecode, msToFlicks, secondsToFlicks } from './engine/timebase';
 import { evaluateLocalAsrExecutionReadiness } from './runtime/LocalExecutionPolicy';

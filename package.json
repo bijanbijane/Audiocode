@@ -1,8 +1,16 @@
 {
-  "name": "react-example",
+  "name": "@avapardaz/audiocode",
   "private": true,
-  "version": "0.0.0",
+  "workspaces": [
+    "backend"
+  ],
+  "version": "0.1.0",
+  "description": "Local-first Persian speech recognition and intelligent audio editing",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "bun@1.4.5",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
@@ -10,9 +18,12 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "npm run typecheck",
+    "test:vitest": "vitest run",
     "test:quality-gates": "vitest run src/quality-gate/__tests__/full-pipeline.spec.ts",
-    "test:unit": "NODE_OPTIONS='--require=./scripts/test-env.cjs' bash -c 'tsx --test --test-concurrency=2 $(find src packages backend -type d \\( -name node_modules -o -name dist -o -name coverage \\) -prune -o -type f -name \\\"*.test.ts\\\" ! -path \\\"src/engine/longFileStress.test.ts\\\" ! -path \\\"src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts\\\" ! -path \\\"src/intelligence/SandboxHttpAccessGuard.test.ts\\\" ! -path \\\"src/platform/SpeechIntelligenceSandboxHttp.integration.test.ts\\\" ! -path \\\"src/platform/__tests__/PlatformControlPlaneGateway.test.ts\\\" ! -path \\\"src/platform/__tests__/PlatformControlPlaneHttpRouter.test.ts\\\" ! -path \\\"src/platform/__tests__/PlatformWebhookSecurity.test.ts\\\" -print | sort)'",
+    "test:unit": "NODE_OPTIONS='--require=./scripts/test-env.cjs' bash -c 'tsx --test --test-concurrency=2 $(find src packages backend -type d \\( -name node_modules -o -name dist -o -name coverage \\) -prune -o -type f -name \"*.test.ts\" ! -path \"src/engine/longFileStress.test.ts\" ! -path \"src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts\" ! -path \"src/intelligence/SandboxHttpAccessGuard.test.ts\" ! -path \"src/platform/SpeechIntelligenceSandboxHttp.integration.test.ts\" ! -path \"src/platform/__tests__/PlatformControlPlaneGateway.test.ts\" ! -path \"src/platform/__tests__/PlatformControlPlaneHttpRouter.test.ts\" ! -path \"src/platform/__tests__/PlatformWebhookSecurity.test.ts\" -print | sort)'",
+    "test": "npm run test:vitest && npm run test:unit",
     "test:stress": "tsx --test --test-concurrency=1 src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts src/engine/longFileStress.test.ts",
     "test:e2e": "playwright test",
     "test:e2e:report": "playwright show-report test-results/playwright-report",
@@ -50,7 +61,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "ffmpeg-static": "5.3.0",
     "ffprobe-static": "3.1.0",
     "tailwindcss": "^4.3.3",

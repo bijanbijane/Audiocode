@@ -22,7 +22,7 @@ import {
 } from '../../contracts/project-schema.contract';
 import { Flicks, TimeRange } from '../../contracts/timebase.contract';
 import { STANDARD_EXPORT_PROFILES } from '../../processing-core/StreamingExportEncoder';
-import { RecordingAcousticDiagnosticReport } from '../../../packages/audio-runtime/src/RecordingQualityAdvisorEngine';
+import { RecordingAcousticDiagnosticReport } from '../../../packages/audio-runtime';
 import {
   AnalysisProvenanceItem,
   DiagnosticLogEntry,

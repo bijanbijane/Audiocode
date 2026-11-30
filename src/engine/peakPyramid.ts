@@ -1,4 +1,5 @@
 import { PeakLevel, PeakPyramid } from '../contracts/v1_2';
+import type { MemoryBudgetManager, MemoryReservation } from '../runtime/memory/MemoryBudgetManager';
 
 const DEFAULT_BIN_SIZES = [64, 256, 1024, 4096] as const;
 
@@ -111,16 +112,45 @@ export class StreamingPeakPyramidBuilder {
     curCount: number;
   }>;
   private totalSamples = 0;
+  private readonly expectedSampleCount?: number;
+  private finalizedPyramid: PeakPyramid | null = null;
+  private reservation: MemoryReservation | null = null;
 
   constructor(
     private readonly assetId: string,
     private readonly sampleRate: number,
     binSizes: readonly number[] = DEFAULT_BIN_SIZES,
+    options?: {
+      readonly memoryBudgetManager?: MemoryBudgetManager;
+      readonly expectedSampleCount?: number;
+    },
   ) {
     const validBinSizes = binSizes
       .filter((bs) => Number.isFinite(bs) && bs >= 1)
       .map((bs) => Math.floor(bs));
-    this.levelStates = (validBinSizes.length > 0 ? validBinSizes : [...DEFAULT_BIN_SIZES]).map(
+    const effectiveBinSizes = validBinSizes.length > 0 ? validBinSizes : [...DEFAULT_BIN_SIZES];
+    this.expectedSampleCount = options?.expectedSampleCount;
+    if (options?.memoryBudgetManager && options.expectedSampleCount !== undefined) {
+      if (!Number.isSafeInteger(options.expectedSampleCount) || options.expectedSampleCount <= 0) {
+        throw new RangeError('Expected peak-pyramid sample count must be a positive safe integer.');
+      }
+      const binCount = effectiveBinSizes.reduce(
+        (sum, binSize) => sum + Math.ceil(options.expectedSampleCount! / binSize),
+        0,
+      );
+      const estimatedBytes = binCount * 36;
+      if (!Number.isSafeInteger(estimatedBytes) || estimatedBytes <= 0) {
+        throw new RangeError('Peak-pyramid memory estimate exceeds safe integer bounds.');
+      }
+      this.reservation = options.memoryBudgetManager.reserve({
+        owner: `peak-pyramid:${assetId}`,
+        category: 'audio-cache',
+        bytes: estimatedBytes,
+        priority: 'normal',
+      });
+    }
+
+    this.levelStates = effectiveBinSizes.map(
       (binSize) => ({
         binSize,
         mins: [],
@@ -136,6 +166,13 @@ export class StreamingPeakPyramidBuilder {
 
   public pushMonoChunk(samples: Float32Array): void {
     if (samples.length === 0) return;
+    if (
+      this.expectedSampleCount !== undefined &&
+      this.totalSamples + samples.length > this.expectedSampleCount
+    ) {
+      throw new RangeError('Peak-pyramid input exceeded its admitted sample count.');
+    }
+    this.finalizedPyramid = null;
     this.totalSamples += samples.length;
 
     for (const st of this.levelStates) {
@@ -161,8 +198,15 @@ export class StreamingPeakPyramidBuilder {
   }
 
   public finalize(): PeakPyramid {
+    if (this.finalizedPyramid) return this.finalizedPyramid;
     if (this.totalSamples === 0) {
-      return { assetId: this.assetId, sampleRate: this.sampleRate, totalSamples: 0, levels: [] };
+      this.finalizedPyramid = {
+        assetId: this.assetId,
+        sampleRate: this.sampleRate,
+        totalSamples: 0,
+        levels: [],
+      };
+      return this.finalizedPyramid;
     }
 
     const levels: PeakLevel[] = this.levelStates.map((st) => {
@@ -171,9 +215,11 @@ export class StreamingPeakPyramidBuilder {
       const min = new Float32Array(outLen);
       const max = new Float32Array(outLen);
       const rms = new Float32Array(outLen);
-      min.set(st.mins, 0);
-      max.set(st.maxs, 0);
-      rms.set(st.rmss, 0);
+      for (let i = 0; i < st.mins.length; i++) {
+        min[i] = st.mins[i];
+        max[i] = st.maxs[i];
+        rms[i] = st.rmss[i];
+      }
       if (hasPartial) {
         min[st.mins.length] = Number.isFinite(st.curMin) ? st.curMin : 0;
         max[st.maxs.length] = Number.isFinite(st.curMax) ? st.curMax : 0;
@@ -187,12 +233,31 @@ export class StreamingPeakPyramidBuilder {
       };
     });
 
-    return {
+    this.finalizedPyramid = {
       assetId: this.assetId,
       sampleRate: this.sampleRate,
       totalSamples: this.totalSamples,
       levels,
     };
+    return this.finalizedPyramid;
+  }
+
+  public takeMemoryReservation(): MemoryReservation | null {
+    const reservation = this.reservation;
+    this.reservation = null;
+    return reservation;
+  }
+
+  public dispose(memoryBudgetManager?: MemoryBudgetManager): void {
+    if (this.reservation && memoryBudgetManager) {
+      memoryBudgetManager.release(this.reservation);
+    }
+    this.reservation = null;
+    for (const state of this.levelStates) {
+      state.mins = [];
+      state.maxs = [];
+      state.rmss = [];
+    }
   }
 }
 

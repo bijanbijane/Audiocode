@@ -20,6 +20,7 @@ import {
   AudioApiSecurityGuard,
   validateBinaryAudioPayload,
 } from '../security/AudioApiSecurityGuard';
+import { getSharedMemoryBudgetManager } from '../runtime/memory/MemoryBudgetManager';
 import { SmartAudioEditError, SmartAudioEditPipeline } from './SmartAudioEditPipeline';
 import { SmartAudioEditJobManager } from './SmartAudioEditJobManager';
 import type { ShahabAsrEngine, SmartEditPreviewMode } from './SmartAudioEditContracts';
@@ -140,7 +141,10 @@ export function createSmartAudioEditHttpRouter(options?: {
   const activeAsrEngine: ShahabAsrEngine = options?.asrEngine ??
     (useZipformerPrimary && zipformerRuntime ? zipformerRuntime : sherpaPrimaryRuntime);
 
-  const pipeline = new SmartAudioEditPipeline({ asrEngine: activeAsrEngine });
+  const pipeline = new SmartAudioEditPipeline({
+    asrEngine: activeAsrEngine,
+    memoryBudgetManager: getSharedMemoryBudgetManager(),
+  });
   const securityGuard = options?.securityGuard ?? new AudioApiSecurityGuard();
   const jobManager =
     options?.jobManager ??

@@ -2,7 +2,7 @@ import React from 'react';
 import { Activity, RotateCcw, Sliders, Wand2 } from 'lucide-react';
 import { EditTransaction, EphemeralDspParams } from '../contracts/v1_2';
 import { StudioAcousticAdvisorSummary } from '../engine/persianAsrTranscriber';
-import { StereoPhaseDiagnostic } from '../../packages/audio-runtime/src/ChannelAndPhaseAlignmentEngine';
+import { StereoPhaseDiagnostic } from '../../packages/audio-runtime';
 import { DspFrequencyResponseGraph } from './DspFrequencyResponseGraph';
 import { formatNumberForLocale } from '../utils/formatters';
 

@@ -33,6 +33,24 @@ test('MemoryBudgetManager handles reservation, single-once release, double relea
     category: 'asr-input-windows',
     bytes: 100 * MiB,
   });
+
+  test('MemoryBudgetManager safely shrinks pre-admission reservations after allocation size is known', () => {
+    const mgr = new MemoryBudgetManager();
+    const admission = mgr.reserve({
+      owner: 'compressed-audio-decode',
+      category: 'decoded-audio',
+      bytes: 16 * MiB,
+    });
+    const actual = mgr.shrinkReservation(admission, 4 * MiB);
+
+    assert.equal(actual.id, admission.id);
+    assert.equal(actual.bytes, 4 * MiB);
+    assert.equal(mgr.getUsedBytes(), 4 * MiB);
+    assert.equal(mgr.getCategoryUsage('decoded-audio'), 4 * MiB);
+    assert.throws(() => mgr.shrinkReservation(actual, 8 * MiB), InvalidMemoryReservationError);
+    assert.equal(mgr.release(admission), true);
+    assert.equal(mgr.getUsedBytes(), 0);
+  });
   const r2 = mgr.reserve({
     owner: 'asr-features-0',
     category: 'asr-feature-buffers',

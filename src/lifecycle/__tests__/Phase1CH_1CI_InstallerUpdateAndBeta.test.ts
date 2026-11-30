@@ -40,6 +40,17 @@ const KOOCHIK_MODEL_DIR = process.env.AVAPARDAZ_TEST_SHERPA_MODEL_DIR?.trim() ||
 const RIZEH_MODEL_DIR = path.join(os.homedir(), '.avapardaz', 'models', 'sherpa-onnx-nemo-ctc-fa-shenava-rizeh-v1.0-non-streaming-int8-2026-06-26');
 const SHERPA_MODEL_DIR = fs.existsSync(path.join(KOOCHIK_MODEL_DIR, 'model.onnx')) ? KOOCHIK_MODEL_DIR : RIZEH_MODEL_DIR;
 const WAV_1 = path.join(process.cwd(), 'e2e', 'fixtures', 'shahab-fleurs-fa-ir-test.wav');
+const HAS_NATIVE_RELEASE_FIXTURES =
+  fs.existsSync(path.join(SHERPA_RUNTIME_ROOT, 'bin', 'sherpa-onnx-offline')) &&
+  fs.existsSync(path.join(SHERPA_RUNTIME_ROOT, 'lib')) &&
+  fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.onnx')) &&
+  fs.existsSync(path.join(SHERPA_MODEL_DIR, 'tokens.txt')) &&
+  fs.existsSync(WAV_1) &&
+  fs.existsSync(path.join(process.cwd(), 'dist', 'index.html'));
+const NATIVE_RELEASE_FIXTURE_SKIP =
+  !HAS_NATIVE_RELEASE_FIXTURES && process.env.AVAPARDAZ_REQUIRE_NATIVE_RELEASE_TESTS !== '1'
+    ? 'Native release runtime, verified model, built app, and WAV fixture are required.'
+    : false;
 
 function createTestSourcePaths(tmpDir: string) {
   const companionBundleFile = path.join(tmpDir, 'mock-avapardaz-companion.mjs');
@@ -57,7 +68,10 @@ function createTestSourcePaths(tmpDir: string) {
   };
 }
 
-describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, Atomic Update/Rollback, Uninstaller & Privacy-Safe Beta Diagnostics', () => {
+describe(
+  'Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, Atomic Update/Rollback, Uninstaller & Privacy-Safe Beta Diagnostics',
+  { skip: NATIVE_RELEASE_FIXTURE_SKIP },
+  () => {
   it('BETA-01..BETA-10: Executes Fresh Install, First-Run READY Verification, Clean-Environment Native ASR Execution, and User-Data Preservation on Re-install', () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-1ch-install-'));
     const installTarget = path.join(tmpRoot, 'AvaPardazInstalled');
@@ -72,7 +86,8 @@ describe('Phase 1C-H & 1C-I: Installer, First-Run Health, Clean-Env Execution, A
       const installResult = AvapardazProductionInstaller.install({
         installRoot: installTarget,
         sources,
-      });
+        },
+      );
 
       assert.strictEqual(installResult.ok, true);
       assert.strictEqual(installResult.status, 'READY');

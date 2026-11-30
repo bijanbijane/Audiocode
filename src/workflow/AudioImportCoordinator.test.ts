@@ -45,6 +45,14 @@ function createDeterministicWavFile(
   return { file, samples, totalSamples, sampleRate };
 }
 
+function expectedPeakPyramidBytes(totalSamples: number): number {
+  const bins = [64, 256, 1024, 4096].reduce(
+    (total, binSize) => total + Math.ceil(totalSamples / binSize),
+    0,
+  );
+  return bins * 36;
+}
+
 function makeTightPolicy(hardLimitBytes: number): MemoryPolicyConfig {
   return {
     hardLimitBytes,
@@ -336,7 +344,9 @@ test('2. OPFS-available upload with retainActivePcmMirror=true persists blocks, 
   const assetId = Object.keys(loaded.assets)[0];
   const asset = loaded.assets[assetId];
   const expectedMirrorBytes = totalSamples * Float32Array.BYTES_PER_ELEMENT;
+  const expectedPeakBytes = expectedPeakPyramidBytes(totalSamples);
   const oneChunkBytes = 16_000 * Float32Array.BYTES_PER_ELEMENT;
+  const oneChunkInputBytes = 16_000 * 2;
 
   assert.equal(asset.storageLifecycle, 'ready');
   assert.equal(asset.storageBackend, 'OPFS-SyncAccessHandle');
@@ -350,11 +360,14 @@ test('2. OPFS-available upload with retainActivePcmMirror=true persists blocks, 
   assert.ok(Math.abs(mirror[1000] - samples[1000]) < 1e-3);
   assert.ok(Math.abs(mirror[totalSamples - 10] - samples[totalSamples - 10]) < 1e-3);
 
-  // Exact RAM accounting: single resident mirror + at most 1 transient chunk (OPFS disk size NOT double-counted)
+  // Account for the resident mirror, peak pyramid, and one transient WAV decode chunk.
   const snap = budget.getSnapshot();
-  assert.equal(snap.accountedBytes, expectedMirrorBytes);
-  assert.equal(snap.highWaterMarkBytes, expectedMirrorBytes + oneChunkBytes);
-  assert.equal(snap.reservationCount, 1);
+  assert.equal(snap.accountedBytes, expectedMirrorBytes + expectedPeakBytes);
+  assert.equal(
+    snap.highWaterMarkBytes,
+    expectedMirrorBytes + expectedPeakBytes + oneChunkBytes + oneChunkInputBytes,
+  );
+  assert.equal(snap.reservationCount, 2);
   assert.ok(loaded.runtimeResourceLease && !loaded.runtimeResourceLease.disposed);
 
   loaded.runtimeResourceLease.dispose();
@@ -362,8 +375,8 @@ test('2. OPFS-available upload with retainActivePcmMirror=true persists blocks, 
   assert.equal(budget.getSnapshot().reservationCount, 0);
 });
 
-test('3. OPFS-available upload with retainActivePcmMirror=false persists cleanly with zero resident PCM or lingering reservations', async () => {
-  const { file } = createDeterministicWavFile(2.5, 16_000, 'opfs-no-mirror.wav');
+test('3. OPFS-available upload without active PCM mirror retains only the accounted peak pyramid', async () => {
+  const { file, totalSamples } = createDeterministicWavFile(2.5, 16_000, 'opfs-no-mirror.wav');
   const budget = new MemoryBudgetManager(AVAPARDAZ_MEMORY_POLICY);
   const ctrl = createControlledBroker({
     initialOpfsAvailable: true,
@@ -382,9 +395,11 @@ test('3. OPFS-available upload with retainActivePcmMirror=false persists cleanly
   assert.equal(loaded.assets[assetId].storageLifecycle, 'ready');
   assert.equal(loaded.assets[assetId].storageBackend, 'OPFS-Writable');
   assert.equal(loaded.pcmSources[assetId], undefined);
-  assert.equal(loaded.runtimeResourceLease, undefined);
+  assert.ok(loaded.runtimeResourceLease);
+  assert.equal(budget.getSnapshot().accountedBytes, expectedPeakPyramidBytes(totalSamples));
+  assert.equal(budget.getSnapshot().reservationCount, 1);
+  loaded.runtimeResourceLease.dispose();
   assert.equal(budget.getSnapshot().accountedBytes, 0);
-  assert.equal(budget.getSnapshot().reservationCount, 0);
 });
 
 test('4. Upload with OPFS unavailable uses honest memory-only fallback and never claims ready persistence', async () => {
@@ -405,13 +420,14 @@ test('4. Upload with OPFS unavailable uses honest memory-only fallback and never
 
   const assetId = Object.keys(loaded.assets)[0];
   const asset = loaded.assets[assetId];
+  const expectedPeakBytes = expectedPeakPyramidBytes(totalSamples);
   assert.equal(ctrl.getCounts().beginCalls, 0);
   assert.notEqual(asset.storageLifecycle, 'ready');
   assert.notEqual(asset.storageBackend, 'OPFS-SyncAccessHandle');
   assert.notEqual(asset.storageBackend, 'OPFS-Writable');
   assert.equal(loaded.pcmSources[assetId]?.length, totalSamples);
   assert.ok(loaded.runtimeResourceLease);
-  assert.equal(budget.getSnapshot().accountedBytes, totalSamples * 4);
+  assert.equal(budget.getSnapshot().accountedBytes, totalSamples * 4 + expectedPeakBytes);
 
   loaded.runtimeResourceLease.dispose();
   assert.equal(budget.getSnapshot().accountedBytes, 0);
@@ -627,7 +643,10 @@ test('17. Sequential imports replace project lease atomically and release first 
     chunkSeconds: 1,
   });
   leaseSlot.replaceWith(projA.runtimeResourceLease ?? null);
-  assert.equal(budget.getSnapshot().accountedBytes, first.totalSamples * 4);
+  assert.equal(
+    budget.getSnapshot().accountedBytes,
+    first.totalSamples * 4 + expectedPeakPyramidBytes(first.totalSamples),
+  );
   assert.equal(projA.runtimeResourceLease?.disposed, false);
 
   const projB = await importAudioProject(second.file, {
@@ -641,8 +660,11 @@ test('17. Sequential imports replace project lease atomically and release first 
 
   assert.equal(projA.runtimeResourceLease?.disposed, true);
   assert.equal(projB.runtimeResourceLease?.disposed, false);
-  assert.equal(budget.getSnapshot().accountedBytes, second.totalSamples * 4);
-  assert.equal(budget.getSnapshot().reservationCount, 1);
+  assert.equal(
+    budget.getSnapshot().accountedBytes,
+    second.totalSamples * 4 + expectedPeakPyramidBytes(second.totalSamples),
+  );
+  assert.equal(budget.getSnapshot().reservationCount, 2);
 
   leaseSlot.clear();
   assert.equal(projB.runtimeResourceLease?.disposed, true);

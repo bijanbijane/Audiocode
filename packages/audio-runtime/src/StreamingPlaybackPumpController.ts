@@ -8,7 +8,7 @@ import {
   SampleRate,
   TimeMath,
 } from '../../../src/contracts/timebase.contract';
-import { CTRL_STATE, SharedAudioRingBuffer } from '../../../src/audio-engine/SharedRingBuffer';
+import { SharedAudioRingBuffer } from '../../../src/audio-engine/SharedRingBuffer';
 import {
   AutomationLane,
   TimelineAutomationEngine,
@@ -31,7 +31,6 @@ export class StreamingPlaybackPumpController {
   private isSeeking = false;
   private seekEpoch = 0;
   private readonly chunkSizeFrames = 4096; // بلوک‌های ~85ms در 48kHz برای تغذیه نرم Ring Buffer
-  private readonly ctrlView: Int32Array;
 
   constructor(
     initialDoc: ProjectDocument,
@@ -39,7 +38,6 @@ export class StreamingPlaybackPumpController {
     private readonly sourceReader: PcmSourceBlockReader,
   ) {
     this.projectDoc = initialDoc;
-    this.ctrlView = new Int32Array(this.ringBuffer.controlBuffer);
   }
 
   /**
@@ -62,15 +60,14 @@ export class StreamingPlaybackPumpController {
    * پرش آنی (Seek) بدون کلیک صوتی و بازپرکردن فوری بافر حلقوی از موقعیت جدید
    */
   public async seekAndPrimeRingBuffer(targetSample: SampleIndex): Promise<void> {
-    const wasPlaying = Atomics.load(this.ctrlView, CTRL_STATE.IS_PLAYING) === 1;
+    const wasPlaying = this.ringBuffer.isPlaying();
     this.isSeeking = true;
     const myEpoch = ++this.seekEpoch;
 
     try {
       // ۱. توقف موقت خواندن توسط AudioWorklet و ریست اتمیک ایندکس‌های بافر حلقوی
-      Atomics.store(this.ctrlView, CTRL_STATE.IS_PLAYING, 0);
-      Atomics.store(this.ctrlView, CTRL_STATE.READ_INDEX, 0);
-      Atomics.store(this.ctrlView, CTRL_STATE.WRITE_INDEX, 0);
+      this.ringBuffer.setPlaying(false);
+      this.ringBuffer.resetPointers();
 
       const safeTarget =
         Number.isFinite(targetSample) && targetSample > 0 ? Math.floor(targetSample) : 0;
@@ -89,12 +86,15 @@ export class StreamingPlaybackPumpController {
         primed < targetPrimeFrames &&
         this.ringBuffer.availableWrite() >= this.chunkSizeFrames
       ) {
+        const before = this.ringBuffer.availableRead();
         await this.pumpSingleChunk(myEpoch);
-        primed += this.chunkSizeFrames;
+        const written = this.ringBuffer.availableRead() - before;
+        if (written <= 0) break;
+        primed += written;
       }
 
       if (wasPlaying && this.seekEpoch === myEpoch) {
-        Atomics.store(this.ctrlView, CTRL_STATE.IS_PLAYING, 1);
+        this.ringBuffer.setPlaying(true);
       }
     } finally {
       if (this.seekEpoch === myEpoch) {
