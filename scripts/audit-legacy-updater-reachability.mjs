@@ -44,7 +44,7 @@ function collectSourceFiles(directory, output = []) {
   return output;
 }
 
-function resolvesToTarget(importerPath, specifier) {
+function resolvesToTarget(importerPath, specifier, targetFile = TARGET_FILE) {
   if (specifier.includes(TARGET_MODULE)) return true;
   if (!specifier.startsWith('.')) return false;
 
@@ -54,10 +54,10 @@ function resolvesToTarget(importerPath, specifier) {
     ...[...SOURCE_EXTENSIONS].map((extension) => base + extension),
     ...[...SOURCE_EXTENSIONS].map((extension) => path.join(base, 'index' + extension)),
   ];
-  return candidates.some((candidate) => path.resolve(candidate) === TARGET_FILE);
+  return candidates.some((candidate) => path.resolve(candidate) === path.resolve(targetFile));
 }
 
-function analyzeSource(sourceText, fileName) {
+function analyzeSource(sourceText, fileName, targetFile = TARGET_FILE) {
   const extension = path.extname(fileName).toLowerCase();
   const scriptKind = extension === '.tsx' ? ts.ScriptKind.TSX
     : extension === '.jsx' ? ts.ScriptKind.JSX
@@ -75,26 +75,26 @@ function analyzeSource(sourceText, fileName) {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const moduleSpecifier = node.moduleSpecifier;
       if (moduleSpecifier && ts.isStringLiteralLike(moduleSpecifier) &&
-          resolvesToTarget(fileName, moduleSpecifier.text)) {
+          resolvesToTarget(fileName, moduleSpecifier.text, targetFile)) {
         add(ts.isImportDeclaration(node) ? 'import' : 're-export', node, moduleSpecifier.text);
       }
     } else if (ts.isImportEqualsDeclaration(node) &&
         ts.isExternalModuleReference(node.moduleReference)) {
       const expression = node.moduleReference.expression;
       if (expression && ts.isStringLiteralLike(expression) &&
-          resolvesToTarget(fileName, expression.text)) {
+          resolvesToTarget(fileName, expression.text, targetFile)) {
         add('import-equals', node, expression.text);
       }
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) &&
         ts.isStringLiteralLike(node.argument.literal) &&
-        resolvesToTarget(fileName, node.argument.literal.text)) {
+        resolvesToTarget(fileName, node.argument.literal.text, targetFile)) {
       add('type-import', node, node.argument.literal.text);
     } else if (ts.isCallExpression(node)) {
       const isDynamicImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       const isRequire = ts.isIdentifier(node.expression) && node.expression.text === 'require';
       if ((isDynamicImport || isRequire) && node.arguments.length > 0) {
         const argument = node.arguments[0];
-        if (ts.isStringLiteralLike(argument) && resolvesToTarget(fileName, argument.text)) {
+        if (ts.isStringLiteralLike(argument) && resolvesToTarget(fileName, argument.text, targetFile)) {
           add(isDynamicImport ? 'dynamic-import' : 'require', node, argument.text);
         } else if (!ts.isStringLiteralLike(argument)) {
           const expressionText = argument.getText(sourceFile);
