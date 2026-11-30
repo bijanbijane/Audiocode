@@ -632,9 +632,11 @@ export async function parseWavHeaderStreaming(file: {
   let bitsPerSample = 0;
   let blockAlign = 0;
   let byteRate = 0;
+  let parsedLayout: ParsedWavLayout | null = null;
 
   let safetyChunks = 0;
-  while (cursor + 8 <= riffEnd && safetyChunks < 128) {
+  while (cursor < riffEnd && safetyChunks < 128) {
+    if (riffEnd - cursor < 8) return null;
     safetyChunks++;
     const chunkHdrBuf = await file.slice(cursor, cursor + 8).arrayBuffer();
     if (chunkHdrBuf.byteLength < 8) return null;
@@ -652,7 +654,7 @@ export async function parseWavHeaderStreaming(file: {
     if (!Number.isSafeInteger(paddedEnd) || paddedEnd > riffEnd) return null;
 
     if (id === 'fmt ') {
-      if (chunkSize < 16 || payloadStart + 16 > chunkEnd) return null;
+      if (audioFormat !== null || chunkSize < 16 || payloadStart + 16 > chunkEnd) return null;
       const fmtBuf = await file.slice(payloadStart, payloadStart + 16).arrayBuffer();
       if (fmtBuf.byteLength !== 16) return null;
       const fmtView = new DataView(fmtBuf);
@@ -693,6 +695,7 @@ export async function parseWavHeaderStreaming(file: {
       }
     } else if (id === 'data') {
       if (
+        parsedLayout !== null ||
         (audioFormat !== 1 && audioFormat !== 3) ||
         numChannels <= 0 ||
         numChannels > 32 ||
@@ -723,7 +726,7 @@ export async function parseWavHeaderStreaming(file: {
         return null;
       }
       const totalSamples = chunkSize / blockAlign;
-      return {
+      parsedLayout = {
         audioFormat,
         numChannels,
         sampleRate,
@@ -738,7 +741,7 @@ export async function parseWavHeaderStreaming(file: {
     cursor = paddedEnd;
   }
 
-  return null;
+  return cursor !== riffEnd ? null : parsedLayout;
 }
 
 function decodeWavChunkToMonoFloat32(

@@ -99,6 +99,20 @@ function makeRf64Wav(): Uint8Array {
   return bytes;
 }
 
+function appendWavChunk(bytes: Uint8Array, id: string, payload: Uint8Array): Uint8Array {
+  const paddedLength = payload.length + (payload.length % 2);
+  const appended = new Uint8Array(bytes.length + 8 + paddedLength);
+  appended.set(bytes);
+  const view = new DataView(appended.buffer);
+  for (let index = 0; index < 4; index++) {
+    view.setUint8(bytes.length + index, id.charCodeAt(index));
+  }
+  view.setUint32(bytes.length + 4, payload.length, true);
+  appended.set(payload, bytes.length + 8);
+  view.setUint32(4, appended.length - 8, true);
+  return appended;
+}
+
 test('WAV decoders preserve mono/stereo source channel count and mono-fold semantics', async () => {
   for (const channelCount of [1, 2] as const) {
     const bytes = makePcm16Wav(channelCount, 16);
@@ -155,6 +169,31 @@ test('WAV decoders reject inconsistent RIFF lengths and truncated data chunks', 
   assert.equal(decodeNativeWavToPlanar(invalidChunkSize), null);
   assert.equal(
     await parseWavHeaderStreaming(new Blob([invalidChunkSize.buffer as ArrayBuffer])),
+    null,
+  );
+});
+
+test('streaming WAV parser validates all RIFF chunks after data and rejects duplicate data chunks', async () => {
+  const wav = makePcm16Wav(1, 16);
+  const trailingMetadata = appendWavChunk(wav, 'JUNK', new Uint8Array([0x42]));
+  const validLayout = await parseWavHeaderStreaming(
+    new Blob([trailingMetadata.buffer as ArrayBuffer]),
+  );
+  assert.equal(validLayout?.totalSamples, 16);
+
+  const malformedTrailingChunk = trailingMetadata.slice();
+  const malformedView = new DataView(malformedTrailingChunk.buffer);
+  malformedView.setUint32(wav.length + 4, 100, true);
+  assert.equal(decodeNativeWavToPlanar(malformedTrailingChunk), null);
+  assert.equal(
+    await parseWavHeaderStreaming(new Blob([malformedTrailingChunk.buffer as ArrayBuffer])),
+    null,
+  );
+
+  const duplicateData = appendWavChunk(wav, 'data', new Uint8Array([0, 0]));
+  assert.equal(decodeNativeWavToPlanar(duplicateData), null);
+  assert.equal(
+    await parseWavHeaderStreaming(new Blob([duplicateData.buffer as ArrayBuffer])),
     null,
   );
 });
