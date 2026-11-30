@@ -69,41 +69,55 @@ jobs:
           test -f dist/release-manifest.json
           ls -la dist/ort/ort-wasm*.wasm
 
+  release-qualification-scope:
+    name: Determine target release qualification scope
+    runs-on: ubuntu-latest
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - name: Checkout repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect release-relevant changes
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" != "push" ]]; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+            git diff-tree --no-commit-id --name-only -r "$CURRENT_SHA" > "$RUNNER_TEMP/release-changed-files"
+          else
+            git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA" > "$RUNNER_TEMP/release-changed-files"
+          fi
+
+          if grep -Eq '^(scripts/|src/|packages/|companion/|public/|wasm-audio-core/|package\.json$|bun\.lock$|vite\.config\.|tsconfig\.json$|\.github/workflows/ci-quality-gate\.yml$)' "$RUNNER_TEMP/release-changed-files"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
+
   native-binary-format-compatibility:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'push' &&
-          (
-            contains(join(github.event.head_commit.added, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.added, ' '), 'src/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'src/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'src/') ||
-            contains(join(github.event.head_commit.added, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.added, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.added, ' '), 'public/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'public/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'public/') ||
-            contains(join(github.event.head_commit.added, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.added, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.modified, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.added, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.modified, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.added, ' '), '.github/workflows/ci-quality-gate.yml') ||
-            contains(join(github.event.head_commit.modified, ' '), '.github/workflows/ci-quality-gate.yml')
-          )
-        )
-      )
+    if: needs.release-qualification-scope.outputs.required == 'true'
+    needs:
+      - release-qualification-scope
     name: Native Binary Format Verification — ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -132,40 +146,9 @@ jobs:
         run: bunx vitest run scripts/verify-native-binary.spec.ts
 
   native-runtime-provisioning:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'push' &&
-          (
-            contains(join(github.event.head_commit.added, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.added, ' '), 'src/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'src/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'src/') ||
-            contains(join(github.event.head_commit.added, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.added, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.added, ' '), 'public/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'public/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'public/') ||
-            contains(join(github.event.head_commit.added, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.added, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.modified, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.added, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.modified, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.added, ' '), '.github/workflows/ci-quality-gate.yml') ||
-            contains(join(github.event.head_commit.modified, ' '), '.github/workflows/ci-quality-gate.yml')
-          )
-        )
-      )
+    if: needs.release-qualification-scope.outputs.required == 'true'
+    needs:
+      - release-qualification-scope
     name: Native Sherpa Runtime Provisioning — ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -215,40 +198,9 @@ jobs:
 
 
   koochik-model-provenance:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'push' &&
-          (
-            contains(join(github.event.head_commit.added, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.added, ' '), 'src/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'src/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'src/') ||
-            contains(join(github.event.head_commit.added, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.added, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.added, ' '), 'public/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'public/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'public/') ||
-            contains(join(github.event.head_commit.added, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.added, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.modified, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.added, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.modified, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.added, ' '), '.github/workflows/ci-quality-gate.yml') ||
-            contains(join(github.event.head_commit.modified, ' '), '.github/workflows/ci-quality-gate.yml')
-          )
-        )
-      )
+    if: needs.release-qualification-scope.outputs.required == 'true'
+    needs:
+      - release-qualification-scope
     name: Koochik Model Provenance & Apache License Verification
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -290,42 +242,10 @@ jobs:
 
 
   target-specific-release-package-build:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'push' &&
-          (
-            contains(join(github.event.head_commit.added, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'scripts/') ||
-            contains(join(github.event.head_commit.added, ' '), 'src/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'src/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'src/') ||
-            contains(join(github.event.head_commit.added, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'packages/') ||
-            contains(join(github.event.head_commit.added, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'companion/') ||
-            contains(join(github.event.head_commit.added, ' '), 'public/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'public/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'public/') ||
-            contains(join(github.event.head_commit.added, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.modified, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.removed, ' '), 'wasm-audio-core/') ||
-            contains(join(github.event.head_commit.added, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.modified, ' '), 'package.json') ||
-            contains(join(github.event.head_commit.added, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.modified, ' '), 'bun.lock') ||
-            contains(join(github.event.head_commit.added, ' '), '.github/workflows/ci-quality-gate.yml') ||
-            contains(join(github.event.head_commit.modified, ' '), '.github/workflows/ci-quality-gate.yml')
-          )
-        )
-      )
+    if: needs.release-qualification-scope.outputs.required == 'true'
     name: Cross-target Internal Installer Package Build
     needs:
+      - release-qualification-scope
       - native-runtime-provisioning
       - koochik-model-provenance
     runs-on: ubuntu-latest
