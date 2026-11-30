@@ -17,6 +17,8 @@ const TARGET_FILE = path.join(REPOSITORY_ROOT, 'src/lifecycle/ProductionReleaseA
 const TARGET_MODULE = 'ProductionReleaseAndBetaEngine';
 const TARGET_SYMBOL = 'AvapardazPackageUpdateManager';
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
+const SOURCE_ROOTS = ['src', 'backend/src', 'companion', 'packages', 'scripts', 'cloudflare', 'sdk', 'public'];
+const ROOT_SOURCE_FILES = ['server.ts', 'vite.config.ts', 'vitest.config.ts', 'playwright.config.ts'];
 const EXCLUDED_DIRECTORIES = new Set([
   '.git', 'node_modules', 'dist', 'coverage', '__tests__', '__fixtures__',
   'test', 'tests', 'fixtures', 'e2e',
@@ -120,6 +122,10 @@ function runSelfTests() {
     ['literal dynamic import', "void import('./ProductionReleaseAndBetaEngine');", true],
     ['literal require', "const legacy = require('./ProductionReleaseAndBetaEngine');", true],
     ['aliased symbol use', 'const LegacyUpdater = AvapardazPackageUpdateManager;', true],
+    ['import-equals', "import Legacy = require('./ProductionReleaseAndBetaEngine');", true],
+    ['type import', "type Legacy = import('./ProductionReleaseAndBetaEngine').AvapardazPackageUpdateManager;", true],
+    ['computed dynamic import with target literal', "void import('./' + 'ProductionReleaseAndBetaEngine');", true],
+    ['computed require with target literal', "require('./' + 'ProductionReleaseAndBetaEngine');", true],
     ['unrelated module', "void import('./SafeModule');", false],
   ];
   for (const [name, fixture, expected] of cases) {
@@ -134,9 +140,8 @@ function main() {
   runSelfTests();
 
   const sourceFiles = [
-    ...['src', 'backend/src', 'companion', 'packages', 'scripts']
-      .flatMap((directory) => collectSourceFiles(path.join(REPOSITORY_ROOT, directory))),
-    path.join(REPOSITORY_ROOT, 'server.ts'),
+    ...SOURCE_ROOTS.flatMap((directory) => collectSourceFiles(path.join(REPOSITORY_ROOT, directory))),
+    ...ROOT_SOURCE_FILES.map((fileName) => path.join(REPOSITORY_ROOT, fileName)),
   ].filter((filePath) => fs.existsSync(filePath) && isSourceFile(filePath))
     .filter((filePath) => path.resolve(filePath) !== TARGET_FILE)
     .map((filePath) => path.resolve(filePath))
