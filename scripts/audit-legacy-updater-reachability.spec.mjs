@@ -28,7 +28,7 @@ test('fails closed when the legacy updater target file is missing', () => {
       path.join(REPOSITORY_ROOT, 'scripts', 'audit-legacy-updater-reachability.mjs'),
       path.join(scriptsDirectory, 'audit-legacy-updater-reachability.mjs'),
     );
-    writeFileSync(path.join(sourceDirectory, 'entry.ts'), 'export const entry = true;\\n');
+    writeFileSync(path.join(sourceDirectory, 'entry.ts'), 'export const entry = true;\n');
 
     const result = spawnSync(
       process.execPath,

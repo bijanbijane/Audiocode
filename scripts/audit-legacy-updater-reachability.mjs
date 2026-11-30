@@ -143,6 +143,10 @@ function runSelfTests() {
 }
 
 function main() {
+  if (!fs.existsSync(TARGET_FILE) || !fs.statSync(TARGET_FILE).isFile()) {
+    throw new Error(`Required legacy updater target file is missing or is not a regular file: ${TARGET_FILE}`);
+  }
+
   runSelfTests();
 
   const sourceFiles = [
