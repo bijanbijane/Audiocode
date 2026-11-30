@@ -278,3 +278,25 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - Exact standalone Platform API client/session-store workflow command: 16 tests passed, 0 failed.
 - Current local main and origin/main both equal `a3e948b3ddbea63f594ab1fddadd97145bde8f7b`; working tree clean at verification time.
 - The test-harness repair commit `ba0d6ae1f7115ea46de6c25ffd42cdfe670c2ba0` is included in main. Earlier full local validation remains applicable to code/test-harness changes; the two final staging commits only alter workflow test selection and Cloudflare documentation. The exact push-triggered CI for `a3e948b` has not yet been independently retrieved; do not mark hosted CI PASS without exact-SHA evidence.
+
+
+## FR-035 mainline reachability guard — 2026-11-30
+
+**Scope:** Prevent accidental static wiring of the legacy checksum-only updater into production/build source while its lock-recovery and publisher-authenticity concerns remain unresolved. This guard is a source-level control only; it does not repair the legacy updater or prove absence of arbitrary runtime loading.
+
+**Source findings on main before the guard:**
+- `src/lifecycle/ProductionReleaseAndBetaEngine.ts` still contains the legacy `.update-operation-lock` + `.update-operation-lock.recovery` directory mutex, same-host PID liveness probe, stale-directory quarantine, and caller-provided `expectedSha256` integrity check.
+- Existing tests cover same-process live-owner denial, dead-PID reclamation, and activation journal recovery; they do not establish Windows/Linux process-kill and cross-process crash recovery acceptance.
+- Bounded entrypoint inspection found no direct production import of this legacy module. The lifecycle barrel exports `ProductDeliveryAndUpdateEngine`, not `ProductionReleaseAndBetaEngine`. External host loading, reflection, and computed paths remain outside that inspection.
+
+**Changes on GitHub main:**
+- `c722dee`: add `scripts/audit-legacy-updater-reachability.mjs`, using the TypeScript Compiler API to inspect non-test source for static imports/re-exports, literal dynamic imports, `require`, import-equals, import-type, target-naming computed import/require expressions, and references to `AvapardazPackageUpdateManager`.
+- `1856c44`: add `npm run audit:legacy-updater-reachability`.
+- `1d6ea60`: execute the guard in Architecture Governance CI after the circular-dependency check.
+- `d52862a`: expand scan roots to include `cloudflare`, `sdk`, `public`, and root `server.ts`, Vite, Vitest, and Playwright configuration; add self-check fixtures for import-equals, import-type, and target-naming computed import/require.
+
+**Exact-SHA validation evidence:**
+- On `1d6ea60bb552f9272e04c27b8851bee3caa171c5`, the guard reported PASS across 546 non-test source files with zero static references. Architecture core job passed: frozen Bun install, cargo-deny, circular-dependency check, SBOM, TypeScript lint, Vitest 32 files / 135 tests, unit/reliability 284/284, E2E quality gate 32/32, production build, and release-manifest verification. AVAPARDAZ Levels 1–5 passed. The darwin-arm64 runtime job remained queued, so the Architecture workflow did not reach terminal success.
+- Follow-up `d52862ab76fe2a3aaa28ff7d6da09f469009571c` expands coverage and self-checks. Exact-SHA Architecture run `46447409894` and AVAPARDAZ run `46447410003` were IN PROGRESS at documentation time; do not mark this revision validated until terminal run and all job conclusions are confirmed.
+
+**Status:** Static reachability guard implemented; FR-035 remains PARTIAL. The legacy mutex is unchanged. Windows/Linux process-kill and concurrency, native dependency packaging, legacy lock migration, and complete runtime reachability remain unverified. No signing, trust-root provisioning, artifact publication, deployment, or Production operation.
