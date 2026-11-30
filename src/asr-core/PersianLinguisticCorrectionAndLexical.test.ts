@@ -28,6 +28,44 @@ import {
   analyzePersianLexicalFidelity,
 } from './PersianLexicalDisambiguationEngine';
 
+test('SHAHAB fidelity: «نه نه» and «بله بله» remain semantically distinct', () => {
+  const inputA = 'نه نه، من امروز نمی‌تونم بیام';
+  const inputB = 'بله بله، من امروز می‌تونم بیام';
+
+  assert.notEqual(normalizeUnicodeScriptAware(inputA), normalizeUnicodeScriptAware(inputB));
+  assert.ok(detectMeaningCriticalTokens(inputA).includes('NEGATION'));
+  assert.ok(!detectMeaningCriticalTokens(inputB).includes('NEGATION'));
+
+  for (const [originalText, proposedText] of [
+    [inputA, 'بله بله، من امروز می‌تونم بیام'],
+    [inputB, 'نه نه، من امروز نمی‌تونم بیام'],
+  ] as const) {
+    const decision = evaluateProposedCorrection({
+      proposalId: `negation-affirmation-${originalText.slice(0, 2)}`,
+      segmentId: 'seg-negation-affirmation',
+      transcriptRevision: 1,
+      tokenIds: ['tok-1'],
+      originalText,
+      proposedText,
+      category: 'MORPH_NEGATION_PREFIX',
+      evidence: [
+        {
+          evidenceId: 'acoustic-original',
+          tier: 'DIRECT_ACOUSTIC',
+          polarity: 'SUPPORTING',
+          source: 'acoustic-source',
+          summary: 'The proposed text would contradict the original acoustic recognition evidence.',
+        },
+      ],
+      confidence: {
+        providerSource: 'UNAVAILABLE',
+        calibrationDatasetQualified: false,
+      },
+    });
+    assert.equal(decision.safeToAutoApply, false);
+  }
+});
+
 test('AVP-P0-009: deterministic script-aware Unicode/ZWNJ normalization, VERBATIM colloquial preservation, non-destructive punctuation, and alignment fidelity', () => {
   assert.equal(normalizeUnicodeScriptAware('كِتابـــهاي يار'), 'کتابهای یار');
   assert.equal(applySafePersianZwnjToken('میروم'), 'می\u200cروم');

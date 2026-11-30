@@ -19,6 +19,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+export {
+  ShahabEngineRegistry,
+  createCanonicalShahabEngineRegistry,
+  type ShahabEngineExecutionStatus,
+  type ShahabEngineFallbackRecord,
+  type ShahabEngineIdentity,
+} from '../ShahabEngineRegistry.ts';
 import { normalizePersianTextDeterministic } from '../ShahabContracts.ts';
 import { conditionPcmTo16kMono } from '../core/ShahabCoreAudioConditioner.ts';
 import { hashFileSha256BoundedSync } from '../ShahabModelStore.ts';

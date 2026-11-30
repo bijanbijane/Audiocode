@@ -652,7 +652,7 @@ test('AVP-P0-007: update orchestration requires real Ed25519 signatures, binds m
   assert.equal(badSigRes.slot.lastError, 'UPDATE_AUTHENTICITY_FAILED');
 });
 
-test('AVP-PERSIAN-ZIPFORMER-ASSET-ACQUISITION-001: acquired Zipformer-Transducer package matches exact SHA-256, ONNX structure, tokens.txt=1024, and is NOT wired to CTC engine', (t) => {
+test('AVP-PERSIAN-ZIPFORMER-ASSET-ACQUISITION-001: acquired Zipformer-Transducer package matches exact SHA-256, ONNX structure, and is not wired to CTC engine', (t) => {
   const pkgDir = path.resolve(process.cwd(), 'models/persian-zipformer-transducer/1.0.0');
   const modelDir = DEFAULT_SHAHAB_ZIPFORMER_MODEL_DIR;
   const manifestPath = path.join(pkgDir, 'manifest.json');
@@ -669,7 +669,8 @@ test('AVP-PERSIAN-ZIPFORMER-ASSET-ACQUISITION-001: acquired Zipformer-Transducer
   assert.equal(manifest.decodingMethod, 'modified_beam_search');
   assert.equal(manifest.maxActivePaths, 4);
   assert.equal(manifest.runtimeCompatibility.compatibleWithCoreAcousticCtcEngine, false);
-  assert.equal(manifest.runtimeCompatibility.asrInferenceWired, false);
+  assert.equal(manifest.runtimeCompatibility.asrInferenceWired, true);
+  assert.equal(manifest.runtimeCompatibility.status, 'EXPERIMENTAL_TRANSDUCER_ENGINE_WIRED_PARITY_PENDING');
 
   // Verify every declared file with SHA-256 & exact byte count on disk
   for (const entry of manifest.files) {

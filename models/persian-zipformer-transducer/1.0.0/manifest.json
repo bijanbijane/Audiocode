@@ -14,9 +14,9 @@
   "runtimeCompatibility": {
     "targetRuntimeEcosystem": "sherpa-onnx",
     "compatibleWithCoreAcousticCtcEngine": false,
-    "asrInferenceWired": false,
-    "status": "ASSET_ACQUIRED_AND_VERIFIED_TRANSDUCER_ENGINE_PENDING",
-    "note": "This is a 3-graph Zipformer-Transducer model (encoder + decoder + joiner). It MUST NOT be wired to CoreAcousticCtcEngine."
+    "asrInferenceWired": true,
+    "status": "EXPERIMENTAL_TRANSDUCER_ENGINE_WIRED_PARITY_PENDING",
+    "note": "This is a 3-graph Zipformer-Transducer model (encoder + decoder + joiner). It is wired only to the dedicated experimental transducer runtime and MUST NOT be wired to CoreAcousticCtcEngine."
   },
   "upstream": {
     "repository": "https://huggingface.co/ramin-mahmoodi/persian-zipformer-asr",

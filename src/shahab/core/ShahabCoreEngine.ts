@@ -58,7 +58,7 @@ function detectCoreLanguage(text: string): 'fa' | 'en' | 'fa-en' {
   return 'fa';
 }
 
-function projectCoreBpeTokensToTimedWords(params: {
+export function projectCoreBpeTokensToTimedWords(params: {
   readonly rawText: string;
   readonly tokenIds: readonly number[];
   readonly tokenTimestampsSec: readonly number[];
@@ -68,6 +68,16 @@ function projectCoreBpeTokensToTimedWords(params: {
 }): TimedWordLike[] {
   const { rawText, tokenIds, tokenTimestampsSec, vocab, chunkOffsetSec, chunkDurationSec } = params;
   const maxEndSec = chunkOffsetSec + Math.max(0.05, chunkDurationSec);
+  if (
+    rawText.trim().length === 0 ||
+    tokenIds.length === 0 ||
+    tokenTimestampsSec.length !== tokenIds.length ||
+    tokenTimestampsSec.some(
+      (timestamp) => !Number.isFinite(timestamp) || timestamp < 0 || timestamp > chunkDurationSec + 0.1,
+    )
+  ) {
+    return [];
+  }
 
   const grouped: Array<{ pieces: string[]; startSec: number; lastEmitSec: number }> = [];
   for (let i = 0; i < tokenIds.length; i++) {
@@ -89,15 +99,7 @@ function projectCoreBpeTokensToTimedWords(params: {
     }
   }
 
-  if (grouped.length === 0 && rawText.trim().length > 0) {
-    const words = rawText.trim().split(/\s+/).filter(Boolean);
-    const step = Math.max(0.05, chunkDurationSec) / Math.max(1, words.length);
-    return words.map((word, idx) => {
-      const ws = chunkOffsetSec + idx * step;
-      const we = Math.min(maxEndSec, Math.max(ws + 0.04, ws + step));
-      return { rawText: word, startSec: ws, endSec: we };
-    });
-  }
+  if (grouped.length === 0) return [];
 
   const out: TimedWordLike[] = [];
   for (let i = 0; i < grouped.length; i++) {
