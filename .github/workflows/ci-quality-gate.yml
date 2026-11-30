@@ -42,6 +42,9 @@ jobs:
       - name: Verify Zero Circular TypeScript Dependencies
         run: npx madge --circular --extensions ts,tsx src/ packages/
 
+      - name: Guard legacy checksum-only updater from production imports
+        run: npm run audit:legacy-updater-reachability
+
       - name: Generate CycloneDX SBOM from Bun lockfile
         run: bunx --bun @cdxgen/cdxgen -t bun -o sbom-bun.cdx.json .
 
