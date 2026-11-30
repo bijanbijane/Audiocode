@@ -128,6 +128,12 @@ function runSelfTests() {
     ['computed require with target literal', "require('./' + 'ProductionReleaseAndBetaEngine');", true],
     ['unrelated module', "void import('./SafeModule');", false],
   ];
+  const pathResolutionImporter = path.join(REPOSITORY_ROOT, 'src/feature/entry.ts');
+  const pathResolutionTarget = path.join(REPOSITORY_ROOT, 'src/lifecycle/__audit_target__.ts');
+  if (!resolvesToTarget(pathResolutionImporter, '../lifecycle/__audit_target__', pathResolutionTarget)) {
+    throw new Error('Static-audit self-test failed for relative path resolution without a target-name substring.');
+  }
+
   for (const [name, fixture, expected] of cases) {
     const actual = analyzeSource(fixture, path.join(REPOSITORY_ROOT, 'fixture.ts')).length > 0;
     if (actual !== expected) {
