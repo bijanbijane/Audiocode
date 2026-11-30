@@ -300,3 +300,38 @@ For main HEAD `eded0691b27e718d5cc0ae547b4d79ce4`:
 - Follow-up `d52862ab76fe2a3aaa28ff7d6da09f469009571c` expands coverage and self-checks. Exact-SHA Architecture run `46447409894` and AVAPARDAZ run `46447410003` were IN PROGRESS at documentation time; do not mark this revision validated until terminal run and all job conclusions are confirmed.
 
 **Status:** Static reachability guard implemented; FR-035 remains PARTIAL. The legacy mutex is unchanged. Windows/Linux process-kill and concurrency, native dependency packaging, legacy lock migration, and complete runtime reachability remain unverified. No signing, trust-root provisioning, artifact publication, deployment, or Production operation.
+
+
+## FR-035 — close audit self-review findings — 2026-11-30
+
+**Selected deliverable:** Resolve the two Important findings from the read-only review of the legacy updater static reachability guard. This is a CI guard hardening package; it does not modify the updater lock or trust/signing implementation.
+
+### Investigation and review evidence
+
+- Prior read-only review task: `3d1c83d3-8350-48bc-89fc-6bc1d2c2429e`, verdict **Approve with follow-ups / no Critical issue**.
+- Finding 1: the audit could report PASS if `src/lifecycle/ProductionReleaseAndBetaEngine.ts` was deleted or renamed, because the target itself was not checked before scanning.
+- Finding 2: the existing self-test fixtures all contained `ProductionReleaseAndBetaEngine` in their specifiers, so the fast substring branch returned before the relative path-resolution branch was exercised.
+- Bounded static inspection still finds no production import/call-site in the inspected source graph. This is not a complete runtime loader proof.
+
+### Test-first sequence and exact evidence
+
+1. Commit `6144abd7d17824ce190b6bd4126c954e6886a99b` added a self-test that resolves a relative specifier to a synthetic target whose name does not contain the legacy module name. Architecture run `46450007984`, core job `141957638124`: **expected RED**. Audit step failed at the new self-test with `Static-audit self-test failed for relative path resolution without a target-name substring` (exit 1).
+2. Commit `7a2705b41a0708d8454d45e6629ac3335de7ae3e` parameterized the internal resolver with the expected target path and passed that target through `analyzeSource`. Architecture run `46450401309`, core job `141959017756`: audit step **SUCCESS**, full core quality/reliability/build job **SUCCESS**. AVAPARDAZ run `46450401153` **SUCCESS**. Apple Silicon runtime job was still queued, so the overall Architecture workflow was not terminal.
+3. Commit `c98a7b18bf0ad3ebda1d1d5a8df291fc583dbb0d` added a Node test that runs a copied audit script against a temporary fixture repository with the target module absent, plus the package script and CI step. Architecture run `46451218878`, core job `141961968224`: **expected RED**. The audit incorrectly printed PASS with exit 0; the test failed on `audit must not pass when its target module is missing`.
+4. Commit `280b867d1700252a0349585cf0b753e070fc85f7` added a fail-closed check that the target path exists and is a regular file before self-tests/scanning; corrected the temporary fixture source newline. Architecture run `46451555221`, core job `141963161534`: target-presence regression test **SUCCESS**, static audit **SUCCESS**, TypeScript lint, Vitest, unit/reliability/fault-injection, E2E quality gates, production bundle and manifest verification all **SUCCESS**. AVAPARDAZ run `46451555182` **SUCCESS**.
+- Exact-SHA check-runs for `280b867`: 11 SUCCESS, 1 QUEUED at last poll. The queued check is Native Sherpa Runtime Provisioning — `darwin-arm64`; other native runtime, binary-format and model-provenance jobs were SUCCESS. Overall Architecture workflow was not terminal at last poll; do not claim all cross-target qualification is complete.
+- A second read-only OpenHands review was requested for `280b867` (task `e9faf25e-948a-4283-b26b-6974222a6dda`); it was still waiting for a sandbox at documentation time.
+
+### Changed files
+
+- `scripts/audit-legacy-updater-reachability.mjs`: parameterized path resolution and fail-closed target presence/regular-file validation.
+- `scripts/audit-legacy-updater-reachability.spec.mjs`: temporary-repository regression proving missing target is rejected.
+- `package.json`: `test:audit:legacy-updater-reachability`.
+- `.github/workflows/ci-quality-gate.yml`: run the missing-target regression after the static audit.
+
+### Status and boundaries
+
+- The two review findings are **implemented and exact-SHA core-CI validated**. FR-035 remains **PARTIAL**, because the legacy two-directory updater mutex and caller-provided checksum contract are unchanged; Windows/Linux process-kill/concurrency acceptance, native dependency packaging and legacy-lock migration disposition remain open.
+- R6-WP08 remains COMPLETED from its earlier exact-SHA 10/10 qualification. WP09C trust-root/signing remains BLOCKED on owner-controlled key-custody/trust-root policy.
+- Local tests NOT RUN; validation is hosted GitHub Actions on exact SHAs. Physical Adobe Audition host acceptance NOT RUN.
+- No signing, trust-root provisioning, artifact publication, deployment, DNS/domain change, production data operation or user-data mutation occurred.
