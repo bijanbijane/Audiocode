@@ -78,7 +78,7 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
   return (
     <>
       {children}
-      <div style={{ position: 'fixed', zIndex: 1200, top: 12, right: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
+      <div style={{ position: 'fixed', zIndex: 40, top: 112, right: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
         {snapshot.status === 'initializing' ? (
           <span role="status" style={{ ...controlStyle, opacity: 0.75 }}>در حال بازیابی نشست…</span>
         ) : authenticated ? (

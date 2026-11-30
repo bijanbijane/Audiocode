@@ -56,6 +56,7 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
             <button
               key={tab.id}
               type="button"
+              data-testid={`mobile-pane-${tab.id}`}
               onClick={() => onChangeMobileStudioPane(tab.id)}
               aria-pressed={mobileStudioPane === tab.id}
               className="avp-segmented-item flex-1 min-h-[44px]"

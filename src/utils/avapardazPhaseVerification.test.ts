@@ -139,14 +139,14 @@ function makeFakeRec(
 }
 
 // ---------------------------------------------------------------------------
-// PHASE 01 & 08: Dark-First Theme & Global Settings Store
+// PHASE 01 & 08: Light-First Theme & Global Settings Store
 // ---------------------------------------------------------------------------
 
-test('Phase 01: First launch defaults strictly to Dark regardless of OS light preference', () => {
+test('Phase 01: First launch defaults strictly to Light regardless of OS dark preference', () => {
   const store = createMemoryStorage();
   const initialChoice = loadStoredThemeChoice(store);
-  assert.equal(initialChoice, 'dark');
-  assert.equal(resolveEffectiveTheme(initialChoice, false), 'dark');
+  assert.equal(initialChoice, 'light');
+  assert.equal(resolveEffectiveTheme(initialChoice, true), 'light');
 
   saveStoredThemeChoice('light', store);
   assert.equal(loadStoredThemeChoice(store), 'light');
@@ -176,7 +176,7 @@ test('Phase 08: GlobalSettingsV1 validation, legacy migration, shortcut conflict
 
   // Reserved browser shortcut & duplicate conflict checks
   const defaults = createDefaultGlobalSettings();
-  assert.equal(defaults.appearance.theme, 'dark');
+  assert.equal(defaults.appearance.theme, 'light');
   assert.equal(validateShortcutBinding('playPause', 'F5', defaults.shortcuts).valid, false);
   assert.equal(validateShortcutBinding('toggleLoop', 'Space', defaults.shortcuts).valid, false);
   assert.equal(validateShortcutBinding('toggleLoop', 'KeyK', defaults.shortcuts).valid, true);
@@ -197,7 +197,7 @@ test('Phase 08: GlobalSettingsV1 validation, legacy migration, shortcut conflict
   assert.equal(resetPlayback.appearance.theme, 'light');
 
   const resetAll = resetAllGlobalSettings();
-  assert.equal(resetAll.appearance.theme, 'dark');
+  assert.equal(resetAll.appearance.theme, 'light');
   assert.equal(resetAll.playback.defaultRate, 1.0);
 });
 

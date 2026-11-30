@@ -39,19 +39,19 @@ export function isValidThemeChoice(value: unknown): value is ThemeChoice {
 }
 
 /**
- * Loads stored theme preference. Defaults strictly to 'dark' on first launch
+ * Loads stored theme preference. Defaults strictly to 'light' on first launch
  * or when storage is unavailable/corrupted.
  */
 export function loadStoredThemeChoice(storage?: StorageLike | null): ThemeChoice {
   const store = getSafeStorage(storage);
-  if (!store) return 'dark';
+  if (!store) return 'light';
   try {
     const raw = store.getItem(THEME_STORAGE_KEY);
     if (isValidThemeChoice(raw)) return raw;
   } catch {
     // Ignore storage read failures
   }
-  return 'dark';
+  return 'light';
 }
 
 export function resolveEffectiveTheme(

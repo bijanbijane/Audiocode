@@ -177,6 +177,7 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await waitForAuditionStudioReady(page);
 
     // 1. Run Mission 04 + 05 local Speech Events & EDL analysis
+    await page.getByTestId('inspector-mode-edl').click();
     await page.getByTestId('btn-run-edl-analysis').click();
     await expect(page.getByTestId('studio-status-notice')).toContainText('تحلیل محلی رویدادها و EDL کامل شد');
 
@@ -214,8 +215,9 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await expect(page.getByTestId('render-export-modal')).toBeHidden();
 
     // 5. Open Product & Health Modal and run real 14-subsystem health check
-    await page.getByTestId('btn-open-lifecycle-modal').click();
+    await page.getByTestId('btn-asr-status-inspect').click();
     await expect(page.getByTestId('lifecycle-management-modal')).toBeVisible();
+    await page.getByTestId('lifecycle-tab-health').click();
     await page.getByTestId('btn-run-health-checks').click();
     await expect(page.getByTestId('health-report-results')).toContainText('14');
     await page.keyboard.press('Escape');
@@ -251,8 +253,10 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(150);
 
+    await page.getByTestId('mobile-pane-files').click();
     await expect(page.getByTestId('audition-transport-deck')).toBeVisible();
     await expect(page.getByTestId('audition-side-dock')).toBeVisible();
+    await page.getByTestId('mobile-pane-center').click();
     await expect(page.locator('canvas').first()).toBeVisible();
 
     const narrowOverflow = await page.evaluate(

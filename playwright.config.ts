@@ -33,6 +33,7 @@ export default defineConfig({
   },
   reporter: [
     ['list'],
+    ['json', { outputFile: './test-results/playwright-results.json' }],
     ['html', { outputFolder: './test-results/playwright-report', open: 'never' }],
   ],
   use: {

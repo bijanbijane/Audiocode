@@ -46,7 +46,7 @@ export const StudioToast: React.FC<StudioToastProps> = ({
 
   return (
     <div
-      data-testid="studio-status-toast"
+      data-testid="studio-status-notice"
       role="status"
       aria-live="polite"
       aria-atomic="true"

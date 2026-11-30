@@ -11,6 +11,10 @@
     "node": ">=22"
   },
   "packageManager": "bun@1.4.5",
+  "overrides": {
+    "sharp": "0.35.6",
+    "undici": "7.30.1"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
@@ -27,6 +31,7 @@
     "test:stress": "tsx --test --test-concurrency=1 src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts src/engine/longFileStress.test.ts",
     "test:e2e": "playwright test",
     "test:e2e:report": "playwright show-report test-results/playwright-report",
+    "test:inventory": "node scripts/generate-test-inventory.mjs",
     "verify:foundation": "npm run lint && npx vitest run && npm run test:unit && npm run build",
     "dev:api": "tsx scripts/start-api.ts",
     "dev:web": "vite --mode separate --host 0.0.0.0 --port 5173 --strictPort",
@@ -67,6 +72,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "6.0.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.0",
+    "sharp": "0.35.6",
+    "undici": "7.30.1"
   }
 }
