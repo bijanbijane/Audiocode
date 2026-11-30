@@ -109,7 +109,7 @@ function projectCoreBpeTokensToTimedWords(params: {
     const naturalEnd = Math.max(item.lastEmitSec + 0.08, startSec + 0.08);
     const endSec = Math.max(
       startSec + 0.04,
-      Math.min(maxEndSec, nextStart > startSec + 0.04 ? Math.min(nextStart, naturalEnd + 0.25) : naturalEnd),
+      Math.min(maxEndSec, nextStart > startSec + 0.04 ? Math.min(nextStart, naturalEnd + 0.08) : naturalEnd),
     );
     out.push({ rawText: wordText, startSec, endSec });
   }
@@ -208,7 +208,7 @@ export class ShahabCoreEngine {
 
     const policy = config?.decodePolicy ?? 'BALANCED';
     const isGreedy = policy === 'SPEED';
-    const beamSize = policy === 'PRECISION' ? 6 : policy === 'VERBATIM' ? 4 : 4;
+    const beamSize = policy === 'PRECISION' ? 6 : policy === 'VOCABULARY' ? 6 : 4;
     const blankPenalty = policy === 'VERBATIM' ? 0.25 : 0;
 
     const chunkBuckets: ChunkWordBucket<TimedWordLike>[] = [];

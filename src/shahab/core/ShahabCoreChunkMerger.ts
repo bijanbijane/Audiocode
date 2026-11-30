@@ -5,6 +5,8 @@
  * server runtime, shared core engine, and client HTTP stitchers.
  */
 
+import { detectCoreAcousticSpeechSegments } from './ShahabCoreVad';
+
 export interface TimedWordLike {
   readonly rawText: string;
   readonly startSec: number;
@@ -35,6 +37,101 @@ export function normalizeWordForSeamMatch(word: string): string {
     .replace(/ك/g, 'ک')
     .replace(/[\u200c\s.,،؛؟!?:«»"'()[\]-]+/g, '')
     .toLowerCase();
+}
+
+export interface VadAwareChunkPlan {
+  readonly chunks: readonly ChunkRangeSamples[];
+  readonly vadUsed: boolean;
+  readonly skippedAllSilence: boolean;
+  readonly speechRatio: number;
+}
+
+/**
+ * Plans pause-aware speech chunks using `detectCoreAcousticSpeechSegments` while
+ * enforcing exact `maxChunkSec` ceilings and preserving fixed `planAudioChunks`
+ * fallback when speech spans the entire recording or is very quiet.
+ */
+export function planVadAwareAudioChunks(params: {
+  readonly pcm16k: Float32Array;
+  readonly sampleRate?: number;
+  readonly maxChunkSec?: number;
+  readonly overlapSec?: number;
+}): VadAwareChunkPlan {
+  const safeRate =
+    typeof params.sampleRate === 'number' && Number.isFinite(params.sampleRate) && params.sampleRate > 0
+      ? params.sampleRate
+      : 16000;
+  const totalSamples = params.pcm16k.length;
+  if (totalSamples === 0) {
+    return { chunks: [], vadUsed: true, skippedAllSilence: true, speechRatio: 0 };
+  }
+
+  const maxChunkSec = Math.max(4, Math.min(30, params.maxChunkSec ?? DEFAULT_SHAHAB_CHUNK_SEC));
+  const overlapSec = Math.max(
+    0,
+    Math.min(maxChunkSec * 0.25, params.overlapSec ?? DEFAULT_SHAHAB_OVERLAP_SEC),
+  );
+
+  // Measure peak magnitude so ultra-quiet speech isn't skipped aggressively
+  let peakAbs = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const a = Math.abs(params.pcm16k[i]);
+    if (a > peakAbs) peakAbs = a;
+  }
+
+  // Only invoke VAD directly on 16kHz buffers (or resample rate-proportionally when safe)
+  if (Math.round(safeRate) === 16000) {
+    const vad = detectCoreAcousticSpeechSegments(params.pcm16k, {
+      maxChunkSec,
+      silenceDbfsThreshold: -55,
+      minSpeechDurationMs: 120,
+      hangoverMs: Math.round(Math.max(250, Math.min(1000, overlapSec * 400))),
+    });
+
+    if (!vad.hasSpeech && peakAbs < 0.002) {
+      return {
+        chunks: [],
+        vadUsed: true,
+        skippedAllSilence: true,
+        speechRatio: vad.speechRatio,
+      };
+    }
+
+    if (vad.hasSpeech && vad.segments.length > 0 && totalSamples / safeRate > maxChunkSec) {
+      const chunks: ChunkRangeSamples[] = vad.segments.map((seg, idx) => ({
+        index: idx,
+        startSample: seg.startSample,
+        endSample: seg.endSample,
+        startSec: seg.startSample / safeRate,
+        endSec: seg.endSample / safeRate,
+      }));
+      return {
+        chunks,
+        vadUsed: true,
+        skippedAllSilence: false,
+        speechRatio: vad.speechRatio,
+      };
+    }
+  } else if (peakAbs < 1e-5) {
+    return {
+      chunks: [],
+      vadUsed: false,
+      skippedAllSilence: true,
+      speechRatio: 0,
+    };
+  }
+
+  return {
+    chunks: planAudioChunks({
+      totalSamples,
+      sampleRate: safeRate,
+      maxChunkSec,
+      overlapSec,
+    }),
+    vadUsed: false,
+    skippedAllSilence: false,
+    speechRatio: 1,
+  };
 }
 
 export function planAudioChunks(params: {

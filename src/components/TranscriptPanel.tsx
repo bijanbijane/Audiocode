@@ -16,6 +16,7 @@ import {
   ListTree,
   Loader2,
   Mic,
+  Pause,
   Play,
   Scissors,
   Search,
@@ -36,7 +37,6 @@ import {
   computeMultiWordCutRange,
   determineSyncSafeEditMode,
 } from '../engine/timeline';
-import { resolveSpeakerTurnLabel } from '../utils/transcriptDisplay';
 import {
   compareReferenceScriptWithTranscript,
   computeTrilingualTranscriptStats,
@@ -51,11 +51,14 @@ import { AudioRedactionMaskMode } from '../../packages/audio-runtime/src/Sensiti
 import type { CompanionHealthResponse } from '../host-bridge/companion/CompanionWebClient';
 import type { ShahabLocalRuntimeStatusResponse } from '../asr-core/ShahabLocalHttpClient';
 import {
-  findActiveTokenIndexBinarySearch,
+  computeInterWordGap,
   findTokensInTimeRange,
+  resolvePlayheadTranscriptSync,
   resolveSelectionAudioRange,
   searchTranscriptTokens,
   selectContiguousTokenRange,
+  shouldBreakTranscriptParagraph,
+  type InterWordGap,
 } from '../utils/transcriptSync';
 import type { WaveformSelectionState } from './AuditionTransportBar';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
@@ -147,11 +150,15 @@ interface MemoWordProps {
   textValue: string;
   showLanguageBadge: boolean;
   isActivePlayhead: boolean;
+  isSpokenPast: boolean;
+  activeProgressPct: number;
+  isRtl: boolean;
   isSelected: boolean;
   isInTimelineSelection: boolean;
   isSearchHit: boolean;
   isCurrentSearchMatch: boolean;
   onWordClick: (tok: PersianWordToken, idx: number, e: React.MouseEvent<HTMLButtonElement>) => void;
+  onWordDoubleClick: (tok: PersianWordToken, idx: number) => void;
   onWordKeyDown: (tok: PersianWordToken, idx: number, e: React.KeyboardEvent<HTMLButtonElement>) => void;
 }
 
@@ -162,26 +169,33 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
     textValue,
     showLanguageBadge,
     isActivePlayhead,
+    isSpokenPast,
+    activeProgressPct,
+    isRtl,
     isSelected,
     isInTimelineSelection,
     isSearchHit,
     isCurrentSearchMatch,
     onWordClick,
+    onWordDoubleClick,
     onWordKeyDown,
   }) => {
     const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
     const hasConfidence = Number.isFinite(tok.confidence) && tok.confidence > 0;
+    const clampedPct = Math.max(4, Math.min(100, activeProgressPct));
 
     return (
       <button
         type="button"
         data-testid={`transcript-token-${tok.id}`}
         data-active-playhead={isActivePlayhead ? 'true' : undefined}
+        data-spoken-past={isSpokenPast && !isActivePlayhead ? 'true' : undefined}
         aria-pressed={isSelected}
         onClick={(e) => onWordClick(tok, index, e)}
+        onDoubleClick={() => onWordDoubleClick(tok, index)}
         onKeyDown={(e) => onWordKeyDown(tok, index, e)}
         title={`${tok.speakerName || 'گوینده'} · ${startSec.toFixed(2)}s${hasConfidence ? ` · ${(tok.confidence * 100).toFixed(0)}%` : ''}`}
-        className={`group inline-flex items-baseline gap-1 px-1.5 py-0 rounded-md leading-snug transition-colors cursor-pointer ${
+        className={`group relative inline-flex items-baseline gap-1 px-1.5 pt-0.5 pb-1 rounded-md leading-snug transition-colors cursor-pointer ${
           isSelected
             ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] font-semibold'
             : isCurrentSearchMatch
@@ -189,7 +203,7 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
               : isSearchHit
                 ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-text)] ring-1 ring-[var(--avp-warning)] font-medium'
                 : isActivePlayhead
-                  ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                  ? 'bg-[var(--avp-brand)]/20 text-[var(--avp-text)] font-bold ring-1.5 ring-[var(--avp-brand)] shadow-xs'
                   : isInTimelineSelection
                     ? 'bg-[var(--avp-warning-soft)]/70 text-[var(--avp-text)] border-b-2 border-[var(--avp-warning)]'
                     : tok.isCrosstalkSuppressed
@@ -197,13 +211,47 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
                       : tok.isDisfluency
                         ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger)] ring-1 ring-inset ring-[var(--avp-danger)]/25 hover:opacity-90'
                         : tok.hasTrailingEzafeRisk
-                          ? 'text-[var(--avp-text)] underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]'
-                          : 'text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
+                          ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
+                          : isSpokenPast
+                            ? 'text-[var(--avp-text-secondary)]/85 hover:bg-[var(--avp-surface-hover)] hover:text-[var(--avp-text)]'
+                            : 'text-[var(--avp-text)] font-medium hover:bg-[var(--avp-surface-hover)]'
         }`}
       >
-        <span className={tok.isDisfluency && !isSelected ? 'line-through decoration-[var(--avp-danger)]/60' : ''}>
+        <span
+          className={
+            tok.isDisfluency && !isSelected
+              ? 'underline decoration-dashed decoration-[var(--avp-danger)]/70 underline-offset-4'
+              : ''
+          }
+        >
           {textValue}
         </span>
+        {isActivePlayhead && (
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 inset-x-1 w-[calc(100%-8px)] h-[2.5px] rounded-full overflow-hidden"
+            viewBox="0 0 100 3"
+            preserveAspectRatio="none"
+          >
+            <rect
+              x="0"
+              y="0"
+              width="100"
+              height="3"
+              rx="1.5"
+              fill="currentColor"
+              fillOpacity={isSelected ? '0.28' : '0.16'}
+            />
+            <rect
+              x={isRtl ? 100 - clampedPct : 0}
+              y="0"
+              width={clampedPct}
+              height="3"
+              rx="1.5"
+              fill={isSelected ? 'var(--avp-on-brand)' : 'var(--avp-brand)'}
+            />
+          </svg>
+        )}
         {showLanguageBadge && tok.detectedLanguage === 'EN' && (
           <bdi
             dir="ltr"
@@ -240,6 +288,113 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
   },
 );
 TranscriptWordItem.displayName = 'TranscriptWordItem';
+
+interface MemoGapProps {
+  gap: InterWordGap;
+  isFa: boolean;
+  persianDigits: boolean;
+  isActivePause: boolean;
+  isSelectedGap: boolean;
+  activeProgressPct: number;
+  isRtl: boolean;
+  onSelectGap: (gap: InterWordGap) => void;
+}
+
+const TranscriptGapItem = React.memo<MemoGapProps>(
+  ({
+    gap,
+    isFa,
+    persianDigits,
+    isActivePause,
+    isSelectedGap,
+    activeProgressPct,
+    isRtl,
+    onSelectGap,
+  }) => {
+    const durLabel = formatNumberForLocale(gap.durationSec, {
+      persianDigits,
+      maximumFractionDigits: 1,
+    });
+    const clampedPct = Math.max(4, Math.min(100, activeProgressPct));
+    const isSilence = gap.category === 'silence';
+    const isPause = gap.category === 'pause';
+
+    const titleText = isFa
+      ? `${isSilence ? 'سکوت' : isPause ? 'مکث' : 'مکث کوتاه'} (${gap.durationSec.toFixed(2)} ثانیه · ${gap.startSec.toFixed(2)}s تا ${gap.endSec.toFixed(2)}s) — کلیک برای پرش و انتخاب`
+      : `${isSilence ? 'Silence' : isPause ? 'Pause' : 'Brief pause'} (${gap.durationSec.toFixed(2)}s · ${gap.startSec.toFixed(2)}s–${gap.endSec.toFixed(2)}s) — click to seek & select`;
+
+    return (
+      <button
+        type="button"
+        data-testid="transcript-gap-marker"
+        data-gap-category={gap.category}
+        data-active-pause={isActivePause ? 'true' : undefined}
+        aria-pressed={isSelectedGap}
+        onClick={() => onSelectGap(gap)}
+        title={titleText}
+        aria-label={titleText}
+        className={`relative inline-flex items-baseline gap-1 self-baseline rounded-md leading-snug transition-colors cursor-pointer select-none ${
+          isSilence || isPause ? 'px-1.5 py-0.5 text-[11px]' : 'px-1 py-0.5 text-[10.5px]'
+        } ${
+          isActivePause
+            ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)] font-semibold ring-1.5 ring-[var(--avp-warning)] shadow-xs'
+            : isSelectedGap
+              ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold ring-1.5 ring-[var(--avp-accent)]'
+              : isSilence
+                ? 'border border-dashed border-[var(--avp-warning)]/45 bg-[var(--avp-warning-soft)]/55 text-[var(--avp-warning-text)] hover:bg-[var(--avp-warning-soft)]'
+                : isPause
+                  ? 'border border-dashed border-[var(--avp-border-strong)] bg-[var(--avp-surface-secondary)]/85 text-[var(--avp-text-secondary)] hover:bg-[var(--avp-surface-hover)] hover:text-[var(--avp-text)]'
+                  : 'border border-transparent bg-transparent text-[var(--avp-text-muted)]/75 hover:border-[var(--avp-border)] hover:bg-[var(--avp-surface-hover)] hover:text-[var(--avp-text-secondary)]'
+        }`}
+      >
+        {isSilence ? (
+          <VolumeX
+            className="w-3 h-3 shrink-0 self-center opacity-85"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        ) : isPause ? (
+          <Pause
+            className="w-2.5 h-2.5 shrink-0 self-center opacity-80"
+            strokeWidth={2}
+            aria-hidden="true"
+          />
+        ) : (
+          <span aria-hidden="true" className="text-[10.5px] tracking-tighter opacity-70">
+            ··
+          </span>
+        )}
+        {(isSilence || isPause) && (
+          <span className="font-medium">
+            {isSilence ? (isFa ? 'سکوت' : 'Silence') : isFa ? 'مکث' : 'Pause'}
+          </span>
+        )}
+        <bdi dir="ltr" className="avp-bidi-num text-[10.5px]">
+          {durLabel}s
+        </bdi>
+        {isActivePause && (
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 inset-x-1 w-[calc(100%-8px)] h-[2px] rounded-full overflow-hidden"
+            viewBox="0 0 100 2"
+            preserveAspectRatio="none"
+          >
+            <rect x="0" y="0" width="100" height="2" rx="1" fill="currentColor" fillOpacity="0.18" />
+            <rect
+              x={isRtl ? 100 - clampedPct : 0}
+              y="0"
+              width={clampedPct}
+              height="2"
+              rx="1"
+              fill="var(--avp-warning)"
+            />
+          </svg>
+        )}
+      </button>
+    );
+  },
+);
+TranscriptGapItem.displayName = 'TranscriptGapItem';
 
 export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   tokens,
@@ -328,6 +483,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     'طالقانی، تایپ‌اسکریپت، آواپرداز، صحبت، پادکست، هوش مصنوعی',
   );
   const [windowPage, setWindowPage] = useState<number>(0);
+  const [showInterWordPauses, setShowInterWordPauses] = useState<boolean>(true);
 
   useEffect(() => {
     const firstTrackId = tracks[0]?.id ?? 'track-host';
@@ -352,25 +508,39 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
   const playheadFlicks = secondsToFlicks(playheadSec);
 
-  // O(log N) active word lookup for smooth high-scale playback tracking
-  const activePlayheadTokenIndex = useMemo(
-    () => findActiveTokenIndexBinarySearch(tokens, playheadFlicks),
-    [tokens, playheadFlicks],
+  // O(log N) active word + active inter-word pause/silence lookup for smooth follow-along
+  const playheadSync = useMemo(
+    () => resolvePlayheadTranscriptSync(tokens, playheadFlicks, totalDurationSec),
+    [tokens, playheadFlicks, totalDurationSec],
   );
+  const activePlayheadTokenIndex = playheadSync.activeTokenIndex;
+  const activeWordProgressPct = Math.round(playheadSync.activeTokenProgress * 100);
+  const activeGap = playheadSync.activeGap;
+  const activeGapProgressPct = activeGap ? Math.round(activeGap.progress * 100) : 0;
+  const hasPlaybackAdvanced = playheadSec > 0.05;
 
   const isWindowed = tokens.length > HIGH_SCALE_WINDOW_THRESHOLD;
   const totalPages = isWindowed ? Math.ceil(tokens.length / HIGH_SCALE_PAGE_SIZE) : 1;
 
-  // Auto-follow playhead across pages and scroll active word into view when enabled
+  // Auto-follow playhead across pages and scroll active word OR active pause into view when enabled
   useEffect(() => {
-    if (!autoFollowPlayhead || activePlayheadTokenIndex < 0) return;
-    if (isWindowed) {
-      const targetPage = Math.floor(activePlayheadTokenIndex / HIGH_SCALE_PAGE_SIZE);
+    if (!autoFollowPlayhead) return;
+    const focusIdx =
+      activePlayheadTokenIndex >= 0
+        ? activePlayheadTokenIndex
+        : playheadSync.lastPassedTokenIndex >= 0
+          ? playheadSync.lastPassedTokenIndex
+          : -1;
+    if (isWindowed && focusIdx >= 0) {
+      const targetPage = Math.floor(focusIdx / HIGH_SCALE_PAGE_SIZE);
       if (targetPage !== windowPage) setWindowPage(targetPage);
     }
+    if (activePlayheadTokenIndex < 0 && !activeGap) return;
     const container = streamContainerRef.current;
     if (!container) return;
-    const activeEl = container.querySelector<HTMLElement>('[data-active-playhead="true"]');
+    const activeEl = container.querySelector<HTMLElement>(
+      '[data-active-playhead="true"], [data-active-pause="true"]',
+    );
     if (activeEl) {
       const cRect = container.getBoundingClientRect();
       const eRect = activeEl.getBoundingClientRect();
@@ -378,7 +548,14 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       }
     }
-  }, [autoFollowPlayhead, activePlayheadTokenIndex, isWindowed, windowPage]);
+  }, [
+    autoFollowPlayhead,
+    activePlayheadTokenIndex,
+    activeGap,
+    playheadSync.lastPassedTokenIndex,
+    isWindowed,
+    windowPage,
+  ]);
 
   const visibleSliceStart = isWindowed ? windowPage * HIGH_SCALE_PAGE_SIZE : 0;
   const visibleTokens = useMemo(
@@ -531,17 +708,33 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     [onSyncTimelineSelection, tokens, totalDurationSec],
   );
 
+  const handleGapClick = useCallback(
+    (gap: InterWordGap) => {
+      onSeekSec(gap.startSec);
+      setSelectedTokenIds([]);
+      setEditingTokenId(null);
+      onSyncTimelineSelection?.({
+        startSec: gap.startSec,
+        endSec: gap.endSec,
+        trackId: gap.trackId,
+        scope: 'all',
+      });
+    },
+    [onSeekSec, onSyncTimelineSelection],
+  );
+
   const handleWordClick = useCallback(
     (tok: PersianWordToken, globalIndex: number, e: React.MouseEvent<HTMLButtonElement>) => {
       const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
       onSeekSec(startSec);
 
       if (e.shiftKey && anchorTokenIndex !== null) {
+        const trackMap = new Map<string, string>();
+        for (let i = 0; i < tokens.length; i++) {
+          trackMap.set(tokens[i].id, tokens[i].trackId);
+        }
         const rangeIds = selectContiguousTokenRange(tokens, anchorTokenIndex, globalIndex).filter(
-          (id) => {
-            const candidate = tokens.find((t) => t.id === id);
-            return candidate?.trackId === tok.trackId;
-          },
+          (id) => trackMap.get(id) === tok.trackId,
         );
         setSelectedTokenIds(rangeIds);
         syncSelectionToTimeline(rangeIds, tok.trackId);
@@ -549,25 +742,48 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       }
 
       setAnchorTokenIndex(globalIndex);
-      const validSet = new Set(tokens.map((t) => t.id));
-      const validPrev = activeSelectedIds.filter((id) => validSet.has(id));
-      let next: string[];
-      if (validPrev.includes(tok.id)) {
-        next = validPrev.filter((id) => id !== tok.id);
-      } else {
-        const existingTrackId =
-          validPrev.length > 0
-            ? tokens.find((t) => t.id === validPrev[0])?.trackId
-            : tok.trackId;
-        next =
-          existingTrackId && existingTrackId !== tok.trackId
-            ? [tok.id]
-            : [...validPrev, tok.id];
+      if (e.ctrlKey || e.metaKey) {
+        const validSet = new Set(tokens.map((t) => t.id));
+        const validPrev = activeSelectedIds.filter((id) => validSet.has(id));
+        let next: string[];
+        if (validPrev.includes(tok.id)) {
+          next = validPrev.filter((id) => id !== tok.id);
+        } else {
+          const existingTrackId =
+            validPrev.length > 0
+              ? tokens.find((t) => t.id === validPrev[0])?.trackId
+              : tok.trackId;
+          next =
+            existingTrackId && existingTrackId !== tok.trackId
+              ? [tok.id]
+              : [...validPrev, tok.id];
+        }
+        setSelectedTokenIds(next);
+        syncSelectionToTimeline(next, tok.trackId);
+        return;
       }
+
+      // Plain click selects the single clicked word (or deselects if it was the sole selection)
+      const isSoleSelected =
+        activeSelectedIds.length === 1 && activeSelectedIds[0] === tok.id;
+      const next = isSoleSelected ? [] : [tok.id];
       setSelectedTokenIds(next);
       syncSelectionToTimeline(next, tok.trackId);
     },
     [activeSelectedIds, anchorTokenIndex, onSeekSec, syncSelectionToTimeline, tokens],
+  );
+
+  const handleWordDoubleClick = useCallback(
+    (tok: PersianWordToken, globalIndex: number) => {
+      const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
+      onSeekSec(startSec);
+      setAnchorTokenIndex(globalIndex);
+      setSelectedTokenIds([tok.id]);
+      syncSelectionToTimeline([tok.id], tok.trackId);
+      setEditingTokenId(tok.id);
+      setEditingTextValue(tok.displayText);
+    },
+    [onSeekSec, syncSelectionToTimeline],
   );
 
   const handleWordKeyDown = useCallback(
@@ -713,16 +929,27 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     { id: 'original', label: isFa ? 'خام' : 'Raw' },
   ];
 
-  // Group visible words into contiguous editorial speaker-turn rows
+  // Group visible words into contiguous editorial speaker-turn / paragraph rows
+  // and precompute inter-word gaps once so 60fps playback ticks avoid redundant work.
   const speakerTurns = useMemo(() => {
     const groups: Array<{
       key: string;
       speakerLabel: string;
+      rawSpeakerName: string;
       trackId: string;
       isSecondaryTrack: boolean;
       startSec: number;
-      items: Array<{ tok: PersianWordToken; globalIdx: number; textValue: string }>;
+      items: Array<{
+        tok: PersianWordToken;
+        globalIdx: number;
+        textValue: string;
+        precedingGap: InterWordGap | null;
+      }>;
+      trailingGap: InterWordGap | null;
     }> = [];
+
+    let lastEmittedTok: PersianWordToken | null = null;
+    let lastEmittedText = '';
 
     for (let localIdx = 0; localIdx < visibleTokens.length; localIdx++) {
       const tok = visibleTokens[localIdx];
@@ -736,27 +963,98 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
       if (layer === 'display' && textValue.trim().length === 0) continue;
 
-      const turnPrefix = resolveSpeakerTurnLabel(tokens, globalIdx);
+      // Precompute preceding inter-word / opening / cross-turn gap
+      let precedingGap: InterWordGap | null = null;
+      if (globalIdx === 0) {
+        precedingGap = computeInterWordGap(null, tok);
+      } else {
+        let prevAnchor: PersianWordToken | null =
+          lastEmittedTok ?? tokens[globalIdx - 1] ?? null;
+        if (lastEmittedTok === null && globalIdx > 1) {
+          for (let b = globalIdx - 2; b >= Math.max(0, globalIdx - 4); b--) {
+            const cand = tokens[b];
+            if (
+              cand?.range &&
+              (!prevAnchor?.range || cand.range.endFlicks > prevAnchor.range.endFlicks)
+            ) {
+              prevAnchor = cand;
+            }
+          }
+        }
+        precedingGap = computeInterWordGap(prevAnchor, tok);
+      }
+
+      const rawSpeakerName = (tok.speakerName ?? '').trim();
       const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
       const trackIdx = tracks.findIndex((t) => t.id === tok.trackId);
+      const trackSpeaker = trackIdx >= 0 ? (tracks[trackIdx]?.speakerLabel ?? '').trim() : '';
+      const displaySpeaker = rawSpeakerName || trackSpeaker || (isFa ? 'گوینده' : 'Speaker');
       const isSecondaryTrack =
-        trackIdx > 0 || tok.trackId.includes('guest') || (tok.speakerName ?? '').includes('آرش');
+        trackIdx >= 0 ? trackIdx % 2 === 1 : tok.trackId.includes('guest');
 
-      if (groups.length === 0 || turnPrefix) {
+      const lastGroup = groups[groups.length - 1];
+      const speakerOrTrackChanged =
+        !lastGroup ||
+        lastGroup.trackId !== tok.trackId ||
+        lastGroup.rawSpeakerName !== rawSpeakerName;
+
+      const paragraphBreak =
+        !speakerOrTrackChanged &&
+        shouldBreakTranscriptParagraph({
+          currentTurnWordCount: lastGroup.items.length,
+          precedingGap,
+          prevWordText: lastEmittedText,
+        });
+
+      if (speakerOrTrackChanged || paragraphBreak) {
         groups.push({
           key: `${tok.id}-${globalIdx}`,
-          speakerLabel: turnPrefix || tok.speakerName || (isFa ? 'گوینده' : 'Speaker'),
+          speakerLabel: `${displaySpeaker}:`,
+          rawSpeakerName,
           trackId: tok.trackId,
           isSecondaryTrack,
           startSec,
-          items: [{ tok, globalIdx, textValue }],
+          items: [{ tok, globalIdx, textValue, precedingGap }],
+          trailingGap: null,
         });
       } else {
-        groups[groups.length - 1].items.push({ tok, globalIdx, textValue });
+        lastGroup.items.push({ tok, globalIdx, textValue, precedingGap });
+      }
+
+      lastEmittedTok = tok;
+      lastEmittedText = textValue;
+    }
+
+    // Trailing silence after the final token of the entire transcript
+    const isLastWindowPage = !isWindowed || windowPage === totalPages - 1;
+    if (isLastWindowPage && groups.length > 0) {
+      const finalGroup = groups[groups.length - 1];
+      const lastTok = finalGroup.items[finalGroup.items.length - 1]?.tok;
+      if (lastTok) {
+        let maxEndTok = lastTok;
+        for (let b = Math.max(0, tokens.length - 4); b < tokens.length; b++) {
+          const cand = tokens[b];
+          if (cand?.range && cand.range.endFlicks > (maxEndTok.range?.endFlicks ?? 0)) {
+            maxEndTok = cand;
+          }
+        }
+        finalGroup.trailingGap = computeInterWordGap(maxEndTok, null, { totalDurationSec });
       }
     }
+
     return groups;
-  }, [visibleTokens, visibleSliceStart, layer, tokens, tracks, isFa]);
+  }, [
+    visibleTokens,
+    visibleSliceStart,
+    layer,
+    tokens,
+    tracks,
+    isFa,
+    isWindowed,
+    windowPage,
+    totalPages,
+    totalDurationSec,
+  ]);
 
   return (
     <section
@@ -898,6 +1196,23 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            data-testid="btn-toggle-pause-markers"
+            aria-pressed={showInterWordPauses}
+            aria-label={isFa ? 'نمایش فاصله و مکث بین کلمات' : 'Show pauses between words'}
+            title={isFa ? 'نمایش مکث و سکوت بین کلمات' : 'Show pauses & silences between words'}
+            onClick={() => setShowInterWordPauses((v) => !v)}
+            className={`inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
+              showInterWordPauses
+                ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
+            }`}
+          >
+            <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
+            <span className="hidden 2xl:inline">{isFa ? 'مکث‌ها' : 'Pauses'}</span>
+          </button>
 
           <button
             type="button"
@@ -1763,10 +2078,24 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               const isTurnActive = turn.items.some(
                 (it) => it.globalIdx === activePlayheadTokenIndex,
               );
-              const lastTok = turn.items[turn.items.length - 1]?.tok;
-              const turnEndSec = lastTok
-                ? flicksToSeconds(lastTok.range?.endFlicks ?? 0)
-                : turn.startSec + 0.5;
+              const isTurnGapActive =
+                activeGap !== null &&
+                turn.items.some(
+                  (it) =>
+                    it.tok.id === activeGap.beforeTokenId ||
+                    it.tok.id === activeGap.afterTokenId,
+                );
+              let turnEndSec = turn.startSec + 0.5;
+              if (turn.items.length > 0) {
+                let maxEndFlicks = 0;
+                for (const it of turn.items) {
+                  const ef = it.tok.range?.endFlicks ?? 0;
+                  if (ef > maxEndFlicks) maxEndFlicks = ef;
+                }
+                if (maxEndFlicks > 0) {
+                  turnEndSec = flicksToSeconds(maxEndFlicks);
+                }
+              }
               const turnDurSec = Math.max(0.1, turnEndSec - turn.startSec);
               const turnTokenIds = turn.items.map((it) => it.tok.id);
               const isEntireTurnSelected =
@@ -1774,17 +2103,19 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               const turnJoinedText = turn.items.map((it) => it.textValue).join(' ');
               const turnDir = detectContentDirection(turnJoinedText, isFa ? 'rtl' : 'ltr');
               const turnLang = detectContentLang(turnJoinedText);
+              const isTurnRtl = turnDir === 'rtl';
+              const trailingGap = showInterWordPauses ? turn.trailingGap : null;
 
               return (
                 <div
                   key={turn.key}
-                  className={`group/turn grid grid-cols-1 sm:grid-cols-[94px_1fr_124px] gap-y-1 sm:gap-x-3 py-2.5 px-2 -mx-2 rounded-lg transition-colors items-baseline ${
-                    isTurnActive
+                  className={`group/turn grid grid-cols-[1fr_auto] sm:grid-cols-[94px_1fr_auto] gap-x-2 gap-y-1.5 sm:gap-x-3 py-2.5 px-2 -mx-2 rounded-lg transition-colors items-start ${
+                    isTurnActive || isTurnGapActive
                       ? 'bg-[var(--avp-accent-soft)]/30'
                       : 'hover:bg-[var(--avp-surface-secondary)]/45'
                   }`}
                 >
-                  {/* Column 1 (Right in RTL — 94px Speaker Gutter) */}
+                  {/* Column 1 (Right in RTL — 94px Speaker Gutter; shares top row with actions on mobile) */}
                   <button
                     type="button"
                     data-testid="transcript-speaker-turn"
@@ -1794,12 +2125,11 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                         ? `پرش به ${turn.speakerLabel} (${turn.startSec.toFixed(1)}s)`
                         : `Seek to ${turn.speakerLabel} (${turn.startSec.toFixed(1)}s)`
                     }
-                    className="flex sm:flex-col items-baseline sm:items-start gap-2 sm:gap-1 select-none min-h-[44px] sm:min-h-[28px] pt-0.5 ps-2 border-s-2 text-start cursor-pointer transition-colors"
-                    style={{
-                      borderInlineStartColor: turn.isSecondaryTrack
-                        ? 'var(--avp-track-guest)'
-                        : 'var(--avp-track-host)',
-                    }}
+                    className={`col-start-1 row-start-1 sm:col-start-1 sm:row-start-1 flex sm:flex-col items-center sm:items-start gap-2 sm:gap-1 select-none min-h-[44px] sm:min-h-[28px] pt-0.5 ps-2 border-s-2 text-start cursor-pointer transition-colors ${
+                      turn.isSecondaryTrack
+                        ? 'border-s-[var(--avp-track-guest)]'
+                        : 'border-s-[var(--avp-track-host)]'
+                    }`}
                   >
                     <span
                       dir={detectContentDirection(turn.speakerLabel, isFa ? 'rtl' : 'ltr')}
@@ -1828,32 +2158,96 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                     )}
                   </button>
 
-                  {/* Column 2 (Center — Balanced Editorial Word Flow with Content-Aware BiDi) */}
+                  {/* Column 2 (Center — Full-width row 2 on mobile, Center col on desktop) */}
                   <div
                     dir={turnDir}
                     lang={turnLang}
-                    className="flex flex-wrap items-baseline gap-x-1 gap-y-1.5 max-w-[72ch]"
+                    className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-2 max-w-[74ch]"
                   >
-                    {turn.items.map(({ tok, globalIdx, textValue }) => (
-                      <TranscriptWordItem
-                        key={tok.id}
-                        tok={tok}
-                        index={globalIdx}
-                        textValue={textValue}
-                        showLanguageBadge={layer === 'original'}
-                        isActivePlayhead={globalIdx === activePlayheadTokenIndex}
-                        isSelected={selectedIdSet.has(tok.id)}
-                        isInTimelineSelection={timelineSelectedTokenIdSet.has(tok.id)}
-                        isSearchHit={searchMatchedTokenIdSet.has(tok.id)}
-                        isCurrentSearchMatch={currentSearchMatchId === tok.id}
-                        onWordClick={handleWordClick}
-                        onWordKeyDown={handleWordKeyDown}
+                    {turn.items.map(({ tok, globalIdx, textValue, precedingGap: rawGap }) => {
+                      const precedingGap = showInterWordPauses ? rawGap : null;
+                      const isWordActive = globalIdx === activePlayheadTokenIndex;
+                      const isWordPast =
+                        hasPlaybackAdvanced &&
+                        !isWordActive &&
+                        (tok.range?.endFlicks ?? 0) <= playheadFlicks;
+                      const isGapActive =
+                        precedingGap !== null &&
+                        activeGap !== null &&
+                        activeGap.beforeTokenId === precedingGap.beforeTokenId &&
+                        activeGap.afterTokenId === precedingGap.afterTokenId;
+                      const isGapSelected =
+                        precedingGap !== null &&
+                        timelineSelection !== null &&
+                        activeSelectedIds.length === 0 &&
+                        Math.abs(timelineSelection.startSec - precedingGap.startSec) < 0.025 &&
+                        Math.abs(timelineSelection.endSec - precedingGap.endSec) < 0.025;
+
+                      return (
+                        <React.Fragment key={tok.id}>
+                          {precedingGap && (
+                            <TranscriptGapItem
+                              gap={precedingGap}
+                              isFa={isFa}
+                              persianDigits={persianDigits}
+                              isActivePause={isGapActive}
+                              isSelectedGap={isGapSelected}
+                              activeProgressPct={isGapActive ? activeGapProgressPct : 0}
+                              isRtl={isTurnRtl}
+                              onSelectGap={handleGapClick}
+                            />
+                          )}
+                          <TranscriptWordItem
+                            tok={tok}
+                            index={globalIdx}
+                            textValue={textValue}
+                            showLanguageBadge={layer === 'original'}
+                            isActivePlayhead={isWordActive}
+                            isSpokenPast={isWordPast}
+                            activeProgressPct={isWordActive ? activeWordProgressPct : 0}
+                            isRtl={isTurnRtl}
+                            isSelected={selectedIdSet.has(tok.id)}
+                            isInTimelineSelection={timelineSelectedTokenIdSet.has(tok.id)}
+                            isSearchHit={searchMatchedTokenIdSet.has(tok.id)}
+                            isCurrentSearchMatch={currentSearchMatchId === tok.id}
+                            onWordClick={handleWordClick}
+                            onWordDoubleClick={handleWordDoubleClick}
+                            onWordKeyDown={handleWordKeyDown}
+                          />
+                        </React.Fragment>
+                      );
+                    })}
+                    {trailingGap && (
+                      <TranscriptGapItem
+                        gap={trailingGap}
+                        isFa={isFa}
+                        persianDigits={persianDigits}
+                        isActivePause={
+                          activeGap !== null &&
+                          activeGap.beforeTokenId === null &&
+                          activeGap.afterTokenId === trailingGap.afterTokenId
+                        }
+                        isSelectedGap={
+                          timelineSelection !== null &&
+                          activeSelectedIds.length === 0 &&
+                          Math.abs(timelineSelection.startSec - trailingGap.startSec) < 0.025 &&
+                          Math.abs(timelineSelection.endSec - trailingGap.endSec) < 0.025
+                        }
+                        activeProgressPct={
+                          activeGap !== null &&
+                          activeGap.beforeTokenId === null &&
+                          activeGap.afterTokenId === trailingGap.afterTokenId
+                            ? activeGapProgressPct
+                            : 0
+                        }
+                        isRtl={isTurnRtl}
+                        onSelectGap={handleGapClick}
                       />
-                    ))}
+                    )}
                   </div>
 
-                  {/* Column 3 (Left/End — Aligned Axis & Always-Accessible Targets) */}
-                  <div className="flex items-center justify-end gap-1 self-center sm:border-s border-[var(--avp-border-subtle)] sm:ps-2 min-w-[116px]">
+                  {/* Column 3 (Left/End — Top-row compact with speaker on mobile, Auto-Sized Axis on desktop) */}
+                  <div className="col-start-2 row-start-1 sm:col-start-3 sm:row-start-1 justify-self-end flex items-center justify-end gap-1 self-center sm:border-s border-[var(--avp-border-subtle)] sm:ps-2 shrink-0">
                     {onPlaySelectionRange && (
                       <button
                         type="button"
@@ -1876,15 +2270,21 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        onSeekSec(turn.startSec);
                         setSelectedTokenIds(turnTokenIds);
                         syncSelectionToTimeline(turnTokenIds, turn.trackId);
                       }}
+                      aria-label={
+                        isFa
+                          ? `انتخاب کل نوبت ${turn.speakerLabel} (${turn.items.length} واژه، ${turnDurSec.toFixed(1)} ثانیه)`
+                          : `Select entire turn by ${turn.speakerLabel} (${turn.items.length} words, ${turnDurSec.toFixed(1)}s)`
+                      }
                       title={
                         isFa
                           ? `انتخاب کل این نوبت (${turn.items.length} واژه · ${turnDurSec.toFixed(1)} ثانیه)`
                           : `Select entire turn (${turn.items.length} words · ${turnDurSec.toFixed(1)}s)`
                       }
-                      className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] px-2 rounded border text-[11px] font-mono tabular-nums transition-all cursor-pointer shrink-0 ${
+                      className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] px-2 rounded border text-[11px] font-mono tabular-nums transition-all cursor-pointer shrink-0 whitespace-nowrap ${
                         isEntireTurnSelected
                           ? 'border-[var(--avp-accent)] bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
                           : 'border-[var(--avp-border-subtle)] bg-[var(--avp-surface-secondary)]/55 text-[var(--avp-text-secondary)] group-hover/turn:border-[var(--avp-border)] hover:bg-[var(--avp-surface-hover)]'

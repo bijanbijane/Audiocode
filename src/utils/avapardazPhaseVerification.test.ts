@@ -44,11 +44,15 @@ import {
   type PersistedProjectRecord,
 } from '../projects/projectLibraryLogic';
 import {
+  classifyInterWordGap,
+  computeInterWordGap,
   findActiveTokenIndexBinarySearch,
   findTokensInTimeRange,
+  resolvePlayheadTranscriptSync,
   resolveSelectionAudioRange,
   searchTranscriptTokens,
   selectContiguousTokenRange,
+  shouldBreakTranscriptParagraph,
 } from './transcriptSync';
 import {
   analyzeSuggestionsForReview,
@@ -135,18 +139,18 @@ function makeFakeRec(
 }
 
 // ---------------------------------------------------------------------------
-// PHASE 01 & 08: Light-First Theme & Global Settings Store
+// PHASE 01 & 08: Dark-First Theme & Global Settings Store
 // ---------------------------------------------------------------------------
 
-test('Phase 01: First launch defaults strictly to Light regardless of OS dark preference', () => {
+test('Phase 01: First launch defaults strictly to Dark regardless of OS light preference', () => {
   const store = createMemoryStorage();
   const initialChoice = loadStoredThemeChoice(store);
-  assert.equal(initialChoice, 'light');
-  assert.equal(resolveEffectiveTheme(initialChoice, true), 'light');
+  assert.equal(initialChoice, 'dark');
+  assert.equal(resolveEffectiveTheme(initialChoice, false), 'dark');
 
-  saveStoredThemeChoice('dark', store);
-  assert.equal(loadStoredThemeChoice(store), 'dark');
-  assert.equal(resolveEffectiveTheme('dark', false), 'dark');
+  saveStoredThemeChoice('light', store);
+  assert.equal(loadStoredThemeChoice(store), 'light');
+  assert.equal(resolveEffectiveTheme('light', true), 'light');
 
   saveStoredThemeChoice('system', store);
   assert.equal(resolveEffectiveTheme('system', true), 'dark');
@@ -172,6 +176,7 @@ test('Phase 08: GlobalSettingsV1 validation, legacy migration, shortcut conflict
 
   // Reserved browser shortcut & duplicate conflict checks
   const defaults = createDefaultGlobalSettings();
+  assert.equal(defaults.appearance.theme, 'dark');
   assert.equal(validateShortcutBinding('playPause', 'F5', defaults.shortcuts).valid, false);
   assert.equal(validateShortcutBinding('toggleLoop', 'Space', defaults.shortcuts).valid, false);
   assert.equal(validateShortcutBinding('toggleLoop', 'KeyK', defaults.shortcuts).valid, true);
@@ -179,20 +184,20 @@ test('Phase 08: GlobalSettingsV1 validation, legacy migration, shortcut conflict
   // Save + reload + category reset preserves unrelated categories
   const custom = {
     ...defaults,
-    appearance: { ...defaults.appearance, theme: 'dark' as const },
+    appearance: { ...defaults.appearance, theme: 'light' as const },
     playback: { ...defaults.playback, defaultRate: 1.5 as const, seekStepSec: 10 as const },
   };
   assert.equal(saveGlobalSettings(custom, store).ok, true);
   const loaded = loadGlobalSettings(store);
-  assert.equal(loaded.appearance.theme, 'dark');
+  assert.equal(loaded.appearance.theme, 'light');
   assert.equal(loaded.playback.defaultRate, 1.5);
 
   const resetPlayback = resetSettingsCategory(loaded, 'playback');
   assert.equal(resetPlayback.playback.defaultRate, 1.0);
-  assert.equal(resetPlayback.appearance.theme, 'dark');
+  assert.equal(resetPlayback.appearance.theme, 'light');
 
   const resetAll = resetAllGlobalSettings();
-  assert.equal(resetAll.appearance.theme, 'light');
+  assert.equal(resetAll.appearance.theme, 'dark');
   assert.equal(resetAll.playback.defaultRate, 1.0);
 });
 
@@ -362,6 +367,113 @@ test('Phase 03: O(log N) lookup, bidirectional Timeline sync & 100,000-word scal
   const searchMs = performance.now() - s0;
   assert.equal(searchRes.matchedTokenIds.length, 6250);
   assert.ok(searchMs < 1500, `50k Persian normalized search took ${searchMs.toFixed(1)}ms`);
+});
+
+test('Phase 03b: Inter-word pause/silence classification, gap bounds & live follow-along sync', () => {
+  assert.equal(classifyInterWordGap(0.1), null);
+  assert.equal(classifyInterWordGap(0.2), 'micro_pause');
+  assert.equal(classifyInterWordGap(0.65), 'pause');
+  assert.equal(classifyInterWordGap(1.35), 'silence');
+
+  const dialogueTokens: PersianWordToken[] = [
+    makeFakeToken(0, 'سلام', 0.35, 0.85),
+    makeFakeToken(1, 'دوستان', 1.05, 1.55), // 0.20s micro_pause
+    makeFakeToken(2, 'امروز', 2.2, 2.7), // 0.65s pause
+    // Overlapping multi-speaker tokens
+    { ...makeFakeToken(3, 'درباره', 3.25, 3.95), trackId: 'track-host', speakerName: 'آرش' },
+    { ...makeFakeToken(4, 'بله', 3.4, 3.8), trackId: 'track-guest', speakerName: 'سارا' },
+    { ...makeFakeToken(5, 'ادامه', 5.35, 5.95), trackId: 'track-host', speakerName: 'آرش' }, // 1.40s silence after 3.95
+  ];
+
+  // Opening silence (>= 0.25s)
+  const openingGap = computeInterWordGap(null, dialogueTokens[0]);
+  assert.ok(openingGap !== null);
+  assert.equal(openingGap!.category, 'micro_pause');
+  assert.ok(Math.abs(openingGap!.durationSec - 0.35) < 0.001);
+
+  // Trailing silence (>= 0.25s)
+  const trailingGap = computeInterWordGap(dialogueTokens[5], null, { totalDurationSec: 7.2 });
+  assert.ok(trailingGap !== null);
+  assert.equal(trailingGap!.category, 'silence');
+  assert.ok(Math.abs(trailingGap!.durationSec - 1.25) < 0.001);
+
+  // Follow-along inside opening gap (0.175s / 0.35s => 0.5)
+  const openSync = resolvePlayheadTranscriptSync(
+    dialogueTokens,
+    Math.round(0.175 * FLICKS_PER_SECOND),
+    7.2,
+  );
+  assert.equal(openSync.activeTokenIndex, -1);
+  assert.ok(openSync.activeGap !== null);
+  assert.equal(openSync.activeGap!.beforeTokenId, 'tok-0');
+  assert.ok(Math.abs(openSync.activeGap!.progress - 0.5) < 0.02);
+
+  // Follow-along inside spoken word ('سلام' 0.35..0.85 at 0.60 => 0.5)
+  const wordSync = resolvePlayheadTranscriptSync(
+    dialogueTokens,
+    Math.round(0.6 * FLICKS_PER_SECOND),
+    7.2,
+  );
+  assert.equal(wordSync.activeTokenIndex, 0);
+  assert.equal(wordSync.activeGap, null);
+  assert.ok(Math.abs(wordSync.activeTokenProgress - 0.5) < 0.02);
+
+  // Follow-along inside overlapping tail of tok-3 (at 3.88s, tok-4 ended at 3.80s while tok-3 continues until 3.95s)
+  const overlapTailSync = resolvePlayheadTranscriptSync(
+    dialogueTokens,
+    Math.round(3.88 * FLICKS_PER_SECOND),
+    7.2,
+  );
+  assert.equal(overlapTailSync.activeTokenIndex, 3);
+  assert.equal(overlapTailSync.activeGap, null);
+
+  // Follow-along inside 1.40s mutual silence (at 4.65s => midpoint between 3.95s and 5.35s)
+  const silenceSync = resolvePlayheadTranscriptSync(
+    dialogueTokens,
+    Math.round(4.65 * FLICKS_PER_SECOND),
+    7.2,
+  );
+  assert.equal(silenceSync.activeTokenIndex, -1);
+  assert.ok(silenceSync.activeGap !== null);
+  assert.equal(silenceSync.activeGap!.category, 'silence');
+  assert.equal(silenceSync.activeGap!.afterTokenId, 'tok-3');
+  assert.equal(silenceSync.activeGap!.beforeTokenId, 'tok-5');
+  assert.ok(Math.abs(silenceSync.activeGap!.progress - 0.5) < 0.02);
+
+  // Paragraph breaking rules for long monologues
+  const longSilenceGap = computeInterWordGap(dialogueTokens[3], dialogueTokens[5]);
+  assert.equal(
+    shouldBreakTranscriptParagraph({
+      currentTurnWordCount: 6,
+      precedingGap: longSilenceGap,
+      prevWordText: 'درباره',
+    }),
+    false,
+  );
+  assert.equal(
+    shouldBreakTranscriptParagraph({
+      currentTurnWordCount: 12,
+      precedingGap: longSilenceGap,
+      prevWordText: 'درباره',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldBreakTranscriptParagraph({
+      currentTurnWordCount: 34,
+      precedingGap: null,
+      prevWordText: 'تمام.',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldBreakTranscriptParagraph({
+      currentTurnWordCount: 55,
+      precedingGap: null,
+      prevWordText: 'ادامه',
+    }),
+    true,
+  );
 });
 
 // ---------------------------------------------------------------------------

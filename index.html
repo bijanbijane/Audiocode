@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="fa" dir="rtl" class="dark" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,10 +9,10 @@
     <meta property="og:description" content="استودیوی هوشمند و محلی تدوین گفتار فارسی با همگام‌سازی متن و صوت، پیشنهادهای هوشمند بازبینی و خروجی غیرمخرب استاندارد" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#FAFBFC" />
+    <meta name="theme-color" content="#101720" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="آواپرداز" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -22,10 +22,11 @@
         try {
           var stored = window.localStorage.getItem('avapardaz_theme_v1');
           var isDark =
-            stored === 'dark' ||
-            (stored === 'system' &&
-              window.matchMedia &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches);
+            stored === 'light'
+              ? false
+              : stored === 'system'
+                ? Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
+                : true;
           var root = document.documentElement;
           if (isDark) {
             root.classList.add('dark');
@@ -35,9 +36,12 @@
           } else {
             root.classList.remove('dark');
             root.dataset.theme = 'light';
+            var lightMeta = document.querySelector('meta[name="theme-color"]');
+            if (lightMeta) lightMeta.setAttribute('content', '#FAFBFC');
           }
         } catch (e) {
-          document.documentElement.classList.remove('dark');
+          document.documentElement.classList.add('dark');
+          document.documentElement.dataset.theme = 'dark';
         }
       })();
     </script>

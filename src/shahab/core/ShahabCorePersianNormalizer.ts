@@ -46,6 +46,26 @@ const NON_VERBS_MI = new Set<string>([
   'نمین',
   'میثاق',
   'میکروسکوپ',
+  'میکروفون',
+  'میکروفن',
+  'میکروفون‌ها',
+  'میکسر',
+  'میکسرها',
+  'میکرو',
+  'میکرون',
+  'میکروثانیه',
+  'میکرومتر',
+  'میکروفر',
+  'میکروویو',
+  'میکروچیپ',
+  'میکروکنترلر',
+  'میکروپروسسور',
+  'میلی‌آمپر',
+  'میلی‌ولت',
+  'میلی‌هرتز',
+  'میلی‌وات',
+  'میلی‌لیتر',
+  'میلی‌بار',
   'میلی‌متر',
   'میلی‌گرم',
   'میلی‌ثانیه',
@@ -56,6 +76,20 @@ const NON_VERBS_MI = new Set<string>([
   'میدانی',
   'میزبانی',
   'میزبان',
+  'میهمان',
+  'میهمانی',
+  'میانگین',
+  'میانبر',
+  'میانه',
+  'میانی',
+  'مینیمم',
+  'مینیمال',
+  'مینیاتور',
+  'میله',
+  'میله‌ها',
+  'میلادی',
+  'میراثی',
+  'میزگرد',
 ]);
 
 const SPLIT_MI_PROTECTED_STEMS = new Set<string>([
@@ -78,6 +112,17 @@ const PROTECTED_SILENT_H_WORDS = new Set<string>([
   'کوتاه',
   'پادشاه',
   'همراه',
+]);
+
+const PROTECTED_LEXICAL_TAR_WORDS = new Set<string>([
+  'بهتر',
+  'بهترین',
+  'بهتری',
+  'بهترین‌ها',
+  'کهتر',
+  'کهترین',
+  'مهتر',
+  'مهترین',
 ]);
 
 const MI_SPACE_RE = new RegExp(
@@ -150,10 +195,17 @@ export function normalizeCanonicalPersianUtterance(rawText: string): string {
 
   let out = standardizePersianDisplayCharacters(collapsed);
 
-  // 1. Attached `می` / `نمی` prefixes (with non-verb and colloquial protection)
+  // 1. Attached `می` / `نمی` prefixes (with non-verb, technical-prefix, and colloquial protection)
   out = out.replace(MI_ATTACHED_RE, (full, lead: string, prefix: string, stem: string) => {
     const word = `${prefix}${stem}`;
-    if (NON_VERBS_MI.has(word) || NON_VERBS_MI.has(stem)) {
+    if (
+      NON_VERBS_MI.has(word) ||
+      NON_VERBS_MI.has(stem) ||
+      (prefix === 'می' &&
+        (word.startsWith('میکرو') ||
+          word.startsWith('میلی') ||
+          (word.startsWith('میان') && word.length > 4)))
+    ) {
       return full;
     }
     if (COLLOQUIAL_AMADAN_STEMS.has(stem)) {
@@ -207,12 +259,16 @@ export function normalizeCanonicalPersianUtterance(rawText: string): string {
   });
   out = out.replace(SILENT_H_SPACE_SUFFIX_RE, `$1${ZWNJ}$2`);
 
-  // 5. Comparative/superlative `تر` / `ترین`
-  out = out.replace(TAR_ATTACHED_RE, `$1${ZWNJ}$2`);
-  out = out.replace(TAR_SPACE_RE, (full, base: string, suffix: string) => {
-    if (base === 'به' || base === 'بیش' || base === 'کم') {
-      // `بهتر`/`بهترین` etc. in compound spacing: leave `به تر` normalized cleanly with ZWNJ only after silent-h if needed
-      return `${base}${ZWNJ}${suffix}`;
+  // 5. Comparative/superlative `تر` / `ترین` (protect lexicalized `بهتر`/`بهترین`/`کهتر`/`مهتر`)
+  out = out.replace(TAR_ATTACHED_RE, (full, base: string, suffix: string) => {
+    if (PROTECTED_LEXICAL_TAR_WORDS.has(full)) {
+      return full;
+    }
+    return `${base}${ZWNJ}${suffix}`;
+  });
+  out = out.replace(TAR_SPACE_RE, (_full, base: string, suffix: string) => {
+    if (base === 'به' || base === 'بیش' || base === 'کم' || base === 'که' || base === 'مه') {
+      return `${base}${suffix}`;
     }
     return `${base}${ZWNJ}${suffix}`;
   });

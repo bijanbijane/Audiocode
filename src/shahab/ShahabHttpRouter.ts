@@ -63,7 +63,7 @@ export function createShahabHttpRouter(options: ShahabHttpRouterOptions): Router
   const requestTimeoutMs = Math.max(100, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
   const maxConcurrentPerOwner = Math.max(1, options.maxConcurrentPerOwner ?? 1);
   const maxConcurrentGlobal = Math.max(maxConcurrentPerOwner, options.maxConcurrentGlobal ?? 2);
-  const rateLimitMax = Math.max(1, options.rateLimitMaxPerWindow ?? 24);
+  const rateLimitMax = Math.max(1, options.rateLimitMaxPerWindow ?? 60);
   const rateLimitWindowMs = Math.max(1_000, options.rateLimitWindowMs ?? 60_000);
 
   const router = express.Router();

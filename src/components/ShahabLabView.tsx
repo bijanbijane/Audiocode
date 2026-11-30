@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { formatNumberForLocale } from '../utils/formatters';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
+import { authorizedShahabFetch } from '../asr-core/ShahabLocalHttpClient';
 
 interface ShahabLabViewProps {
   locale?: 'fa' | 'en';
@@ -168,7 +169,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const resp = await fetch('/api/shahab/state', { cache: 'no-store' });
+      const resp = await authorizedShahabFetch('/api/shahab/state', { cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const json = (await resp.json()) as ShahabApiPayload;
       setData(json);
@@ -196,7 +197,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
     setSavingTerm(true);
     setNotice(null);
     try {
-      const resp = await fetch('/api/shahab/memory', {
+      const resp = await authorizedShahabFetch('/api/shahab/memory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -233,7 +234,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
   const handleDeleteTerm = async (entryId: string) => {
     setNotice(null);
     try {
-      const resp = await fetch(`/api/shahab/memory/${encodeURIComponent(entryId)}`, {
+      const resp = await authorizedShahabFetch(`/api/shahab/memory/${encodeURIComponent(entryId)}`, {
         method: 'DELETE',
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -254,7 +255,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
     setSavingConsent(true);
     setNotice(null);
     try {
-      const resp = await fetch('/api/shahab/operations/consent', {
+      const resp = await authorizedShahabFetch('/api/shahab/operations/consent', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
@@ -281,7 +282,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
 
   const handleExportDiagnostics = async () => {
     try {
-      const resp = await fetch('/api/shahab/operations/diagnostic-export', { method: 'POST' });
+      const resp = await authorizedShahabFetch('/api/shahab/operations/diagnostic-export', { method: 'POST' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const bundle = await resp.json();
       setExportedBundle(bundle);
@@ -303,7 +304,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
 
   const handleClearLocalDiagnostics = async () => {
     try {
-      const resp = await fetch('/api/shahab/operations/local-diagnostics', { method: 'DELETE' });
+      const resp = await authorizedShahabFetch('/api/shahab/operations/local-diagnostics', { method: 'DELETE' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       setNotice(isFa ? 'رویدادهای تشخیصی محلی پاک شدند.' : 'Cleared local runtime diagnostic events.');
       await fetchState();

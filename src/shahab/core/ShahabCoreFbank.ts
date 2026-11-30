@@ -3,13 +3,12 @@
  *
  * Host-independent, zero-Node-fs acoustic frontend matching `kaldi-native-fbank` / `sherpa-onnx`
  * expectations for Zipformer2-Transducer (`pruned_transducer_stateless7`):
- * - Applies Kaldi 16-bit dynamic range scaling (`pcmScaleFactor = 32768.0` by default) to
- *   normalized `[-1, +1]` Float32 PCM before pre-emphasis, Povey windowing, and FFT power,
- *   resolving SHB-F02's ~20.8 dB (`2 * ln(32768)`) feature distribution shift.
+ * - Matches `kaldi-native-fbank` / `sherpa-onnx` normalized `[-1, +1]` Float32 PCM input
+ *   (`pcmScaleFactor = 1` by default, matching `soundfile.read()` + `accept_waveform()` in `transcribe.py`).
  * - Precomputed FFT-512 bit-reversal & twiddle tables + compact sparse Mel filterbank bounds.
  */
 
-export const SHAHAB_FEATURE_CONFIG_VERSION = 'KALDI_FBANK_80_16K_POVEY_25MS_10MS_SCALE32768_V2';
+export const SHAHAB_FEATURE_CONFIG_VERSION = 'KALDI_FBANK_80_16K_POVEY_25MS_10MS_SCALE1_V3';
 
 export interface ShahabKaldiFbankConfig {
   readonly sampleRateHz: 16000;
@@ -23,8 +22,8 @@ export interface ShahabKaldiFbankConfig {
   readonly windowType: 'povey';
   readonly tailPadSec: number;
   /**
-   * Scales normalized `[-1, +1]` Float32 PCM to `kaldi-native-fbank` / `sherpa-onnx`
-   * 16-bit sample amplitude (`32768.0`). Must remain `32768` for upstream Zipformer models.
+   * Optional amplitude multiplier applied to normalized `[-1, +1]` Float32 PCM before FBANK.
+   * Defaults to `1` to match `sherpa-onnx` / `soundfile.read()` float waveforms.
    */
   readonly pcmScaleFactor?: number;
 }
@@ -40,7 +39,7 @@ export const DEFAULT_SHAHAB_FBANK_CONFIG: ShahabKaldiFbankConfig = Object.freeze
   removeDcOffset: true,
   windowType: 'povey',
   tailPadSec: 0.6,
-  pcmScaleFactor: 32768,
+  pcmScaleFactor: 1,
 });
 
 export interface ShahabExtractedFeatures {
@@ -269,8 +268,8 @@ function getCompactKaldiMelFilterbank(lowFreq: number, highFreq: number, numMelB
 
 /**
  * Extracts Kaldi-compatible 80-dim Log-Mel FBANK features from 16kHz Mono Float32 PCM.
- * Note (SHB-F02): Does NOT allocate a full-length padded Float32Array copy; reads directly
- * from `pcm16k` with zero tail beyond `pcm16k.length`, scaling by `pcmScaleFactor` (32768.0).
+ * Note: Does NOT allocate a full-length padded Float32Array copy; reads directly
+ * from `pcm16k` with zero tail beyond `pcm16k.length`, scaling by `pcmScaleFactor` (default 1).
  */
 export function extractKaldiFbank80(
   pcm16k: Float32Array,
@@ -285,7 +284,7 @@ export function extractKaldiFbank80(
     Number.isFinite(config.pcmScaleFactor) &&
     config.pcmScaleFactor > 0
       ? config.pcmScaleFactor
-      : 32768;
+      : 1;
 
   const frameLen = 400; // 25ms @ 16kHz
   const frameShift = 160; // 10ms @ 16kHz
@@ -312,12 +311,12 @@ export function extractKaldiFbank80(
         for (let i = 0; i < avail; i++) {
           sum += pcm16k[start + i] * scale;
         }
-        mean = sum / frameLen;
+        mean = sum / avail;
       }
 
       re.fill(0, frameLen);
       im.fill(0);
-      let prev = (avail > 0 ? pcm16k[start] * scale : 0) - mean;
+      let prev = avail > 0 ? pcm16k[start] * scale - mean : 0;
       re[0] = (prev - preemph * prev) * win[0];
       for (let i = 1; i < avail; i++) {
         const cur = pcm16k[start + i] * scale - mean;
@@ -325,9 +324,8 @@ export function extractKaldiFbank80(
         prev = cur;
       }
       for (let i = avail; i < frameLen; i++) {
-        const cur = -mean;
-        re[i] = (cur - preemph * prev) * win[i];
-        prev = cur;
+        re[i] = -preemph * prev * win[i];
+        prev = 0;
       }
 
       fft512Optimized(re, im);
@@ -354,22 +352,25 @@ export function extractKaldiFbank80(
     const melBins = getKaldiMelFilterbank(config.lowFreqHz, config.highFreqHz, 80);
     for (let f = 0; f < numFrames; f++) {
       const start = f * frameShift;
+      const avail = start < pcmLen ? Math.min(frameLen, pcmLen - start) : 0;
       let sum = 0;
-      for (let i = 0; i < frameLen; i++) {
-        const idx = start + i;
-        sum += idx < pcmLen ? pcm16k[idx] * scale : 0;
+      for (let i = 0; i < avail; i++) {
+        sum += pcm16k[start + i] * scale;
       }
-      const mean = config.removeDcOffset ? sum / frameLen : 0;
+      const mean = config.removeDcOffset && avail > 0 ? sum / avail : 0;
 
       re.fill(0);
       im.fill(0);
-      let prev = (start < pcmLen ? pcm16k[start] * scale : 0) - mean;
+      let prev = avail > 0 ? pcm16k[start] * scale - mean : 0;
       re[0] = (prev - config.preemphasisCoeff * prev) * win[0];
-      for (let i = 1; i < frameLen; i++) {
-        const idx = start + i;
-        const cur = (idx < pcmLen ? pcm16k[idx] * scale : 0) - mean;
+      for (let i = 1; i < avail; i++) {
+        const cur = pcm16k[start + i] * scale - mean;
         re[i] = (cur - config.preemphasisCoeff * prev) * win[i];
         prev = cur;
+      }
+      for (let i = avail; i < frameLen; i++) {
+        re[i] = -config.preemphasisCoeff * prev * win[i];
+        prev = 0;
       }
 
       fft512(re, im);

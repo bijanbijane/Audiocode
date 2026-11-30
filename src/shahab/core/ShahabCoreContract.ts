@@ -36,7 +36,7 @@ export interface ShahabCoreAudioInput {
 
 export interface ShahabCoreRecognitionConfig {
   readonly languageHint?: 'fa' | 'en' | 'fa-en' | 'auto';
-  readonly decodePolicy?: 'SPEED' | 'BALANCED' | 'PRECISION' | 'VERBATIM';
+  readonly decodePolicy?: 'SPEED' | 'BALANCED' | 'PRECISION' | 'VOCABULARY' | 'VERBATIM';
   readonly maxChunkDurationSec?: number;
   readonly overlapSec?: number;
   readonly verifiedContextTerms?: readonly { readonly term: string; readonly boostWeight: number }[];

@@ -126,7 +126,7 @@ export function createDefaultGlobalSettings(): GlobalSettingsV1 {
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     appearance: {
-      theme: 'light',
+      theme: 'dark',
       showWaveformGrid: true,
     },
     language: {
@@ -275,7 +275,7 @@ export function migrateAndValidateSettings(
       ? legacyThemeRaw
       : defaults.appearance.theme;
   if (app.theme !== undefined && !isValidThemeChoice(app.theme)) {
-    warnings.push('Invalid theme reset to light');
+    warnings.push('Invalid theme reset to dark');
   }
 
   const locale = lang.locale === 'en' ? 'en' : 'fa';

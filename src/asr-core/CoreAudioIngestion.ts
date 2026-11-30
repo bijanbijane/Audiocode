@@ -32,6 +32,7 @@ function resolveFfprobeBinary(): string {
 }
 
 let cachedSoxrAvailability: boolean | null = null;
+let inflightSoxrProbe: Promise<boolean> | null = null;
 
 function resolveResamplerFilter(): string {
   if (cachedSoxrAvailability === null) {
@@ -47,6 +48,38 @@ function resolveResamplerFilter(): string {
     }
   }
   // SoXR is preferred for high-quality resampling; fall back to FFmpeg's built-in SWR when the binary lacks libsoxr.
+  return cachedSoxrAvailability ? 'aresample=resampler=soxr:precision=28' : 'aresample=resampler=swr';
+}
+
+async function resolveResamplerFilterAsync(signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) {
+    throw new Error('AUDIO_INGEST_CANCELLED: Audio decoding cancelled before start.');
+  }
+  if (cachedSoxrAvailability === null) {
+    if (!inflightSoxrProbe) {
+      inflightSoxrProbe = runProcessWithPipeBytes({
+        bin: resolveFfmpegBinary(),
+        args: ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '0.01', '-af', 'aresample=resampler=soxr:precision=28', '-f', 'null', '-'],
+        maxStdoutBytes: 1024,
+        timeoutMs: 3000,
+      })
+        .then(() => {
+          cachedSoxrAvailability = true;
+          return true;
+        })
+        .catch(() => {
+          cachedSoxrAvailability = false;
+          return false;
+        })
+        .finally(() => {
+          inflightSoxrProbe = null;
+        });
+    }
+    await inflightSoxrProbe;
+    if (signal?.aborted) {
+      throw new Error('AUDIO_INGEST_CANCELLED: Audio decoding cancelled via AbortSignal.');
+    }
+  }
   return cachedSoxrAvailability ? 'aresample=resampler=soxr:precision=28' : 'aresample=resampler=swr';
 }
 
@@ -710,6 +743,7 @@ export async function ingestAudioBufferToCanonical16kMonoAsync(params: {
     throw new Error('AUDIO_INGEST_UNSUPPORTED_MAGIC: File signature does not match supported audio containers.');
   }
 
+  const resamplerFilter = await resolveResamplerFilterAsync(signal);
   const maxFloatStdoutBytes = MAX_DECODED_PCM_BYTES * 2;
   const buildFfmpegArgs = (inputArg: string, probeChannels: number): string[] => [
     '-y',
@@ -721,7 +755,7 @@ export async function ingestAudioBufferToCanonical16kMonoAsync(params: {
     '-t',
     String(MAX_DECODED_DURATION_SEC),
     '-af',
-    resolveResamplerFilter(),
+    resamplerFilter,
     '-acodec',
     'pcm_f32le',
     '-ar',

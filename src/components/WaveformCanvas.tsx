@@ -25,7 +25,19 @@ import {
 import { selectPeakLevel } from '../engine/peakPyramid';
 import { flicksToSeconds, formatTimecode, secondsToFlicks } from '../engine/timebase';
 import type { WaveformSelectionState } from './AuditionTransportBar';
-import { readCanvasThemePalette } from '../utils/canvasThemePalette';
+import { readCanvasThemePalette, type CanvasThemePalette } from '../utils/canvasThemePalette';
+import {
+  colorWithAlpha,
+  computeClipVisualGainMultiplier,
+  computeCursorAnchoredZoomViewStart,
+  computeHannSpectralColumn,
+  computeRulerTicks,
+  computeWaveformViewport,
+  followPlayheadViewportStart,
+  formatRulerTimeLabel,
+  hitTestSelectionTrimHandle,
+  isTrackAudible,
+} from '../utils/waveformCanvasLogic';
 
 export interface TimelineMarkerItem {
   id: string;
@@ -107,23 +119,35 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 }) => {
   const isFa = locale === 'fa';
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticSignatureRef = useRef<string>('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(820);
   const [viewMode, setViewMode] = useState<'waveform' | 'spectral'>('waveform');
   const [showSyncPopover, setShowSyncPopover] = useState(false);
   const [internalSelection, setInternalSelection] = useState<WaveformSelectionState | null>(null);
   const [selectionScope, setSelectionScope] = useState<'track' | 'all'>('all');
+  const [manualViewStartSec, setManualViewStartSec] = useState(0);
+  const [hoverCursor, setHoverCursor] = useState<'ew-resize' | 'crosshair'>('crosshair');
+  const [themeRevision, setThemeRevision] = useState(0);
   const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
   );
+  const paletteRef = useRef<CanvasThemePalette>(readCanvasThemePalette());
+  const prevPlayheadRef = useRef<number>(playheadSec);
+  const suppressAutoFollowRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const htmlEl = document.documentElement;
-    const syncTheme = () => setIsDarkTheme(htmlEl.classList.contains('dark'));
+    const syncTheme = () => {
+      paletteRef.current = readCanvasThemePalette();
+      setIsDarkTheme(htmlEl.classList.contains('dark'));
+      setThemeRevision((v) => v + 1);
+    };
     syncTheme();
     const obs = new MutationObserver(syncTheme);
-    obs.observe(htmlEl, { attributes: true, attributeFilter: ['class'] });
+    obs.observe(htmlEl, { attributes: true, attributeFilter: ['class', 'data-theme'] });
     return () => obs.disconnect();
   }, []);
 
@@ -137,19 +161,43 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   };
 
   type DragMode =
-    | { kind: 'new'; sec: number; trackId: string; scope: 'track' | 'all' }
-    | { kind: 'resize-start'; fixedEndSec: number; trackId: string; scope: 'track' | 'all' }
-    | { kind: 'resize-end'; fixedStartSec: number; trackId: string; scope: 'track' | 'all' };
+    | {
+        kind: 'new';
+        sec: number;
+        startClientX: number;
+        movedEnough: boolean;
+        trackId: string;
+        scope: 'track' | 'all';
+      }
+    | {
+        kind: 'resize-start';
+        fixedEndSec: number;
+        trackId: string;
+        scope: 'track' | 'all';
+      }
+    | {
+        kind: 'resize-end';
+        fixedStartSec: number;
+        trackId: string;
+        scope: 'track' | 'all';
+      };
   const dragModeRef = useRef<DragMode | null>(null);
+  const overviewPanRef = useRef<{ active: boolean; pointerId: number | null }>({
+    active: false,
+    pointerId: null,
+  });
 
   useEffect(() => {
     const clearStuckDrag = () => {
       dragModeRef.current = null;
+      overviewPanRef.current = { active: false, pointerId: null };
     };
-    window.addEventListener('mouseup', clearStuckDrag);
+    window.addEventListener('pointerup', clearStuckDrag);
+    window.addEventListener('pointercancel', clearStuckDrag);
     window.addEventListener('blur', clearStuckDrag);
     return () => {
-      window.removeEventListener('mouseup', clearStuckDrag);
+      window.removeEventListener('pointerup', clearStuckDrag);
+      window.removeEventListener('pointercancel', clearStuckDrag);
       window.removeEventListener('blur', clearStuckDrag);
     };
   }, []);
@@ -159,247 +207,440 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const update = () => {
+    let rafId = 0;
+    const applyWidth = () => {
       const next = Math.max(280, el.clientWidth);
-      setContainerWidth(next);
+      setContainerWidth((prev) => (prev === next ? prev : next));
     };
-    update();
-    const ro = new ResizeObserver(update);
+    applyWidth();
+    const ro = new ResizeObserver(() => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(applyWidth);
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, []);
+
+  const viewport = computeWaveformViewport({
+    totalDurationSec,
+    zoom,
+    manualViewStartSec,
+  });
+
+  // Clamp manualViewStartSec when zoom returns to 1 or total duration shrinks
+  useEffect(() => {
+    if (zoom <= 1.001 && manualViewStartSec !== 0) {
+      setManualViewStartSec(0);
+    } else if (manualViewStartSec > viewport.maxViewStartSec + 0.001) {
+      setManualViewStartSec(viewport.maxViewStartSec);
+    }
+  }, [zoom, manualViewStartSec, viewport.maxViewStartSec]);
+
+  // Follow playhead gently only when playhead actually advances outside viewport (never on user seek inside viewport)
+  useEffect(() => {
+    const prev = prevPlayheadRef.current;
+    prevPlayheadRef.current = playheadSec;
+    if (suppressAutoFollowRef.current) {
+      suppressAutoFollowRef.current = false;
+      return;
+    }
+    if (zoom <= 1.001 || Math.abs(playheadSec - prev) < 0.0005) return;
+    const nextStart = followPlayheadViewportStart({
+      currentViewStartSec: viewport.viewStartSec,
+      playheadSec,
+      visibleSec: viewport.visibleSec,
+      totalDurationSec: viewport.safeTotalSec,
+    });
+    if (Math.abs(nextStart - viewport.viewStartSec) > 0.01) {
+      setManualViewStartSec(nextStart);
+    }
+  }, [playheadSec, zoom, viewport.viewStartSec, viewport.visibleSec, viewport.safeTotalSec]);
 
   const rulerHeight = showRuler ? 24 : 0;
   const trackHeight = Math.max(46, Math.min(180, Math.round(trackHeightPx)));
 
+  // Layer 1 (Cached Offscreen Static Layer: Background, Ruler, Grid, Clips, Waveforms/Spectral)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = containerWidth;
+    const height = rulerHeight + Math.max(1, tracks.length) * trackHeight;
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
+
+    let offscreen = offscreenCanvasRef.current;
+    if (!offscreen) {
+      offscreen = document.createElement('canvas');
+      offscreenCanvasRef.current = offscreen;
+    }
+    if (offscreen.width !== targetW || offscreen.height !== targetH) {
+      offscreen.width = targetW;
+      offscreen.height = targetH;
+    }
+
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) return;
+
+    const palette = paletteRef.current;
+    const { visibleSec, viewStartSec } = viewport;
+    const secToX = (sec: number) => ((sec - viewStartSec) / visibleSec) * width;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Base surface
+    ctx.fillStyle = isDarkTheme ? palette.waveBg : palette.surfaceSecondary;
+    ctx.fillRect(0, 0, width, height);
+
+    // 1. Time Ruler & Vertical Grid (0.5px pixel-snapped + collision-free formatted ticks)
+    const ticks = showRuler || showGrid ? computeRulerTicks(viewStartSec, visibleSec, width, 64) : [];
+    if (showRuler) {
+      ctx.fillStyle = isDarkTheme ? palette.waveSurface : palette.borderSubtle;
+      ctx.fillRect(0, 0, width, rulerHeight);
+      const rulerBottomY = Math.floor(rulerHeight) - 0.5;
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, rulerBottomY);
+      ctx.lineTo(width, rulerBottomY);
+      ctx.stroke();
+
+      ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = palette.textMuted;
+      ctx.textAlign = 'left';
+      let lastRulerLabelEndX = -Infinity;
+      for (const tick of ticks) {
+        const lineX = Math.floor(tick.x) + 0.5;
+        ctx.strokeStyle = palette.border;
+        ctx.beginPath();
+        ctx.moveTo(lineX, rulerHeight - 6);
+        ctx.lineTo(lineX, rulerHeight);
+        ctx.stroke();
+
+        const labelX = Math.max(4, tick.x + 4);
+        const labelW = ctx.measureText(tick.label).width;
+        if (labelX > lastRulerLabelEndX + 8 && labelX + labelW <= width - 4) {
+          ctx.fillText(tick.label, labelX, 16);
+          lastRulerLabelEndX = labelX + labelW;
+        }
+      }
+    }
+
+    if (showGrid) {
+      ctx.strokeStyle = palette.waveGrid;
+      ctx.lineWidth = 1;
+      for (const tick of ticks) {
+        const lineX = Math.floor(tick.x) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(lineX, rulerHeight);
+        ctx.lineTo(lineX, height);
+        ctx.stroke();
+      }
+    }
+
+    // 2. Render Each Track & Clipped Audio Regions
+    if (tracks.length === 0 || totalClipsCount === 0) {
+      ctx.fillStyle = palette.textMuted;
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        isFa ? 'فایل صوتی برای نمایش شکل‌موج بارگذاری نشده است' : 'No audio clips loaded on timeline',
+        width / 2,
+        rulerHeight + (height - rulerHeight) / 2 + 4,
+      );
+      ctx.textAlign = 'left';
+    } else {
+      tracks.forEach((track, tIdx) => {
+        const top = rulerHeight + tIdx * trackHeight;
+        const midY = top + trackHeight / 2;
+        const trackAudible = isTrackAudible(track, tracks);
+
+        ctx.fillStyle = isDarkTheme
+          ? tIdx % 2 === 0
+            ? palette.waveBg
+            : palette.waveSurface
+          : tIdx % 2 === 0
+            ? palette.surfaceShell
+            : palette.surfaceSecondary;
+        ctx.fillRect(0, top, width, trackHeight);
+
+        const bottomLineY = Math.floor(top + trackHeight) - 0.5;
+        ctx.strokeStyle = palette.border;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, bottomLineY);
+        ctx.lineTo(width, bottomLineY);
+        ctx.stroke();
+
+        if (showGrid) {
+          const midLineY = Math.floor(midY) + 0.5;
+          ctx.strokeStyle = palette.waveGrid;
+          ctx.beginPath();
+          ctx.moveTo(0, midLineY);
+          ctx.lineTo(width, midLineY);
+          ctx.stroke();
+        }
+
+        for (const clip of track.clips) {
+          const clipStartSec = flicksToSeconds(clip.timelineRange.startFlicks);
+          const clipEndSec = flicksToSeconds(clip.timelineRange.endFlicks);
+          const clipDurationSec = Math.max(0.001, clipEndSec - clipStartSec);
+          if (clipEndSec < viewStartSec || clipStartSec > viewStartSec + visibleSec) continue;
+
+          const x0 = Math.max(0, secToX(clipStartSec));
+          const x1 = Math.min(width, secToX(clipEndSec));
+          const clipW = Math.max(1, x1 - x0);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x0, top, clipW, trackHeight);
+          ctx.clip();
+
+          if (clip.kind === 'room-tone-fill') {
+            ctx.fillStyle = palette.brandSoft;
+            ctx.fillRect(x0, top + 8, clipW, trackHeight - 16);
+            ctx.strokeStyle = palette.waveStroke;
+            ctx.strokeRect(
+              Math.floor(x0) + 0.5,
+              top + 8.5,
+              Math.max(1, clipW - 1),
+              trackHeight - 17,
+            );
+            ctx.fillStyle = palette.accentText;
+            ctx.font = '11px sans-serif';
+            if (clipW > 48) {
+              ctx.fillText('Room Tone', x0 + 6, top + 22);
+            }
+            ctx.restore();
+            continue;
+          }
+
+          if (clipStartSec > 0.02 && x0 > 1 && x0 < width - 1) {
+            ctx.strokeStyle = trackAudible ? palette.waveStroke : colorWithAlpha(palette.textMuted, 0.5);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(Math.floor(x0) + 0.5, top + 6);
+            ctx.lineTo(Math.floor(x0) + 0.5, top + trackHeight - 6);
+            ctx.stroke();
+          }
+
+          const asset = assets[clip.assetId];
+          if (!asset) {
+            ctx.restore();
+            continue;
+          }
+          const sr = asset.nativeSampleRate;
+          const visibleSamples = visibleSec * sr;
+          const samplesPerPixel = visibleSamples / Math.max(1, width);
+          const level = selectPeakLevel(asset.peakPyramid, samplesPerPixel);
+          if (!level) {
+            ctx.restore();
+            continue;
+          }
+
+          const sourceStartSec = flicksToSeconds(clip.sourceStartFlicks);
+          const pcm = pcmSources?.[clip.assetId];
+          const baseStroke = tIdx === 0 ? palette.waveStroke : palette.waveStrokeSecondary;
+          const dimmedStroke = colorWithAlpha(palette.textMuted, clip.muted ? 0.32 : 0.42);
+          const barColor = !trackAudible || clip.muted ? dimmedStroke : baseStroke;
+          const rmsColor =
+            !trackAudible || clip.muted
+              ? colorWithAlpha(palette.textMuted, 0.2)
+              : colorWithAlpha(baseStroke, isDarkTheme ? 0.42 : 0.34);
+
+          const amp = (trackHeight - 18) * 0.5;
+          const pxStart = Math.floor(x0);
+          const pxEnd = Math.ceil(x1);
+
+          if (viewMode === 'spectral' && pcm) {
+            const bands = 10;
+            const bandH = (trackHeight - 12) / bands;
+            const colStep = 3;
+            const alphaMul = trackAudible && !clip.muted ? 1 : 0.38;
+            for (let px = pxStart; px < pxEnd; px += colStep) {
+              const pxSec = viewStartSec + (px / Math.max(1, width)) * visibleSec;
+              const relSecInClip = pxSec - clipStartSec;
+              const gainMul = computeClipVisualGainMultiplier({
+                clip,
+                trackGainDb: track.gainDb,
+                relSecInClip,
+                clipDurationSec,
+              });
+              const srcSec = sourceStartSec + relSecInClip;
+              const centerSample = Math.floor(srcSec * sr);
+              const mags = computeHannSpectralColumn({
+                pcm,
+                centerSample,
+                sampleRate: sr,
+                bands,
+                windowSize: 128,
+              });
+
+              for (let b = 0; b < bands; b++) {
+                const mag = Math.min(1, mags[b] * Math.min(1.4, gainMul));
+                if (mag < 0.03) continue;
+                const bandColor =
+                  mag > 0.65
+                    ? colorWithAlpha(palette.warning, (0.24 + mag * 0.72) * alphaMul)
+                    : mag > 0.35
+                      ? colorWithAlpha(palette.waveStroke, (0.2 + mag * 0.68) * alphaMul)
+                      : colorWithAlpha(palette.waveStrokeSecondary, (0.1 + mag * 0.55) * alphaMul);
+                ctx.fillStyle = bandColor;
+                const bandY = top + trackHeight - 6 - (b + 1) * bandH;
+                ctx.fillRect(px, bandY, colStep, Math.max(1, bandH - 0.5));
+              }
+            }
+          } else {
+            const secPerPx = visibleSec / Math.max(1, width);
+            for (let px = pxStart; px < pxEnd; px++) {
+              const pxSec0 = viewStartSec + (px / Math.max(1, width)) * visibleSec;
+              const pxSec1 = pxSec0 + secPerPx;
+              const relSecInClip = pxSec0 - clipStartSec;
+              const gainMul = computeClipVisualGainMultiplier({
+                clip,
+                trackGainDb: track.gainDb,
+                relSecInClip,
+                clipDurationSec,
+              });
+              const srcSec0 = sourceStartSec + relSecInClip;
+              const srcSec1 = sourceStartSec + (pxSec1 - clipStartSec);
+              const binStart = Math.max(0, Math.floor((srcSec0 * sr) / level.samplesPerBin));
+              const binEnd = Math.min(
+                level.max.length - 1,
+                Math.max(binStart, Math.floor((srcSec1 * sr) / level.samplesPerBin)),
+              );
+              if (binStart >= level.max.length || binEnd < 0) continue;
+
+              let maxV = -Infinity;
+              let minV = Infinity;
+              let rmsV = 0;
+              for (let b = binStart; b <= binEnd; b++) {
+                if (level.max[b] > maxV) maxV = level.max[b];
+                if (level.min[b] < minV) minV = level.min[b];
+                if (level.rms[b] > rmsV) rmsV = level.rms[b];
+              }
+              if (!Number.isFinite(maxV) || !Number.isFinite(minV)) continue;
+
+              const scaledMax = Math.min(1, maxV * gainMul);
+              const scaledMin = Math.max(-1, minV * gainMul);
+              const scaledRms = Math.min(1, rmsV * gainMul);
+
+              const yTop = midY - scaledMax * amp;
+              const yBot = midY - scaledMin * amp;
+              ctx.fillStyle = barColor;
+              ctx.fillRect(px, yTop, 1, Math.max(1, yBot - yTop));
+
+              const rmsH = scaledRms * amp;
+              ctx.fillStyle = rmsColor;
+              ctx.fillRect(px, midY - rmsH, 1, Math.max(1, rmsH * 2));
+            }
+
+            if (viewMode === 'spectral' && !pcm && clipW > 76) {
+              ctx.fillStyle = colorWithAlpha(palette.warning, 0.85);
+              ctx.font = '10px sans-serif';
+              ctx.fillText(isFa ? 'نمای موج (PCM در دسترس نیست)' : 'Wave fallback', x0 + 6, top + 15);
+            }
+          }
+
+          // Fade-In / Fade-Out Envelope Overlay
+          const fadeInSec = Math.max(0, (clip.fadeInMs || 0) / 1000);
+          const fadeOutSec = Math.max(0, (clip.fadeOutMs || 0) / 1000);
+          if (fadeInSec > 0.01) {
+            const fxEnd = Math.min(x1, secToX(clipStartSec + fadeInSec));
+            if (fxEnd > x0 + 2) {
+              ctx.strokeStyle = colorWithAlpha(palette.waveSelection, 0.78);
+              ctx.lineWidth = 1.25;
+              ctx.beginPath();
+              ctx.moveTo(x0, top + trackHeight - 8);
+              ctx.lineTo(fxEnd, top + 8);
+              ctx.stroke();
+            }
+          }
+          if (fadeOutSec > 0.01) {
+            const fxStart = Math.max(x0, secToX(clipEndSec - fadeOutSec));
+            if (x1 > fxStart + 2) {
+              ctx.strokeStyle = colorWithAlpha(palette.waveSelection, 0.78);
+              ctx.lineWidth = 1.25;
+              ctx.beginPath();
+              ctx.moveTo(fxStart, top + 8);
+              ctx.lineTo(x1, top + trackHeight - 8);
+              ctx.stroke();
+            }
+          }
+
+          // Muted clip visual badge
+          if (clip.muted && clipW > 46) {
+            ctx.fillStyle = colorWithAlpha(palette.danger, 0.22);
+            ctx.fillRect(x0 + 4, top + 5, 38, 15);
+            ctx.fillStyle = palette.danger;
+            ctx.font = 'bold 9.5px ui-monospace, monospace';
+            ctx.fillText('MUTE', x0 + 8, top + 16);
+          }
+
+          ctx.restore();
+        }
+      });
+    }
+
+    ctx.restore();
+    staticSignatureRef.current = `${width}x${height}x${dpr}@${viewStartSec.toFixed(4)}/${visibleSec.toFixed(4)}/${themeRevision}`;
+  }, [
+    tracks,
+    assets,
+    pcmSources,
+    totalClipsCount,
+    viewport.viewStartSec,
+    viewport.visibleSec,
+    containerWidth,
+    viewMode,
+    showGrid,
+    showRuler,
+    rulerHeight,
+    trackHeight,
+    isDarkTheme,
+    themeRevision,
+    isFa,
+  ]);
+
+  // Layer 2 (Lightweight Interactive Overlay: Blits cached offscreen waveform, draws suggestions, selection, markers & playhead)
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const offscreen = offscreenCanvasRef.current;
+    if (!canvas || !offscreen) return;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = containerWidth;
     const height = rulerHeight + Math.max(1, tracks.length) * trackHeight;
+    const targetW = Math.floor(width * dpr);
+    const targetH = Math.floor(height * dpr);
 
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(offscreen, 0, 0);
     ctx.scale(dpr, dpr);
 
-    const palette = readCanvasThemePalette();
-
-    // Theme-Adaptive Studio Waveform Surface derived from centralized CSS tokens (AUD-13)
-    ctx.fillStyle = isDarkTheme ? palette.waveBg : palette.surfaceSecondary;
-    ctx.fillRect(0, 0, width, height);
-
-    const safeTotalSec = Math.max(0.5, totalDurationSec);
-    const visibleSec = safeTotalSec / Math.max(1, zoom);
-    const viewStartSec = Math.max(
-      0,
-      Math.min(safeTotalSec - visibleSec, playheadSec - visibleSec * 0.35),
-    );
+    const palette = paletteRef.current;
+    const { visibleSec, viewStartSec } = viewport;
     const secToX = (sec: number) => ((sec - viewStartSec) / visibleSec) * width;
 
-    // 1. Time Ruler
-    if (showRuler) {
-      ctx.fillStyle = isDarkTheme ? palette.waveSurface : palette.borderSubtle;
-      ctx.fillRect(0, 0, width, rulerHeight);
-      ctx.strokeStyle = palette.border;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, rulerHeight);
-      ctx.lineTo(width, rulerHeight);
-      ctx.stroke();
-
-      const tickStep = visibleSec <= 4 ? 0.5 : visibleSec <= 15 ? 1 : visibleSec <= 60 ? 5 : 10;
-      ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = palette.textMuted;
-      for (
-        let t = Math.ceil(viewStartSec / tickStep) * tickStep;
-        t <= viewStartSec + visibleSec;
-        t += tickStep
-      ) {
-        const x = secToX(t);
-        ctx.strokeStyle = palette.border;
-        ctx.beginPath();
-        ctx.moveTo(x, rulerHeight - 6);
-        ctx.lineTo(x, rulerHeight);
-        ctx.stroke();
-        ctx.fillText(`${t.toFixed(tickStep < 1 ? 1 : 0)}s`, x + 4, 16);
-
-        if (showGrid) {
-          ctx.strokeStyle = palette.waveGrid;
-          ctx.beginPath();
-          ctx.moveTo(x, rulerHeight);
-          ctx.lineTo(x, height);
-          ctx.stroke();
-        }
-      }
-    }
-
-    // 2. Render Each Track
+    // 3. Pending Smart Suggestion Edit Regions & Active Selection Overlay
     tracks.forEach((track, tIdx) => {
       const top = rulerHeight + tIdx * trackHeight;
-      const midY = top + trackHeight / 2;
 
-      ctx.fillStyle = isDarkTheme
-        ? tIdx % 2 === 0
-          ? palette.waveBg
-          : palette.waveSurface
-        : tIdx % 2 === 0
-          ? palette.surfaceShell
-          : palette.surfaceSecondary;
-      ctx.fillRect(0, top, width, trackHeight);
-
-      ctx.strokeStyle = palette.border;
-      ctx.beginPath();
-      ctx.moveTo(0, top + trackHeight);
-      ctx.lineTo(width, top + trackHeight);
-      ctx.stroke();
-
-      if (showGrid) {
-        ctx.strokeStyle = palette.waveGrid;
-        ctx.beginPath();
-        ctx.moveTo(0, midY);
-        ctx.lineTo(width, midY);
-        ctx.stroke();
-      }
-
-      for (const clip of track.clips) {
-        const clipStartSec = flicksToSeconds(clip.timelineRange.startFlicks);
-        const clipEndSec = flicksToSeconds(clip.timelineRange.endFlicks);
-        if (clipEndSec < viewStartSec || clipStartSec > viewStartSec + visibleSec) continue;
-
-        const x0 = Math.max(0, secToX(clipStartSec));
-        const x1 = Math.min(width, secToX(clipEndSec));
-        const clipW = Math.max(1, x1 - x0);
-
-        if (clip.kind === 'room-tone-fill') {
-          ctx.fillStyle = palette.brandSoft;
-          ctx.fillRect(x0, top + 8, clipW, trackHeight - 16);
-          ctx.strokeStyle = palette.waveStroke;
-          ctx.strokeRect(x0 + 0.5, top + 8.5, Math.max(1, clipW - 1), trackHeight - 17);
-          ctx.fillStyle = palette.accentText;
-          ctx.font = '11px sans-serif';
-          if (clipW > 48) {
-            ctx.fillText('Room Tone', x0 + 6, top + 22);
-          }
-          continue;
-        }
-
-        if (clipStartSec > 0.02 && x0 > 1 && x0 < width - 1) {
-          ctx.strokeStyle = palette.waveStroke;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(x0, top + 6);
-          ctx.lineTo(x0, top + trackHeight - 6);
-          ctx.stroke();
-        }
-
-        const asset = assets[clip.assetId];
-        if (!asset) continue;
-        const sr = asset.nativeSampleRate;
-        const visibleSamples = visibleSec * sr;
-        const samplesPerPixel = visibleSamples / width;
-        const level = selectPeakLevel(asset.peakPyramid, samplesPerPixel);
-        if (!level) continue;
-
-        const sourceStartSec = flicksToSeconds(clip.sourceStartFlicks);
-        const pcm = pcmSources?.[clip.assetId];
-        const barColor = track.muted
-          ? 'rgba(100, 116, 139, 0.45)'
-          : tIdx === 0
-            ? palette.waveStroke
-            : palette.waveStrokeSecondary;
-        const rmsColor = track.muted
-          ? 'rgba(100, 116, 139, 0.25)'
-          : tIdx === 0
-            ? isDarkTheme
-              ? 'rgba(52, 211, 183, 0.42)'
-              : 'rgba(15, 118, 110, 0.34)'
-            : isDarkTheme
-              ? 'rgba(56, 189, 248, 0.34)'
-              : 'rgba(2, 132, 199, 0.28)';
-
-        const amp = (trackHeight - 18) * 0.5;
-        const pxStart = Math.floor(x0);
-        const pxEnd = Math.ceil(x1);
-
-        if (viewMode === 'spectral' && pcm) {
-          const bands = 8;
-          const bandH = (trackHeight - 12) / bands;
-          const colStep = 3;
-          for (let px = pxStart; px < pxEnd; px += colStep) {
-            const pxSec = viewStartSec + (px / width) * visibleSec;
-            const srcSec = sourceStartSec + (pxSec - clipStartSec);
-            const centerSample = Math.floor(srcSec * sr);
-            const win = 128;
-            if (centerSample < 0 || centerSample + win >= pcm.length) continue;
-
-            for (let b = 0; b < bands; b++) {
-              const hz = 160 * Math.pow(6400 / 160, b / (bands - 1));
-              const w = (2 * Math.PI * hz) / sr;
-              let re = 0;
-              let im = 0;
-              for (let n = 0; n < win; n += 2) {
-                const s = pcm[centerSample + n];
-                re += s * Math.cos(w * n);
-                im += s * Math.sin(w * n);
-              }
-              const mag = Math.min(1, Math.log1p(Math.sqrt(re * re + im * im) * 0.8) / 2.6);
-              const hue =
-                mag > 0.65
-                  ? `rgba(229, 161, 59, ${0.22 + mag * 0.75})`
-                  : mag > 0.35
-                    ? `rgba(67, 199, 167, ${0.18 + mag * 0.7})`
-                    : `rgba(56, 189, 248, ${0.08 + mag * 0.55})`;
-              ctx.fillStyle = hue;
-              const bandY = top + trackHeight - 6 - (b + 1) * bandH;
-              ctx.fillRect(px, bandY, colStep, bandH - 0.5);
-            }
-          }
-        } else {
-          const secPerPx = visibleSec / Math.max(1, width);
-          for (let px = pxStart; px < pxEnd; px++) {
-            const pxSec0 = viewStartSec + (px / width) * visibleSec;
-            const pxSec1 = pxSec0 + secPerPx;
-            const srcSec0 = sourceStartSec + (pxSec0 - clipStartSec);
-            const srcSec1 = sourceStartSec + (pxSec1 - clipStartSec);
-            const binStart = Math.max(0, Math.floor((srcSec0 * sr) / level.samplesPerBin));
-            const binEnd = Math.min(
-              level.max.length - 1,
-              Math.max(binStart, Math.floor((srcSec1 * sr) / level.samplesPerBin)),
-            );
-            if (binStart >= level.max.length || binEnd < 0) continue;
-
-            let maxV = -Infinity;
-            let minV = Infinity;
-            let rmsV = 0;
-            for (let b = binStart; b <= binEnd; b++) {
-              if (level.max[b] > maxV) maxV = level.max[b];
-              if (level.min[b] < minV) minV = level.min[b];
-              if (level.rms[b] > rmsV) rmsV = level.rms[b];
-            }
-            if (!Number.isFinite(maxV) || !Number.isFinite(minV)) continue;
-
-            const yTop = midY - maxV * amp;
-            const yBot = midY - minV * amp;
-            ctx.fillStyle = barColor;
-            ctx.fillRect(px, yTop, 1, Math.max(1, yBot - yTop));
-
-            const rmsH = rmsV * amp;
-            ctx.fillStyle = rmsColor;
-            ctx.fillRect(px, midY - rmsH, 1, Math.max(1, rmsH * 2));
-          }
-        }
-      }
-
-      // 3. Pending Smart Suggestion Edit Region Overlays
       if (showEditRegions) {
         for (const rec of recommendations) {
           if (rec.trackId !== track.id || rec.status !== 'Pending') continue;
@@ -411,20 +652,16 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
           const isSelected = rec.id === selectedRecId;
           const isWarning = rec.boundary.trailingEzafeRisk;
-          ctx.fillStyle = isWarning
-            ? 'rgba(216, 93, 101, 0.24)'
-            : isSelected
-              ? 'rgba(229, 161, 59, 0.30)'
-              : 'rgba(229, 161, 59, 0.14)';
+          const baseColor = isWarning ? palette.danger : palette.warning;
+          ctx.fillStyle = colorWithAlpha(baseColor, isWarning ? 0.24 : isSelected ? 0.3 : 0.14);
           ctx.fillRect(rx0, top + 4, Math.max(2, rx1 - rx0), trackHeight - 8);
 
-          ctx.strokeStyle = isWarning ? '#D85D65' : '#E5A13B';
+          ctx.strokeStyle = baseColor;
           ctx.lineWidth = isSelected ? 1.8 : 1;
           ctx.strokeRect(rx0, top + 4, Math.max(2, rx1 - rx0), trackHeight - 8);
         }
       }
 
-      // 3b. Active Selection Overlay (Amber Accent)
       if (
         selectedRangeSec &&
         (selectedRangeSec.scope === 'all' || selectedRangeSec.trackId === track.id)
@@ -432,54 +669,78 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         const sx0 = secToX(selectedRangeSec.startSec);
         const sx1 = secToX(selectedRangeSec.endSec);
         if (sx1 >= 0 && sx0 <= width) {
-          ctx.fillStyle = 'rgba(229, 161, 59, 0.22)';
+          ctx.fillStyle = colorWithAlpha(palette.waveSelection, 0.22);
           ctx.fillRect(sx0, top + 1, Math.max(2, sx1 - sx0), trackHeight - 2);
-          ctx.strokeStyle = '#E5A13B';
+          ctx.strokeStyle = palette.waveSelection;
           ctx.lineWidth = 1.5;
           ctx.strokeRect(sx0, top + 1, Math.max(2, sx1 - sx0), trackHeight - 2);
 
           // Left & Right trim handles
-          ctx.fillStyle = '#F6C26B';
+          ctx.fillStyle = palette.waveSelection;
           ctx.fillRect(sx0 - 2, top + 2, 4, trackHeight - 4);
           ctx.fillRect(sx1 - 2, top + 2, 4, trackHeight - 4);
         }
       }
     });
 
-    // 3c. Markers Overlay
+    // 3c. Markers Overlay with Collision-Free Label Chips
     if (showMarkers && markers.length > 0) {
-      for (const m of markers) {
+      let lastLabelEndX = -Infinity;
+      const sortedMarkers = [...markers].sort((a, b) => a.startSec - b.startSec);
+      ctx.font = '10.5px sans-serif';
+      for (const m of sortedMarkers) {
         const mx = secToX(m.startSec);
         if (mx < 0 || mx > width) continue;
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+        const snappedX = Math.floor(mx) + 0.5;
+        ctx.strokeStyle = colorWithAlpha(palette.waveStrokeSecondary, 0.8);
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.moveTo(mx, rulerHeight);
-        ctx.lineTo(mx, height);
+        ctx.moveTo(snappedX, rulerHeight);
+        ctx.lineTo(snappedX, height);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.fillStyle = '#38BDF8';
+        ctx.fillStyle = palette.waveStrokeSecondary;
         ctx.fillRect(mx - 3, Math.max(0, rulerHeight - 8), 6, 6);
+
+        if (m.label && mx >= lastLabelEndX + 4) {
+          const textW = Math.min(110, ctx.measureText(m.label).width);
+          const chipW = textW + 8;
+          const chipX = Math.min(width - chipW - 2, mx + 4);
+          const chipY = rulerHeight + 3;
+          ctx.fillStyle = colorWithAlpha(
+            isDarkTheme ? palette.waveSurface : palette.surface,
+            0.88,
+          );
+          ctx.fillRect(chipX, chipY, chipW, 15);
+          ctx.strokeStyle = colorWithAlpha(palette.waveStrokeSecondary, 0.55);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(Math.floor(chipX) + 0.5, chipY + 0.5, chipW, 15);
+          ctx.fillStyle = palette.text;
+          ctx.fillText(m.label, chipX + 4, chipY + 11, 102);
+          lastLabelEndX = chipX + chipW;
+        }
       }
     }
 
-    // 4. Crisp High-Contrast Playhead
+    // 4. Crisp High-Contrast Playhead (Clamped Triangle at t=0 so left half never clips)
     const playX = secToX(playheadSec);
-    if (playX >= 0 && playX <= width) {
-      ctx.strokeStyle = isDarkTheme ? '#FFFFFF' : '#0F172A';
+    if (playX >= -1 && playX <= width + 1) {
+      const clampedPlayX = Math.max(0.5, Math.min(width - 0.5, playX));
+      ctx.strokeStyle = isDarkTheme ? palette.text : palette.wavePlayhead;
       ctx.lineWidth = 1.75;
       ctx.beginPath();
-      ctx.moveTo(playX, 0);
-      ctx.lineTo(playX, height);
+      ctx.moveTo(clampedPlayX, 0);
+      ctx.lineTo(clampedPlayX, height);
       ctx.stroke();
 
-      ctx.fillStyle = isDarkTheme ? '#E5A13B' : '#0D9488';
+      const triX = Math.max(5.5, Math.min(width - 5.5, clampedPlayX));
+      ctx.fillStyle = palette.wavePlayhead;
       ctx.beginPath();
-      ctx.moveTo(playX - 5.5, 0);
-      ctx.lineTo(playX + 5.5, 0);
-      ctx.lineTo(playX, 9);
+      ctx.moveTo(triX - 5.5, 0);
+      ctx.lineTo(triX + 5.5, 0);
+      ctx.lineTo(triX, 9);
       ctx.closePath();
       ctx.fill();
     }
@@ -489,13 +750,13 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     tracks,
     assets,
     pcmSources,
+    totalClipsCount,
     recommendations,
     selectedRecId,
     playheadSec,
-    totalDurationSec,
-    zoom,
+    viewport.viewStartSec,
+    viewport.visibleSec,
     containerWidth,
-    detectedSyncOffsetMs,
     selectedRangeSec,
     viewMode,
     showGrid,
@@ -506,6 +767,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     rulerHeight,
     trackHeight,
     isDarkTheme,
+    themeRevision,
   ]);
 
   const clientXToTimelineSec = (clientX: number): number => {
@@ -514,13 +776,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const rect = canvas.getBoundingClientRect();
     const safeWidth = Math.max(1, rect.width);
     const x = clientX - rect.left;
-    const safeTotalSec = Math.max(0.5, totalDurationSec);
-    const visibleSec = safeTotalSec / Math.max(1, zoom);
-    const viewStartSec = Math.max(
+    return Math.max(
       0,
-      Math.min(safeTotalSec - visibleSec, playheadSec - visibleSec * 0.35),
+      Math.min(viewport.safeTotalSec, viewport.viewStartSec + (x / safeWidth) * viewport.visibleSec),
     );
-    return Math.max(0, Math.min(safeTotalSec, viewStartSec + (x / safeWidth) * visibleSec));
   };
 
   const clientYToTrackId = (clientY: number): string => {
@@ -532,14 +791,38 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     return tracks[trackIdx]?.id ?? tracks[0]?.id ?? 'track-host';
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const seekFromCanvas = (sec: number) => {
+    suppressAutoFollowRef.current = true;
+    onSeekSec(sec);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const canvas = canvasRef.current;
+    if (canvas && canvas.setPointerCapture) {
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer already inactive
+      }
+    }
+
+    const rect = canvas?.getBoundingClientRect();
+    const pointerX = rect ? e.clientX - rect.left : 0;
+    const widthPx = rect ? Math.max(1, rect.width) : containerWidth;
     const sec = clientXToTimelineSec(e.clientX);
     const trackId = clientYToTrackId(e.clientY);
 
     if (selectedRangeSec) {
-      const safeTotal = Math.max(0.5, totalDurationSec);
-      const handleToleranceSec = Math.max(0.06, (safeTotal / Math.max(1, zoom)) * 0.014);
-      if (Math.abs(sec - selectedRangeSec.startSec) <= handleToleranceSec) {
+      const hitHandle = hitTestSelectionTrimHandle({
+        pointerX,
+        selectedRangeSec,
+        viewStartSec: viewport.viewStartSec,
+        visibleSec: viewport.visibleSec,
+        widthPx,
+        tolerancePx: 7,
+      });
+      if (hitHandle === 'start') {
         dragModeRef.current = {
           kind: 'resize-start',
           fixedEndSec: selectedRangeSec.endSec,
@@ -548,7 +831,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         };
         return;
       }
-      if (Math.abs(sec - selectedRangeSec.endSec) <= handleToleranceSec) {
+      if (hitHandle === 'end') {
         dragModeRef.current = {
           kind: 'resize-end',
           fixedStartSec: selectedRangeSec.startSec,
@@ -559,20 +842,46 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       }
     }
 
-    dragModeRef.current = { kind: 'new', sec, trackId, scope: effectiveSelectionScope };
+    dragModeRef.current = {
+      kind: 'new',
+      sec,
+      startClientX: e.clientX,
+      movedEnough: false,
+      trackId,
+      scope: effectiveSelectionScope,
+    };
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const mode = dragModeRef.current;
-    if (!mode) return;
-    if ((e.buttons & 1) === 0) {
+    if (!mode) {
+      if (selectedRangeSec && canvasRef.current) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const hitHandle = hitTestSelectionTrimHandle({
+          pointerX: e.clientX - rect.left,
+          selectedRangeSec,
+          viewStartSec: viewport.viewStartSec,
+          visibleSec: viewport.visibleSec,
+          widthPx: Math.max(1, rect.width),
+          tolerancePx: 7,
+        });
+        const nextCursor = hitHandle ? 'ew-resize' : 'crosshair';
+        if (nextCursor !== hoverCursor) setHoverCursor(nextCursor);
+      } else if (hoverCursor !== 'crosshair') {
+        setHoverCursor('crosshair');
+      }
+      return;
+    }
+
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
       dragModeRef.current = null;
       return;
     }
+
     const curSec = clientXToTimelineSec(e.clientX);
 
     if (mode.kind === 'resize-start') {
-      const startSec = Math.max(0, Math.min(mode.fixedEndSec - 0.05, curSec));
+      const startSec = Math.max(0, Math.min(mode.fixedEndSec - 0.04, curSec));
       setSelectedRangeSec({
         startSec,
         endSec: mode.fixedEndSec,
@@ -583,7 +892,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
 
     if (mode.kind === 'resize-end') {
-      const endSec = Math.min(totalDurationSec, Math.max(mode.fixedStartSec + 0.05, curSec));
+      const endSec = Math.min(viewport.safeTotalSec, Math.max(mode.fixedStartSec + 0.04, curSec));
       setSelectedRangeSec({
         startSec: mode.fixedStartSec,
         endSec,
@@ -593,8 +902,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       return;
     }
 
-    const delta = Math.abs(curSec - mode.sec);
-    if (delta >= 0.06) {
+    if (Math.abs(e.clientX - mode.startClientX) >= 4) {
+      mode.movedEnough = true;
       setSelectedRangeSec({
         startSec: Math.min(mode.sec, curSec),
         endSec: Math.max(mode.sec, curSec),
@@ -604,24 +913,35 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
   };
 
-  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (canvas && canvas.hasPointerCapture?.(e.pointerId)) {
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    }
+
     const mode = dragModeRef.current;
     dragModeRef.current = null;
     const clickedSec = clientXToTimelineSec(e.clientX);
 
     if (mode && (mode.kind === 'resize-start' || mode.kind === 'resize-end')) return;
 
-    if (mode && mode.kind === 'new' && Math.abs(clickedSec - mode.sec) >= 0.06) {
+    if (mode && mode.kind === 'new' && mode.movedEnough) {
       const lo = Math.min(mode.sec, clickedSec);
       const hi = Math.max(mode.sec, clickedSec);
-      setSelectedRangeSec({
-        startSec: lo,
-        endSec: hi,
-        trackId: mode.trackId,
-        scope: mode.scope,
-      });
-      onSeekSec(lo);
-      return;
+      if (hi - lo >= 0.02) {
+        setSelectedRangeSec({
+          startSec: lo,
+          endSec: hi,
+          trackId: mode.trackId,
+          scope: mode.scope,
+        });
+        seekFromCanvas(lo);
+        return;
+      }
     }
 
     const clickedTrackId = clientYToTrackId(e.clientY);
@@ -635,9 +955,16 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     );
     if (hitRec) {
       onSelectRecommendation(hitRec.id);
+    } else if (selectedRangeSec) {
+      // Plain click outside selection handles clears stale selection cleanly
+      setSelectedRangeSec(null);
     }
 
-    onSeekSec(clickedSec);
+    seekFromCanvas(clickedSec);
+  };
+
+  const handlePointerCancel = () => {
+    dragModeRef.current = null;
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -662,11 +989,36 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   };
 
   const handleWheelZoom = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!e.ctrlKey && !e.altKey && !e.metaKey) return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.25 : 0.8;
-    const nextZoom = Math.max(1, Math.min(12, Number((zoom * factor).toFixed(2))));
-    onZoomChange(nextZoom);
+    const canvas = canvasRef.current;
+    if (e.ctrlKey || e.altKey || e.metaKey) {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.25 : 0.8;
+      const nextZoom = Math.max(1, Math.min(12, Number((zoom * factor).toFixed(2))));
+      const rect = canvas?.getBoundingClientRect();
+      const anchorRatio =
+        rect && rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
+      const nextStart = computeCursorAnchoredZoomViewStart({
+        oldViewStartSec: viewport.viewStartSec,
+        oldZoom: zoom,
+        nextZoom,
+        anchorRatio,
+        totalDurationSec: viewport.safeTotalSec,
+      });
+      setManualViewStartSec(nextStart);
+      onZoomChange(nextZoom);
+      return;
+    }
+
+    if (zoom > 1.001 && (Math.abs(e.deltaX) > 1 || e.shiftKey)) {
+      e.preventDefault();
+      const deltaPx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const deltaSec = (deltaPx / Math.max(200, containerWidth)) * viewport.visibleSec;
+      const nextStart = Math.max(
+        0,
+        Math.min(viewport.maxViewStartSec, viewport.viewStartSec + deltaSec),
+      );
+      setManualViewStartSec(nextStart);
+    }
   };
 
   const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
@@ -674,7 +1026,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
       const dir = e.key === 'ArrowRight' ? 1 : -1;
-      const nextSec = Math.max(0, Math.min(totalDurationSec, playheadSec + dir * step));
+      const nextSec = Math.max(0, Math.min(viewport.safeTotalSec, playheadSec + dir * step));
       if (e.shiftKey) {
         const baseStart = selectedRangeSec ? selectedRangeSec.startSec : playheadSec;
         const lo = Math.min(baseStart, nextSec);
@@ -689,6 +1041,51 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         }
       }
       onSeekSec(nextSec);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setManualViewStartSec(0);
+      seekFromCanvas(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setManualViewStartSec(viewport.maxViewStartSec);
+      seekFromCanvas(viewport.safeTotalSec);
+    } else if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      const nextZoom = Math.min(12, Number((zoom * 1.5).toFixed(2)));
+      const anchorRatio =
+        viewport.visibleSec > 0
+          ? Math.max(0, Math.min(1, (playheadSec - viewport.viewStartSec) / viewport.visibleSec))
+          : 0.5;
+      setManualViewStartSec(
+        computeCursorAnchoredZoomViewStart({
+          oldViewStartSec: viewport.viewStartSec,
+          oldZoom: zoom,
+          nextZoom,
+          anchorRatio,
+          totalDurationSec: viewport.safeTotalSec,
+        }),
+      );
+      onZoomChange(nextZoom);
+    } else if (e.key === '-') {
+      e.preventDefault();
+      const nextZoom = Math.max(1, Number((zoom / 1.5).toFixed(2)));
+      const anchorRatio =
+        viewport.visibleSec > 0
+          ? Math.max(0, Math.min(1, (playheadSec - viewport.viewStartSec) / viewport.visibleSec))
+          : 0.5;
+      setManualViewStartSec(
+        computeCursorAnchoredZoomViewStart({
+          oldViewStartSec: viewport.viewStartSec,
+          oldZoom: zoom,
+          nextZoom,
+          anchorRatio,
+          totalDurationSec: viewport.safeTotalSec,
+        }),
+      );
+      onZoomChange(nextZoom);
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedRangeSec && onCutWaveformRange) {
+      e.preventDefault();
+      handleExecuteWaveformRangeCut('sync-locked-ripple-cut');
     } else if (e.key === 'Escape' && selectedRangeSec) {
       e.preventDefault();
       setSelectedRangeSec(null);
@@ -696,7 +1093,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   };
 
   const handleSelectWindowAroundPlayhead = () => {
-    const safeTotal = Math.max(0.5, totalDurationSec);
+    const safeTotal = viewport.safeTotalSec;
     const center = Math.min(safeTotal - 0.25, Math.max(0.25, playheadSec || 1.2));
     const startSec = Math.max(0, center - 0.35);
     const endSec = Math.min(safeTotal, center + 0.35);
@@ -727,8 +1124,16 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   const handleZoomToSelection = () => {
     if (!selectedRangeSec) return;
     const len = Math.max(0.25, selectedRangeSec.endSec - selectedRangeSec.startSec);
-    const nextZoom = Math.max(1, Math.min(12, totalDurationSec / (len * 1.4)));
-    onSeekSec(selectedRangeSec.startSec + len * 0.35);
+    const nextZoom = Math.max(1, Math.min(12, Number((viewport.safeTotalSec / (len * 1.4)).toFixed(2))));
+    const nextVisible = viewport.safeTotalSec / nextZoom;
+    const maxStart = Math.max(0, viewport.safeTotalSec - nextVisible);
+    const desiredStart = Math.max(
+      0,
+      Math.min(maxStart, selectedRangeSec.startSec - len * 0.2),
+    );
+    setManualViewStartSec(desiredStart);
+    suppressAutoFollowRef.current = true;
+    onSeekSec(selectedRangeSec.startSec);
     onZoomChange(nextZoom);
   };
 
@@ -744,7 +1149,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       className="border-b border-[var(--avp-border)] bg-[var(--avp-surface)] shrink-0 overflow-hidden"
     >
       {/* Responsive Single-Line / Tablet-Safe Timeline Toolbar — 3 Segmented Studio Clusters */}
-      <div className="min-h-[36px] flex flex-wrap xl:flex-nowrap items-center justify-between gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 xl:py-0 border-b border-[var(--avp-border)] bg-[var(--avp-surface)]">
+      <div className="min-h-[36px] flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 2xl:py-0 border-b border-[var(--avp-border)] bg-[var(--avp-surface)]">
         {/* Cluster 1 (Right/Start): Timeline Identity + Unified Sync & Drift Capsule */}
         <div className="flex items-center gap-1.5 sm:gap-2 text-xs min-w-0 shrink-0">
           <span className="font-bold text-[12px] sm:text-[12.5px] text-[var(--avp-text)] whitespace-nowrap">
@@ -1268,20 +1673,90 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           })}
         </div>
 
-        <div ref={containerRef} className="w-full overflow-hidden select-none bg-[var(--avp-wave-bg)]">
+        <div
+          ref={containerRef}
+          className={`w-full overflow-hidden select-none ${
+            isDarkTheme ? 'bg-[var(--avp-wave-bg)]' : 'bg-[var(--avp-surface-secondary)]'
+          }`}
+        >
           <canvas
             ref={canvasRef}
             tabIndex={0}
+            role="slider"
+            aria-valuemin={0}
+            aria-valuemax={Number(viewport.safeTotalSec.toFixed(2))}
+            aria-valuenow={Number(Math.max(0, Math.min(viewport.safeTotalSec, playheadSec)).toFixed(2))}
+            aria-valuetext={
+              isFa
+                ? `${formatRulerTimeLabel(playheadSec, true)} از ${formatRulerTimeLabel(viewport.safeTotalSec, true)}`
+                : `${formatRulerTimeLabel(playheadSec, true)} of ${formatRulerTimeLabel(viewport.safeTotalSec, true)}`
+            }
             data-testid="waveform-canvas"
             aria-label={isFa ? 'بوم شکل‌موج صوتی تعاملی' : 'Interactive audio waveform canvas'}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
             onDoubleClick={handleDoubleClick}
             onWheel={handleWheelZoom}
             onKeyDown={handleCanvasKeyDown}
-            className="block w-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--avp-accent)]"
+            className={`block w-full touch-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--avp-accent)] ${
+              hoverCursor === 'ew-resize' ? 'cursor-ew-resize' : 'cursor-crosshair'
+            }`}
           />
+          {zoom > 1.05 && (
+            <div
+              role="scrollbar"
+              aria-controls="waveform-canvas"
+              aria-orientation="horizontal"
+              aria-label={isFa ? 'جابجایی افقی در تایملاین بزرگ‌نمایی‌شده' : 'Zoomed timeline pan bar'}
+              aria-valuemin={0}
+              aria-valuemax={Number(viewport.maxViewStartSec.toFixed(2))}
+              aria-valuenow={Number(viewport.viewStartSec.toFixed(2))}
+              data-testid="waveform-overview-scrollbar"
+              onPointerDown={(e) => {
+                const el = e.currentTarget;
+                el.setPointerCapture?.(e.pointerId);
+                overviewPanRef.current = { active: true, pointerId: e.pointerId };
+                const rect = el.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                const targetStart = Math.max(
+                  0,
+                  Math.min(viewport.maxViewStartSec, ratio * viewport.safeTotalSec - viewport.visibleSec * 0.5),
+                );
+                setManualViewStartSec(targetStart);
+              }}
+              onPointerMove={(e) => {
+                if (!overviewPanRef.current.active) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                const targetStart = Math.max(
+                  0,
+                  Math.min(viewport.maxViewStartSec, ratio * viewport.safeTotalSec - viewport.visibleSec * 0.5),
+                );
+                setManualViewStartSec(targetStart);
+              }}
+              onPointerUp={(e) => {
+                overviewPanRef.current = { active: false, pointerId: null };
+                if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                  try {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore
+                  }
+                }
+              }}
+              className="relative h-3 w-full border-t border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] cursor-grab active:cursor-grabbing touch-none"
+            >
+              <div
+                style={{
+                  left: `${(viewport.viewStartSec / viewport.safeTotalSec) * 100}%`,
+                  width: `${Math.max(4, (viewport.visibleSec / viewport.safeTotalSec) * 100)}%`,
+                }}
+                className="absolute top-0.5 bottom-0.5 rounded-sm bg-[var(--avp-accent)]/55 hover:bg-[var(--avp-accent)]/80 transition-colors"
+              />
+            </div>
+          )}
         </div>
       </div>
     </section>

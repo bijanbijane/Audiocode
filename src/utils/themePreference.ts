@@ -1,8 +1,8 @@
 /**
- * AVAPARDAZ — Light-First Theme & Visual Accessibility Document Applier
+ * AVAPARDAZ — Dark-First Theme & Visual Accessibility Document Applier
  *
- * Non-negotiable policy:
- * - First launch ALWAYS defaults to 'light' (never auto-switching to dark from OS).
+ * Policy:
+ * - First launch defaults to 'dark' (never auto-switching away from dark unless user chooses).
  * - Explicit user choice is persisted in localStorage under 'avapardaz_theme_v1'.
  * - Optional 'system' mode is ONLY honored if the user explicitly selected 'system' in Settings.
  */
@@ -39,19 +39,19 @@ export function isValidThemeChoice(value: unknown): value is ThemeChoice {
 }
 
 /**
- * Loads stored theme preference. Defaults strictly to 'light' on first launch
+ * Loads stored theme preference. Defaults strictly to 'dark' on first launch
  * or when storage is unavailable/corrupted.
  */
 export function loadStoredThemeChoice(storage?: StorageLike | null): ThemeChoice {
   const store = getSafeStorage(storage);
-  if (!store) return 'light';
+  if (!store) return 'dark';
   try {
     const raw = store.getItem(THEME_STORAGE_KEY);
     if (isValidThemeChoice(raw)) return raw;
   } catch {
     // Ignore storage read failures
   }
-  return 'light';
+  return 'dark';
 }
 
 export function resolveEffectiveTheme(

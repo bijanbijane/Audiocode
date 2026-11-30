@@ -21,13 +21,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { ingestAudioBufferToCanonical16kMonoAsync } from '../asr-core/CoreAudioIngestion';
 import { detectTextLanguageTag } from '../asr-core/CoreNormalizationAndLanguage';
-import { normalizePersianTextDeterministic } from './ShahabContracts';
 import { normalizeCanonicalPersianUtterance } from './core/ShahabCorePersianNormalizer';
 import { resolveDefaultShahabModelDir } from './ShahabModelStore';
 import { buildPersianLexicalRepresentation } from './ShahabPersianMemoryAndContext';
 import {
   decodeWavToMono16k,
+  profileAudioSignal,
+  SHAHABComputeBudgetController,
+  SHAHABDecodeRiskEstimator,
   SHAHABFrozenModelAdapter,
+  SHAHABRecurrentListeningController,
   type ShahabDecodePolicyId,
   type ShahabDecodedHypothesis,
   type ShahabHotwordBiasMap,
@@ -36,7 +39,7 @@ import {
   DEFAULT_SHAHAB_CHUNK_SEC,
   DEFAULT_SHAHAB_OVERLAP_SEC,
   mergeChunkedTranscriptWords,
-  planAudioChunks,
+  planVadAwareAudioChunks,
   type ChunkWordBucket,
 } from '../asr-core/ShahabChunkMerger';
 import type {
@@ -221,7 +224,7 @@ export function projectBpeEmissionsToTimedWords(params: {
     const naturalEnd = Math.max(item.lastEmitSec + 0.08, startSec + 0.08);
     const endSec = Math.max(
       startSec + 0.04,
-      Math.min(maxEndSec, nextStart > startSec + 0.04 ? Math.min(nextStart, naturalEnd + 0.25) : naturalEnd),
+      Math.min(maxEndSec, nextStart > startSec + 0.04 ? Math.min(nextStart, naturalEnd + 0.08) : naturalEnd),
     );
     out.push({ rawText: wordText, startSec, endSec });
   }
@@ -268,7 +271,7 @@ function buildMonotonicSampleBoundedTokens(params: {
       continue;
     }
 
-    const norm = normalizePersianTextDeterministic(w.rawText).normalized || w.rawText;
+    const norm = normalizeCanonicalPersianUtterance(w.rawText) || w.rawText;
     tokens.push({
       tokenId: `shahab_tok_${i}`,
       rawText: w.rawText,
@@ -844,7 +847,12 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
           );
 
           const adapter = await this.ensureAdapterReady();
-          const policyId: ShahabDecodePolicyId = request.decodePolicy ?? 'BALANCED';
+          const audioProfile = profileAudioSignal(pcm16k, 16000);
+          const policyId: ShahabDecodePolicyId =
+            request.decodePolicy ??
+            (audioProfile.recommendedPolicy === 'SPEED' && audioProfile.speechActivityRatio > 0
+              ? 'BALANCED'
+              : audioProfile.recommendedPolicy);
           const policy = adapter.policyManager.getPolicy(policyId);
           const vocab = adapter.getVocab();
           const hotwordBias =
@@ -856,7 +864,7 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
                 })
               : null;
 
-          // Chunk audio > maxChunkDurationSec (default 24s) with 1.0s overlap for clean boundary stitching
+          // Plan pause-aware VAD chunks > maxChunkDurationSec (default 24s), skipping dead silence cleanly
           const maxChunkSec = Math.max(
             10,
             Math.min(30, request.maxChunkDurationSec ?? DEFAULT_SHAHAB_CHUNK_SEC),
@@ -865,15 +873,24 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
             0,
             Math.min(2, request.overlapSec ?? DEFAULT_SHAHAB_OVERLAP_SEC),
           );
-          const chunkRanges = planAudioChunks({
-            totalSamples: pcm16k.length,
+          const vadPlan = planVadAwareAudioChunks({
+            pcm16k,
             sampleRate: 16000,
             maxChunkSec,
             overlapSec,
           });
+          const chunkRanges = vadPlan.skippedAllSilence ? [] : vadPlan.chunks;
 
           const chunkBuckets: ChunkWordBucket<RawTimedWord>[] = [];
           const rawChunkTexts: string[] = [];
+          const riskEstimator = new SHAHABDecodeRiskEstimator();
+          const recurrentController = new SHAHABRecurrentListeningController();
+          const computeBudget = new SHAHABComputeBudgetController({
+            maxAdditionalPasses: policy.maxAdditionalPasses,
+            maxReprocessedAudioSec: 30,
+            maxAddedLatencyMs: 6000,
+            maxCacheMemoryBytes: 64 * 1024 * 1024,
+          });
 
           for (let idx = 0; idx < chunkRanges.length; idx++) {
             if (request.signal?.aborted) {
@@ -894,17 +911,50 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
 
             const { encoderOutput } = await adapter.encodeAudio({
               pcm16k: slice,
-              segmentId: `${request.sourceAudioId}_c${idx}`,
+              segmentId: 'pcm_chunk',
               tenantScope,
               useCache: true,
               signal: request.signal,
             });
-            const decoded = await adapter.decodeFromEncoderOutput({
+            let decoded = await adapter.decodeFromEncoderOutput({
               encoderOutput,
               policy,
               hotwordBias,
               signal: request.signal,
             });
+
+            // Bounded adaptive escalation from BALANCED -> PRECISION over cached encoderOutput on uncertain acoustics
+            if (policyId === 'BALANCED' && !request.decodePolicy && decoded.tokenIds.length > 0) {
+              const sliceProfile = chunkRanges.length === 1 ? audioProfile : profileAudioSignal(slice, 16000);
+              const risk = riskEstimator.assess({
+                audioProfile: sliceProfile,
+                rawLogProbSum: decoded.logProbSum,
+                tokenCount: decoded.tokenIds.length,
+              });
+              const candidatePrecision = adapter.policyManager.getPolicy('PRECISION');
+              const decision = recurrentController.decide({
+                segmentId: `${audioSha256.slice(0, 12)}_c${idx}`,
+                segmentDurationSec: chunkDurationSec,
+                currentPolicy: policy,
+                candidateNextPolicy: candidatePrecision,
+                uncertain: risk.uncertain,
+                budget: computeBudget,
+                currentCacheBytes: adapter.memoryGovernor.getTelemetry().totalCacheBytes,
+              });
+              if (decision.action === 'REDECODE_WITH_DIFFERENT_SEARCH') {
+                const tRe0 = performance.now();
+                const escalated = await adapter.decodeFromEncoderOutput({
+                  encoderOutput,
+                  policy: candidatePrecision,
+                  hotwordBias,
+                  signal: request.signal,
+                });
+                computeBudget.recordAdditionalPass(chunkDurationSec, performance.now() - tRe0);
+                if (escalated.tokenIds.length > 0 && escalated.logProbSum >= decoded.logProbSum) {
+                  decoded = escalated;
+                }
+              }
+            }
 
             const trimmed = decoded.rawText.trim();
             if (trimmed.length > 0) {

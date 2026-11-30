@@ -115,6 +115,271 @@ export function findActiveTokenIndexBinarySearch(
   return -1;
 }
 
+export type InterWordGapCategory = 'micro_pause' | 'pause' | 'silence';
+
+export const MIN_VISIBLE_INTER_WORD_GAP_SEC = 0.15;
+export const MIN_OPENING_SILENCE_SEC = 0.25;
+
+export interface InterWordGap {
+  readonly id: string;
+  readonly afterTokenId: string | null;
+  readonly beforeTokenId: string | null;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly startFlicks: number;
+  readonly endFlicks: number;
+  readonly durationSec: number;
+  readonly category: InterWordGapCategory;
+  readonly trackId: string;
+}
+
+export function classifyInterWordGap(gapSec: number): InterWordGapCategory | null {
+  if (!Number.isFinite(gapSec) || gapSec < MIN_VISIBLE_INTER_WORD_GAP_SEC) {
+    return null;
+  }
+  if (gapSec < 0.45) return 'micro_pause';
+  if (gapSec < 1.0) return 'pause';
+  return 'silence';
+}
+
+export function computeInterWordGap(
+  prevTok: PersianWordToken | null,
+  nextTok: PersianWordToken | null,
+  options?: {
+    readonly minGapSec?: number;
+    readonly minOpeningGapSec?: number;
+    readonly totalDurationSec?: number;
+  },
+): InterWordGap | null {
+  const minGapSec = options?.minGapSec ?? MIN_VISIBLE_INTER_WORD_GAP_SEC;
+  const minOpeningGapSec = options?.minOpeningGapSec ?? MIN_OPENING_SILENCE_SEC;
+
+  if (!prevTok && nextTok && isValidTokenRange(nextTok.range)) {
+    const startFlicks = 0;
+    const endFlicks = nextTok.range.startFlicks;
+    const durationSec = endFlicks / FLICKS_PER_SECOND;
+    if (durationSec < minOpeningGapSec) return null;
+    const category = classifyInterWordGap(durationSec);
+    if (!category) return null;
+    return {
+      id: `gap_open_${nextTok.id}`,
+      afterTokenId: null,
+      beforeTokenId: nextTok.id,
+      startSec: 0,
+      endSec: durationSec,
+      startFlicks,
+      endFlicks,
+      durationSec,
+      category,
+      trackId: nextTok.trackId,
+    };
+  }
+
+  if (prevTok && !nextTok && isValidTokenRange(prevTok.range)) {
+    const totalDurationSec = options?.totalDurationSec;
+    if (!Number.isFinite(totalDurationSec) || totalDurationSec === undefined) return null;
+    const startFlicks = prevTok.range.endFlicks;
+    const endFlicks = Math.round(totalDurationSec * FLICKS_PER_SECOND);
+    if (endFlicks <= startFlicks) return null;
+    const durationSec = (endFlicks - startFlicks) / FLICKS_PER_SECOND;
+    if (durationSec < minOpeningGapSec) return null;
+    const category = classifyInterWordGap(durationSec);
+    if (!category) return null;
+    return {
+      id: `gap_tail_${prevTok.id}`,
+      afterTokenId: prevTok.id,
+      beforeTokenId: null,
+      startSec: startFlicks / FLICKS_PER_SECOND,
+      endSec: endFlicks / FLICKS_PER_SECOND,
+      startFlicks,
+      endFlicks,
+      durationSec,
+      category,
+      trackId: prevTok.trackId,
+    };
+  }
+
+  if (!prevTok || !nextTok || !isValidTokenRange(prevTok.range) || !isValidTokenRange(nextTok.range)) {
+    return null;
+  }
+  const startFlicks = prevTok.range.endFlicks;
+  const endFlicks = nextTok.range.startFlicks;
+  if (endFlicks <= startFlicks) return null;
+  const durationSec = (endFlicks - startFlicks) / FLICKS_PER_SECOND;
+  if (durationSec < minGapSec) return null;
+  const category = classifyInterWordGap(durationSec);
+  if (!category) return null;
+
+  return {
+    id: `gap_${prevTok.id}_${nextTok.id}`,
+    afterTokenId: prevTok.id,
+    beforeTokenId: nextTok.id,
+    startSec: startFlicks / FLICKS_PER_SECOND,
+    endSec: endFlicks / FLICKS_PER_SECOND,
+    startFlicks,
+    endFlicks,
+    durationSec,
+    category,
+    trackId: nextTok.trackId,
+  };
+}
+
+export interface ActiveGapSyncState {
+  readonly afterTokenId: string | null;
+  readonly beforeTokenId: string | null;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly durationSec: number;
+  readonly progress: number;
+  readonly category: InterWordGapCategory;
+}
+
+export interface PlayheadTranscriptSyncState {
+  readonly activeTokenIndex: number;
+  readonly activeTokenProgress: number;
+  readonly lastPassedTokenIndex: number;
+  readonly activeGap: ActiveGapSyncState | null;
+}
+
+/**
+ * O(log N) combined follow-along resolver:
+ * - When playhead is inside a word token, returns activeTokenIndex + exact 0..1 progress.
+ * - When playhead is inside an opening, inter-word, or trailing pause/silence, returns activeGap + 0..1 progress.
+ */
+export function resolvePlayheadTranscriptSync(
+  tokens: readonly PersianWordToken[],
+  playheadFlicks: number,
+  totalDurationSec?: number,
+): PlayheadTranscriptSyncState {
+  const n = tokens.length;
+  if (n === 0 || !Number.isFinite(playheadFlicks) || playheadFlicks < 0) {
+    return {
+      activeTokenIndex: -1,
+      activeTokenProgress: 0,
+      lastPassedTokenIndex: -1,
+      activeGap: null,
+    };
+  }
+
+  const activeIdx = findActiveTokenIndexBinarySearch(tokens, playheadFlicks);
+  if (activeIdx >= 0) {
+    const tok = tokens[activeIdx];
+    const span = Math.max(1, tok.range.endFlicks - tok.range.startFlicks);
+    const progress = Math.max(0, Math.min(1, (playheadFlicks - tok.range.startFlicks) / span));
+    return {
+      activeTokenIndex: activeIdx,
+      activeTokenProgress: progress,
+      lastPassedTokenIndex: activeIdx,
+      activeGap: null,
+    };
+  }
+
+  // Binary search for first token with startFlicks > playheadFlicks
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const t = tokens[mid];
+    if (!t?.range || t.range.startFlicks <= playheadFlicks) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  // Handle overlapping multi-speaker tokens where an earlier-started token still covers playheadFlicks
+  for (let back = lo - 1; back >= Math.max(0, lo - 4); back--) {
+    const candidate = tokens[back];
+    if (
+      candidate?.range &&
+      playheadFlicks >= candidate.range.startFlicks &&
+      playheadFlicks < candidate.range.endFlicks
+    ) {
+      const span = Math.max(1, candidate.range.endFlicks - candidate.range.startFlicks);
+      const progress = Math.max(0, Math.min(1, (playheadFlicks - candidate.range.startFlicks) / span));
+      return {
+        activeTokenIndex: back,
+        activeTokenProgress: progress,
+        lastPassedTokenIndex: back,
+        activeGap: null,
+      };
+    }
+  }
+
+  const prevIdx = lo - 1;
+  let prevTok: PersianWordToken | null = prevIdx >= 0 ? tokens[prevIdx] : null;
+  if (prevIdx > 0) {
+    for (let back = prevIdx - 1; back >= Math.max(0, prevIdx - 3); back--) {
+      const cand = tokens[back];
+      if (cand?.range && (!prevTok?.range || cand.range.endFlicks > prevTok.range.endFlicks)) {
+        prevTok = cand;
+      }
+    }
+  }
+  const nextTok = lo < n ? tokens[lo] : null;
+
+  const gap = computeInterWordGap(prevTok, nextTok, { totalDurationSec });
+  if (gap && playheadFlicks >= gap.startFlicks && playheadFlicks < gap.endFlicks) {
+    const span = Math.max(1, gap.endFlicks - gap.startFlicks);
+    const progress = Math.max(0, Math.min(1, (playheadFlicks - gap.startFlicks) / span));
+    return {
+      activeTokenIndex: -1,
+      activeTokenProgress: 0,
+      lastPassedTokenIndex: prevIdx,
+      activeGap: {
+        afterTokenId: gap.afterTokenId,
+        beforeTokenId: gap.beforeTokenId,
+        startSec: gap.startSec,
+        endSec: gap.endSec,
+        durationSec: gap.durationSec,
+        progress,
+        category: gap.category,
+      },
+    };
+  }
+
+  return {
+    activeTokenIndex: -1,
+    activeTokenProgress: 0,
+    lastPassedTokenIndex: prevIdx,
+    activeGap: null,
+  };
+}
+
+/**
+ * Splits long single-speaker monologues into readable, timestamped paragraph rows
+ * on significant silences or natural sentence/pause boundaries without fragmenting short turns.
+ */
+export function shouldBreakTranscriptParagraph(params: {
+  readonly currentTurnWordCount: number;
+  readonly precedingGap: InterWordGap | null;
+  readonly prevWordText: string;
+}): boolean {
+  const { currentTurnWordCount, precedingGap, prevWordText } = params;
+  if (currentTurnWordCount <= 0) return false;
+  if (currentTurnWordCount >= 55) return true;
+  if (
+    currentTurnWordCount >= 10 &&
+    precedingGap !== null &&
+    precedingGap.category === 'silence' &&
+    precedingGap.durationSec >= 1.2
+  ) {
+    return true;
+  }
+  if (currentTurnWordCount >= 32) {
+    if (
+      precedingGap !== null &&
+      (precedingGap.category === 'pause' || precedingGap.category === 'silence')
+    ) {
+      return true;
+    }
+    if (/[.!؟؛\n]$/.test(prevWordText.trim())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Reverse mapping: finds all tokens overlapping a Timeline selection [startSec, endSec].
  */
