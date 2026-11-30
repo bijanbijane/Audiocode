@@ -423,6 +423,7 @@ test('Adobe Audition CEP plugin contains verified AUDT manifest, CSP-protected U
   const root = path.resolve(process.cwd(), 'packages', 'audition-cep-plugin');
   const manifest = fs.readFileSync(path.join(root, 'CSXS', 'manifest.xml'), 'utf8');
   assert.ok(manifest.includes('Host Name="AUDT"'), 'Manifest must target Adobe Audition (AUDT)');
+  assert.ok(manifest.includes('Version="[24.0,99.9]"'), 'Manifest must exclude unsupported Audition versions');
   assert.ok(manifest.includes('ir.avapardaz.audition.cep'));
 
   const html = fs.readFileSync(path.join(root, 'client', 'index.html'), 'utf8');

@@ -11,6 +11,17 @@
 import type { CanonicalProject } from '../CanonicalProjectService';
 
 export const AUDITION_HOST_ADAPTER_VERSION = '1.0.0' as const;
+export const MINIMUM_SUPPORTED_AUDITION_VERSION = '24.0' as const;
+
+export function isSupportedAuditionHostVersion(version: unknown): boolean {
+  if (typeof version !== 'string') return false;
+  const match = version.trim().match(/^(\d+)\.(\d+)(?:\.\d+)*$/);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) return false;
+  return major > 24 || (major === 24 && minor >= 0);
+}
 
 export type HostCapabilityLevel =
   | 'CONTEXT_ACCESS'
@@ -77,7 +88,7 @@ export class AdobeAuditionHostAdapter {
         feature_id: 'audition.context.active_document_metadata',
         required_host_operation: 'Read active session/document metadata and selection bounds',
         integration_mechanism: 'CEP Panel + ExtendScript Host Bridge + Companion IPC v1.0.0',
-        minimum_target_audition_version: '24.0',
+        minimum_target_audition_version: MINIMUM_SUPPORTED_AUDITION_VERSION,
         target_operating_systems: ['macOS', 'Windows'] as const,
         host_adapter_version: this.adapterVersion,
         capability_level: 'CONTEXT_ACCESS' as const,
@@ -91,7 +102,7 @@ export class AdobeAuditionHostAdapter {
         feature_id: 'audition.analysis.local_processing_dispatch',
         required_host_operation: 'Dispatch active media to Local Processing Core via versioned Companion IPC',
         integration_mechanism: 'Local Loopback HMAC IPC (/api/v2/companion/ipc) -> Canonical Capability Registry',
-        minimum_target_audition_version: '24.0',
+        minimum_target_audition_version: MINIMUM_SUPPORTED_AUDITION_VERSION,
         target_operating_systems: ['macOS', 'Windows'] as const,
         host_adapter_version: this.adapterVersion,
         capability_level: 'ANALYSIS_INTEGRATION' as const,
@@ -119,7 +130,7 @@ export class AdobeAuditionHostAdapter {
         feature_id: 'audition.modification.direct_timeline_writeback',
         required_host_operation: 'Mutate active Multitrack clips directly inside open Audition session',
         integration_mechanism: 'ExtendScript / Audition App Commands (Subject to Host API Restrictions)',
-        minimum_target_audition_version: '24.0',
+        minimum_target_audition_version: MINIMUM_SUPPORTED_AUDITION_VERSION,
         target_operating_systems: ['macOS', 'Windows'] as const,
         host_adapter_version: this.adapterVersion,
         capability_level: 'PROJECT_MODIFICATION' as const,

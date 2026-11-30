@@ -10,12 +10,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import http from 'node:http';
 import express from 'express';
 import {
   COMPANION_IPC_ERROR_CODES,
   COMPANION_IPC_PROTOCOL_VERSION,
 } from '../CompanionIpcBridge';
+import { isSupportedAuditionHostVersion } from '../../audition/AuditionHostAdapter';
 import {
   CompanionLifecycleManager,
   CompanionSingleInstanceLock,
@@ -23,6 +25,33 @@ import {
 import { CompanionAudioTransferManager } from '../CompanionAudioTransfer';
 import { LocalCompanionService } from '../LocalCompanionService';
 import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
+
+test('Audition host version compatibility rejects unknown and pre-24 hosts', () => {
+  assert.equal(isSupportedAuditionHostVersion('23.9'), false);
+  assert.equal(isSupportedAuditionHostVersion('unknown'), false);
+  assert.equal(isSupportedAuditionHostVersion('999999999999999999999.0'), false);
+  assert.equal(isSupportedAuditionHostVersion('24.0'), true);
+  assert.equal(isSupportedAuditionHostVersion('25.0.0.55'), true);
+});
+
+test('ExtendScript host bridge reports the actual Audition version and fails when host is unavailable', () => {
+  const bridgePath = path.resolve(process.cwd(), 'packages/audition-cep-plugin/jsx/auditionHost.jsx');
+  const bridgeSource = fs.readFileSync(bridgePath, 'utf8');
+  const context = { app: { version: '25.0.0.55' } };
+  vm.runInNewContext(bridgeSource, context);
+
+  assert.deepEqual(JSON.parse(vm.runInNewContext('avpGetHostVersion()', context)), {
+    ok: true,
+    hostVersion: '25.0.0.55',
+  });
+
+  const unavailableContext = {};
+  vm.runInNewContext(bridgeSource, unavailableContext);
+  assert.equal(
+    JSON.parse(vm.runInNewContext('avpGetHostVersion()', unavailableContext)).code,
+    'AUDITION_HOST_UNAVAILABLE',
+  );
+});
 
 async function httpJson(
   port: number,
@@ -254,6 +283,23 @@ test('AVP-P0-004 + AVP-P0-006: Hardened loopback HTTP Companion IPC enforces req
     assert.equal(missingAsrVersion.status, 409);
     assert.ok(missingAsrVersion.json.incompatibility_reasons.some((reason: string) => reason.includes('ASR contract mismatch')));
 
+    const unsupportedAuditionVersion = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
+      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+      host_id: 'adobe-audition',
+      host_version: '23.9',
+      panel_version: '1.0.0',
+      host_adapter_version: '1.0.0',
+      expected_contract_version: CANONICAL_CONTRACT_VERSION,
+      expected_asr_contract_version: '2.0.0',
+      expected_cep_transcript_schema_version: '1.0.0',
+    });
+    assert.equal(unsupportedAuditionVersion.status, 409);
+    assert.ok(
+      unsupportedAuditionVersion.json.incompatibility_reasons.some((reason: string) =>
+        reason.includes('minimum supported version is 24.0'),
+      ),
+    );
+
     const unsupportedCepSchema = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
       ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
       host_id: 'adobe-audition',
@@ -464,8 +510,18 @@ test('AVP-P0-004 + AVP-P0-006: Hardened loopback HTTP Companion IPC enforces req
     assert.equal(cepApp.includes('JOB_RECONNECT'), true);
     assert.equal(cepApp.includes('expected_asr_contract_version'), true);
     assert.equal(cepApp.includes('expected_cep_transcript_schema_version'), true);
+    assert.equal(cepApp.includes('host_version: hostVersion'), true);
+    assert.equal(cepApp.includes('evalScript("avpGetHostVersion()"'), true);
+    assert.equal(cepApp.includes('host_version: "24.0"'), false);
     assert.equal(cepApp.includes('job.result.schemaVersion'), true);
+    assert.equal(
+      cepApp.indexOf('if (state.selectedFile) {', cepApp.indexOf('async function startTranscription()')) <
+        cepApp.indexOf('} else if (filePath) {', cepApp.indexOf('async function startTranscription()')),
+      true,
+    );
+    assert.equal(cepApp.includes('state.activeSourceIsAuditionDocument &&'), true);
     assert.equal(/\.innerHTML\s*=/.test(cepApp), false);
+    assert.equal(cepJsx.includes('function avpGetHostVersion()'), true);
     assert.equal(cepJsx.includes('fileSizeBytes'), true);
     assert.equal(cepJsx.includes('fileModifiedMs'), true);
   } finally {

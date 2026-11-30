@@ -18,6 +18,21 @@ function avpJsonEscape(str) {
     .replace(/\t/g, "\\t");
 }
 
+function avpGetHostVersion() {
+  try {
+    if (typeof app === "undefined" || !app) {
+      return '{"ok":false,"code":"AUDITION_HOST_UNAVAILABLE","message":"Adobe Audition host is unavailable."}';
+    }
+    var hostVersion = String(app.version || "");
+    if (!hostVersion) {
+      return '{"ok":false,"code":"HOST_VERSION_UNAVAILABLE","message":"Adobe Audition did not report its version."}';
+    }
+    return '{"ok":true,"hostVersion":"' + avpJsonEscape(hostVersion) + '"}';
+  } catch (err) {
+    return '{"ok":false,"code":"EXTENDSCRIPT_ERROR","message":"' + avpJsonEscape(err.message || err) + '"}';
+  }
+}
+
 function avpGetActiveDocumentInfo() {
   try {
     if (typeof app === "undefined" || !app.activeDocument) {

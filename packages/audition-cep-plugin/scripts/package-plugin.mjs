@@ -80,7 +80,7 @@ const releaseManifest = {
   product: 'AVAPARDAZ Adobe Audition CEP Plugin',
   bundleId: 'ir.avapardaz.audition.cep',
   version,
-  targetHost: 'Adobe Audition (AUDT >= 22.0)',
+  targetHost: 'Adobe Audition (AUDT >= 24.0)',
   ipcProtocolVersion: '1.0.0',
   codeSigned: false,
   notarized: false,

@@ -15,11 +15,13 @@
     sessionId: null,
     sessionToken: null,
     clientInstanceId: null,
+    auditionHostVersion: null,
     cepTranscriptSchemaVersion: null,
     activeJobId: null,
     activeTransferId: null,
     transferCancelled: false,
     activeSourceIdentity: null,
+    activeSourceIsAuditionDocument: false,
     currentAuditionSourceIdentity: null,
     pollTimer: null,
     selectedFile: null,
@@ -38,6 +40,7 @@
           JSON.stringify({
             jobId: state.activeJobId,
             sourceIdentity: state.activeSourceIdentity,
+            sourceIsAuditionDocument: state.activeSourceIsAuditionDocument,
           })
         );
       } else {
@@ -141,8 +144,48 @@
     }
   }
 
+  function getAuditionHostVersion() {
+    if (state.auditionHostVersion) return Promise.resolve(state.auditionHostVersion);
+    if (!window.__adobe_cep__ || typeof window.__adobe_cep__.evalScript !== "function") {
+      return Promise.reject(new Error("Adobe Audition host is unavailable; host version could not be verified."));
+    }
+    return new Promise(function (resolve, reject) {
+      window.__adobe_cep__.evalScript("avpGetHostVersion()", function (raw) {
+        var hostInfo;
+        try {
+          hostInfo = JSON.parse(raw);
+        } catch (_e) {
+          reject(new Error("Adobe Audition returned an invalid host-version response."));
+          return;
+        }
+        if (!hostInfo || !hostInfo.ok || typeof hostInfo.hostVersion !== "string") {
+          reject(new Error((hostInfo && hostInfo.message) || "Adobe Audition host version is unavailable."));
+          return;
+        }
+        var versionMatch = hostInfo.hostVersion.trim().match(/^(\d+)\.(\d+)(?:\.\d+)*$/);
+        if (!versionMatch) {
+          reject(new Error("Adobe Audition reported an unsupported or unrecognized version: " + hostInfo.hostVersion));
+          return;
+        }
+        var major = Number(versionMatch[1]);
+        var minor = Number(versionMatch[2]);
+        if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor)) {
+          reject(new Error("Adobe Audition reported an unsupported or unrecognized version: " + hostInfo.hostVersion));
+          return;
+        }
+        if (major < 24 || (major === 24 && minor < 0)) {
+          reject(new Error("Adobe Audition " + hostInfo.hostVersion + " is unsupported; version 24.0 or later is required."));
+          return;
+        }
+        state.auditionHostVersion = hostInfo.hostVersion;
+        resolve(state.auditionHostVersion);
+      });
+    });
+  }
+
   async function ensureHandshake() {
     if (state.sessionId && state.sessionToken) return;
+    var hostVersion = await getAuditionHostVersion();
     var resp = await fetch(state.companionUrl + "/handshake", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -150,7 +193,7 @@
         ipc_protocol_version: "1.0.0",
         host_id: "adobe-audition",
         client_instance_id: getClientInstanceId(),
-        host_version: "24.0",
+        host_version: hostVersion,
         panel_version: "1.0.0",
         host_adapter_version: "1.0.0",
         expected_contract_version: "2.0.0",
@@ -499,10 +542,20 @@
 
   async function startTranscription() {
     var filePath = $("manualFilePath").value.trim();
-    var sourceIdentity = state.currentAuditionSourceIdentity
+    var isAuditionDocumentSource =
+      !state.selectedFile &&
+      !state.selectedFileBase64 &&
+      state.currentAuditionSourceIdentity &&
+      state.currentAuditionSourceIdentity.filePath &&
+      filePath === state.currentAuditionSourceIdentity.filePath;
+    var sourceIdentity = isAuditionDocumentSource
       ? Object.assign({}, state.currentAuditionSourceIdentity, {
           filePath: filePath || state.currentAuditionSourceIdentity.filePath,
         })
+      : state.selectedFile
+      ? { displayName: state.selectedFileName, fileSizeBytes: state.selectedFile.size }
+      : state.selectedFileBase64
+      ? { displayName: state.selectedFileName || "audio.wav" }
       : filePath
       ? { filePath: filePath }
       : { displayName: state.selectedFileName || "audio.wav" };
@@ -525,9 +578,7 @@
     $("progressLabel").textContent = "در حال ارسال به موتور محلی...";
 
     try {
-      if (filePath) {
-        payload.filePath = filePath;
-      } else if (state.selectedFile) {
+      if (state.selectedFile) {
         var streamed = await streamSelectedFileInBoundedChunks(state.selectedFile);
         if (streamed.transferId) {
           payload.transferId = streamed.transferId;
@@ -538,11 +589,14 @@
       } else if (state.selectedFileBase64) {
         payload.audioBase64 = state.selectedFileBase64;
         payload.filename = state.selectedFileName || "audio.wav";
+      } else if (filePath) {
+        payload.filePath = filePath;
       }
 
       var res = await sendIpc("JOB_SUBMIT", payload);
       state.activeJobId = res.job.jobId;
       state.activeSourceIdentity = sourceIdentity;
+      state.activeSourceIsAuditionDocument = Boolean(isAuditionDocumentSource);
       persistActiveJob();
       showNotice("پردازش محلی با مدل " + res.job.modelId + " آغاز شد.", false);
       pollJobStatus();
@@ -569,11 +623,15 @@
             throw new Error("Unsupported CEP transcript DTO version: " + String(job.result.schemaVersion));
           }
           var expectedSrc = job.sourceIdentity || state.activeSourceIdentity;
-          if (!isSourceIdentityMatching(expectedSrc, state.currentAuditionSourceIdentity)) {
+          if (
+            state.activeSourceIsAuditionDocument &&
+            !isSourceIdentityMatching(expectedSrc, state.currentAuditionSourceIdentity)
+          ) {
             $("btnStartJob").disabled = false;
             $("btnCancelJob").disabled = true;
             state.activeJobId = null;
             state.activeSourceIdentity = null;
+            state.activeSourceIsAuditionDocument = false;
             persistActiveJob();
             showNotice(
               "SOURCE_CHANGED: سند فعال Adobe Audition در حین پردازش تغییر کرده است؛ نتیجه منقضی‌شده به‌طور خودکار اعمال نشد.",
@@ -599,6 +657,7 @@
           $("btnCancelJob").disabled = true;
           state.activeJobId = null;
           state.activeSourceIdentity = null;
+          state.activeSourceIsAuditionDocument = false;
           persistActiveJob();
           showNotice(
             "رونویسی کامل شد | RTF=" + job.result.realTimeFactor + " | زبان: " + job.result.dominantLanguage,
@@ -611,6 +670,7 @@
           $("btnCancelJob").disabled = true;
           state.activeJobId = null;
           state.activeSourceIdentity = null;
+          state.activeSourceIsAuditionDocument = false;
           persistActiveJob();
           showNotice(job.errorMessage || "پردازش متوقف شد.", true);
           return;
@@ -634,6 +694,7 @@
       if (res && res.ok && res.job) {
         state.activeJobId = res.job.jobId;
         state.activeSourceIdentity = res.job.sourceIdentity || saved.sourceIdentity || null;
+        state.activeSourceIsAuditionDocument = saved.sourceIsAuditionDocument === true;
         if (res.job.status === "RUNNING" || res.job.status === "QUEUED") {
           $("btnStartJob").disabled = true;
           $("btnCancelJob").disabled = false;
@@ -644,7 +705,9 @@
           persistActiveJob();
         }
       }
-    } catch (_e) {}
+    } catch (err) {
+      showNotice("اتصال مجدد به پردازش انجام نشد: " + err.message, true);
+    }
   }
 
   async function cancelActiveJob() {
@@ -722,8 +785,15 @@
       state.selectedFile = file;
       state.selectedFileBase64 = null;
       state.selectedFileName = file.name;
+      $("manualFilePath").value = "";
       $("auditionDocInfo").textContent =
         file.name + " (" + (file.size / 1024 / 1024).toFixed(2) + " MB — آماده انتقال قطعه‌ای)";
+    });
+    $("manualFilePath").addEventListener("input", function () {
+      if (!this.value.trim() || !state.selectedFile) return;
+      state.selectedFile = null;
+      state.selectedFileName = "";
+      $("localFileInput").value = "";
     });
 
     $("btnUndo").addEventListener("click", function () {

@@ -12,6 +12,10 @@
 import crypto from 'node:crypto';
 import { CANONICAL_CONTRACT_VERSION } from '../../processing-engine/capabilities/CanonicalCapabilityContracts';
 import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../../asr-core/AsrContractVersion';
+import {
+  isSupportedAuditionHostVersion,
+  MINIMUM_SUPPORTED_AUDITION_VERSION,
+} from '../audition/AuditionHostAdapter';
 import { CEP_TRANSCRIPT_SCHEMA_VERSION } from './CepTranscriptDto';
 
 export const COMPANION_IPC_PROTOCOL_VERSION = '1.0.0' as const;
@@ -209,6 +213,11 @@ export class CompanionIpcBridge {
       );
     }
     if (req.host_id === 'adobe-audition') {
+      if (!isSupportedAuditionHostVersion(req.host_version)) {
+        reasons.push(
+          `Unsupported Adobe Audition host_version "${String(req.host_version)}" (minimum supported version is ${MINIMUM_SUPPORTED_AUDITION_VERSION}).`,
+        );
+      }
       if (req.expected_asr_contract_version !== AVAPARDAZ_ASR_CONTRACT_VERSION) {
         reasons.push(
           `ASR contract mismatch: caller expects "${String(req.expected_asr_contract_version)}", companion serves "${AVAPARDAZ_ASR_CONTRACT_VERSION}".`,
