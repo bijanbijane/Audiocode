@@ -5,6 +5,7 @@
 - Repository: `bijanbijane/Audiocode`
 - Branch: `main`
 - Initial HEAD: `77a63b75a16c05e7e04fab698927e7a0a8e65781`
+- Candidate implementation HEAD: `aa5379a9195776e55837074639ab1eb8aeb2eeaa`
 - Remote baseline: `origin/main` synchronized before implementation
 - Historical audit baseline: `695e00b20305eea1d341a1f910cee403c135a98c`
 - Working production deployment: prohibited and not performed
@@ -107,6 +108,19 @@ At generation time:
 | `npm run build` | Passed. |
 | `npm run build:cloudflare` | Passed. |
 
+## Hosted CI evidence
+
+- AVAPARDAZ Quality & Release Gates: https://github.com/bijanbijane/Audiocode/actions/runs/46525270713
+  - Status: `success`
+  - Candidate SHA: `aa5379a9195776e55837074639ab1eb8aeb2eeaa`
+  - Level 1, Level 2–4 real-ORT suite, and Level 5 CEP/supply-chain audit: all passed.
+- Architecture Governance, Reliability & Release Quality Gate: https://github.com/bijanbijane/Audiocode/actions/runs/46525270788
+  - Status: `success`
+  - Candidate SHA: `aa5379a9195776e55837074639ab1eb8aeb2eeaa`
+  - Native runtime provisioning on Darwin arm64, Darwin x64 and Windows x64: passed.
+  - Native binary format verification on Ubuntu, macOS Intel and Windows: passed.
+  - Koochik model provenance and cross-target installer package build: passed.
+
 ## Browser evidence
 
 Playwright passed startup/readiness, audio import failure handling, transport/seek, transcript/cloud-fallback honesty, editing/EDL, responsive mobile panes/theme/locale, IndexedDB project persistence, and settings persistence.
@@ -132,7 +146,7 @@ This is UI and local-application E2E evidence. It is not real-model ASR E2E evid
 | Diagnostic evidence | `PARTIALLY_QUALIFIED` | Unit traces and sanitized diagnostics exist; real stage-level RCA fixtures are unavailable. |
 | Performance and capacity | `PARTIALLY_QUALIFIED` | Builds/unit/E2E pass; target hardware and genuine long recordings remain unmeasured. |
 | Security and privacy | `PARTIALLY_QUALIFIED` | Dependency, backend, RBAC and deletion tests pass; signing/device/staging remain external. |
-| CI and release | `FIXED_UNVERIFIED` until candidate CI completes | E2E is now a workflow step; candidate CI and hosted runs remain to be observed. |
+| CI and release | `VERIFIED_STAGING` for local/hosted CI and package checks | Candidate SHA passed both hosted workflows, real-ORT suites, browser E2E, native runtime provisioning and cross-target package build; production deployment/staging product qualification remains external. |
 
 ## Final qualification decision
 
