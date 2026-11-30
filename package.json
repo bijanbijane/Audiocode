@@ -23,6 +23,7 @@
     "test:separation": "tsx --test src/platform/PlatformApiClient.test.ts src/platform/PlatformAuthSession.test.ts src/platform/PlatformApiCompatibilityProxy.test.ts src/platform/LocalExpressLoopbackContract.test.ts backend/src/SeparatedRuntimeRoutingContract.test.ts backend/src/PlatformBackendServices.test.ts",
     "dev:platform-api": "npm run --prefix backend dev",
     "audit:runtime-deps": "node scripts/audit-runtime-dependencies.mjs",
+    "audit:legacy-updater-reachability": "node scripts/audit-legacy-updater-reachability.mjs",
     "audit:express-routes": "node scripts/audit-express-route-ownership.mjs",
     "benchmark:shahab:fleurs": "tsx scripts/benchmark-shahab-fleurs.ts"
   },
