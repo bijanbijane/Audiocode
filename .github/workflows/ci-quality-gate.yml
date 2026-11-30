@@ -139,7 +139,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, macos-15-intel, windows-latest]
+        # Apple Silicon runs this parser spec in its native-runtime job below.
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -197,6 +198,11 @@ jobs:
 
       - name: Install Dependencies from Frozen Bun Lockfile
         run: bun install --frozen-lockfile
+
+      - name: Verify Mach-O and PE architecture parser fixtures on Apple Silicon
+        if: matrix.target == 'darwin-arm64'
+        run: bunx vitest run scripts/verify-native-binary.spec.ts
+
 
       - name: Provision, hash-verify, inspect and smoke-test native Sherpa runtime
         env:
