@@ -70,12 +70,15 @@ jobs:
           ls -la dist/ort/ort-wasm*.wasm
 
   release-qualification-scope:
+    if: github.event_name != 'pull_request'
     name: Determine target release qualification scope
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       required: ${{ steps.scope.outputs.required }}
     steps:
       - name: Checkout repository history
+        if: github.ref == 'refs/heads/main'
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -88,6 +91,7 @@ jobs:
           CURRENT_SHA: ${{ github.sha }}
         run: |
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::notice::Release qualification is main-only; skipped dispatch on $GITHUB_REF."
             echo "required=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -103,19 +107,31 @@ jobs:
           fi
 
           if [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
-            git diff-tree --no-commit-id --name-only -r "$CURRENT_SHA" > "$RUNNER_TEMP/release-changed-files"
-          else
-            git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA" > "$RUNNER_TEMP/release-changed-files"
+            echo "::notice::Push has no before SHA; failing closed by requiring release qualification."
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-          if grep -Eq '^(scripts/|src/|packages/|companion/|public/|wasm-audio-core/|package\.json$|bun\.lock$|vite\.config\.|tsconfig\.json$|\.github/workflows/ci-quality-gate\.yml$)' "$RUNNER_TEMP/release-changed-files"; then
+          if ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            echo "::notice::Before SHA is unavailable; failing closed by requiring release qualification."
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git -c core.quotePath=false diff --no-renames --name-only "$BEFORE_SHA" "$CURRENT_SHA" > "$RUNNER_TEMP/release-changed-files"
+          echo "Changed paths in push range:"
+          cat "$RUNNER_TEMP/release-changed-files"
+
+          # The installer packages Vite output and native/CEP assets. Conservatively
+          # qualify every non-documentation change rather than maintaining a fragile allowlist.
+          if grep -Ev '^(docs/|[^/]+\.md$)' "$RUNNER_TEMP/release-changed-files" | grep -q .; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           else
             echo "required=false" >> "$GITHUB_OUTPUT"
           fi
 
   native-binary-format-compatibility:
-    if: needs.release-qualification-scope.outputs.required == 'true'
+    if: github.ref == 'refs/heads/main' && needs.release-qualification-scope.outputs.required == 'true'
     needs:
       - release-qualification-scope
     name: Native Binary Format Verification — ${{ matrix.os }}
@@ -146,7 +162,7 @@ jobs:
         run: bunx vitest run scripts/verify-native-binary.spec.ts
 
   native-runtime-provisioning:
-    if: needs.release-qualification-scope.outputs.required == 'true'
+    if: github.ref == 'refs/heads/main' && needs.release-qualification-scope.outputs.required == 'true'
     needs:
       - release-qualification-scope
     name: Native Sherpa Runtime Provisioning — ${{ matrix.target }}
@@ -198,7 +214,7 @@ jobs:
 
 
   koochik-model-provenance:
-    if: needs.release-qualification-scope.outputs.required == 'true'
+    if: github.ref == 'refs/heads/main' && needs.release-qualification-scope.outputs.required == 'true'
     needs:
       - release-qualification-scope
     name: Koochik Model Provenance & Apache License Verification
@@ -242,10 +258,12 @@ jobs:
 
 
   target-specific-release-package-build:
-    if: needs.release-qualification-scope.outputs.required == 'true'
+    if: github.ref == 'refs/heads/main' && needs.release-qualification-scope.outputs.required == 'true'
     name: Cross-target Internal Installer Package Build
     needs:
       - release-qualification-scope
+      - reliability-and-quality-gate
+      - native-binary-format-compatibility
       - native-runtime-provisioning
       - koochik-model-provenance
     runs-on: ubuntu-latest
