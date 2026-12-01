@@ -189,6 +189,9 @@ export class CoreBatchAndLongFormEngine {
           break;
         } catch (err) {
           lastErr = err instanceof Error ? err.message : String(err);
+          const retryable =
+            /TRANSIENT|RESOURCE|MEMORY|TEMPORARY|WARMUP|TIMEOUT|ECONN|EAGAIN/i.test(lastErr);
+          if (!retryable) break;
           retries++;
         }
       }
@@ -213,7 +216,7 @@ export class CoreBatchAndLongFormEngine {
           calibratedConfidence: null,
           acousticFrameCount: 0,
           backendUsed: 'LOCAL_CPU_ACOUSTIC_CTC_ADAPTER',
-          retryCount: retries - 1,
+          retryCount: retries,
           status: 'FAILED',
           failureReason: lastErr ?? 'SEGMENT_DECODE_FAILED',
         };

@@ -438,7 +438,7 @@ export class OpfsRecoveryJournalStore implements RecoveryJournalStore {
     const prefix = `${projectKey}.tmp.`;
     for await (const [name, entry] of recDir.entries()) {
       if (entry.kind === 'file' && name.startsWith(prefix) && name.endsWith('.json')) {
-        await recDir.removeEntry(name).catch(() => {});
+        await recDir.removeEntry(name);
         removed++;
       }
     }
@@ -1331,24 +1331,38 @@ export class CrashRecoveryAndSessionLock {
   public async cleanupMaintenance(projectId?: string): Promise<{
     readonly expiredLeasesRemoved: number;
     readonly obsoleteTempFilesRemoved: number;
+    readonly cleanupFailures: readonly string[];
   }> {
     let expiredLeasesRemoved = 0;
     let obsoleteTempFilesRemoved = 0;
+    const cleanupFailures: string[] = [];
 
     if (this.leaseStore) {
-      expiredLeasesRemoved = await this.leaseStore.cleanupExpiredLeases(this.nowFn()).catch(() => 0);
+      try {
+        expiredLeasesRemoved = await this.leaseStore.cleanupExpiredLeases(this.nowFn());
+      } catch (error) {
+        cleanupFailures.push(`LEASE_CLEANUP_FAILED:${error instanceof Error ? error.name : 'UNKNOWN'}`);
+      }
     }
     if (projectId && this.journalStore?.cleanupObsoleteTempFiles) {
       const check = validateProjectId(projectId);
       if (check.valid) {
         const key = encodeProjectStorageKey(projectId);
-        obsoleteTempFilesRemoved = await this.journalStore
-          .cleanupObsoleteTempFiles(key)
-          .catch(() => 0);
+        try {
+          obsoleteTempFilesRemoved = await this.journalStore.cleanupObsoleteTempFiles(key);
+        } catch (error) {
+          cleanupFailures.push(`TEMP_CLEANUP_FAILED:${error instanceof Error ? error.name : 'UNKNOWN'}`);
+        }
+      } else {
+        cleanupFailures.push('INVALID_PROJECT_ID');
       }
     }
 
-    return { expiredLeasesRemoved, obsoleteTempFilesRemoved };
+    return Object.freeze({
+      expiredLeasesRemoved,
+      obsoleteTempFilesRemoved,
+      cleanupFailures: Object.freeze([...cleanupFailures]),
+    });
   }
 
   /**

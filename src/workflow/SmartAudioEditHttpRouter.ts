@@ -653,6 +653,52 @@ export function createSmartAudioEditHttpRouter(options?: {
           });
           return;
         }
+        if (
+          body.expectedEdlRevision !== undefined &&
+          (!Number.isSafeInteger(body.expectedEdlRevision) || body.expectedEdlRevision < 1)
+        ) {
+          res.status(400).json({
+            error: 'INVALID_REVISION',
+            code: 'INVALID_REVISION',
+            message: 'نسخه EDL معتبر نیست.',
+          });
+          return;
+        }
+        if (
+          body.expectedProposalRevision !== undefined &&
+          (!Number.isSafeInteger(body.expectedProposalRevision) || body.expectedProposalRevision < 1)
+        ) {
+          res.status(400).json({
+            error: 'INVALID_REVISION',
+            code: 'INVALID_REVISION',
+            message: 'نسخه پیشنهاد معتبر نیست.',
+          });
+          return;
+        }
+        if (
+          body.proposalIds !== undefined &&
+          (!Array.isArray(body.proposalIds) ||
+            body.proposalIds.length > 256 ||
+            body.proposalIds.some((id) => typeof id !== 'string' || id.length === 0 || id.length > 128))
+        ) {
+          res.status(400).json({
+            error: 'INVALID_PROPOSAL_IDS',
+            code: 'INVALID_PROPOSAL_IDS',
+            message: 'شناسه‌های پیشنهاد نامعتبر یا بیش از حد بزرگ هستند.',
+          });
+          return;
+        }
+        if (
+          (typeof body.reason === 'string' && body.reason.length > 4096) ||
+          (typeof body.requestId === 'string' && body.requestId.length > 128)
+        ) {
+          res.status(400).json({
+            error: 'PAYLOAD_LIMIT_EXCEEDED',
+            code: 'PAYLOAD_LIMIT_EXCEEDED',
+            message: 'اندازه متادیتای درخواست از حد مجاز بیشتر است.',
+          });
+          return;
+        }
         const result = jobManager.applyDecision(req.params.jobId, {
           ownerId,
           action: body.action,

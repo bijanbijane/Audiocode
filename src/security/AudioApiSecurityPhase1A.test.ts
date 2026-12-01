@@ -761,6 +761,41 @@ test('Phase 1A (Hosted Mode): Fail-closed without auth config, blocks cross-user
     assert.equal(replayedCreate.status, 409);
     assert.equal(replayedCreate.json.code, 'REQUEST_REPLAY_DETECTED');
 
+    const malformedRevision = await rawHttpRequest({
+      port,
+      method: 'POST',
+      path: `/api/v2/smart-edit/jobs/${jobIdA}/decisions`,
+      headers: {
+        Origin: 'https://studio.avapardaz.ir',
+        Authorization: `Bearer ${userA.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'APPROVE',
+        proposalIds: ['proposal-1'],
+        expectedEdlRevision: -1,
+      }),
+    });
+    assert.equal(malformedRevision.status, 400);
+    assert.equal(malformedRevision.json.code, 'INVALID_REVISION');
+
+    const oversizedProposalIds = await rawHttpRequest({
+      port,
+      method: 'POST',
+      path: `/api/v2/smart-edit/jobs/${jobIdA}/decisions`,
+      headers: {
+        Origin: 'https://studio.avapardaz.ir',
+        Authorization: `Bearer ${userA.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action: 'APPROVE_ALL_LOW_RISK',
+        proposalIds: Array.from({ length: 257 }, (_, index) => `proposal-${index}`),
+      }),
+    });
+    assert.equal(oversizedProposalIds.status, 400);
+    assert.equal(oversizedProposalIds.json.code, 'INVALID_PROPOSAL_IDS');
+
     // 5. Anti-IDOR: User B CANNOT read, list, preview, export, cancel, or delete User A's Job!
     const listB = await rawHttpRequest({
       port,

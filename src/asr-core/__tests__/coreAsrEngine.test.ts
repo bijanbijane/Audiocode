@@ -113,6 +113,7 @@ test('CORE-05: Long-form boundary segmentation, sample offsets, and explicit fai
   assert.equal(partialRes.failedSegmentRanges.length, 1);
   assert.equal(partialRes.failedSegmentRanges[0].segmentIndex, 1);
   assert.equal(partialRes.segments[1].status, 'FAILED');
+  assert.equal(partialRes.segments[1].retryCount, 0);
 });
 
 test('CORE-06: Stateful streaming across 100ms, 250ms, 500ms, 1000ms chunks + overload rejection', () => {

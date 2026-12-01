@@ -181,6 +181,11 @@ class FakeOpfsDirectory implements OpfsRecoveryDirectoryLike {
   }
 
   public async removeEntry(name: string): Promise<void> {
+    if (this.failOnFilenameMatch && this.failOnFilenameMatch.pattern.test(name)) {
+      const err = this.failOnFilenameMatch.error;
+      if (this.failOnFilenameMatch.once) this.failOnFilenameMatch = null;
+      throw err;
+    }
     this.files.delete(name);
     this.subdirs.delete(name);
   }
@@ -752,6 +757,15 @@ test('OPFS atomic writes: interrupted write preserves previous checkpoint, quota
   assert.equal(cleaned.obsoleteTempFilesRemoved, 2);
   assert.equal(recDir.files.has(`${key}.current.json`), true);
   assert.equal(recDir.files.has(`${key}.prev.json`), true);
+
+  recDir.failOnFilenameMatch = {
+    pattern: /\.tmp\./,
+    error: new Error('TEMP_CLEANUP_INJECTED_FAILURE'),
+    once: true,
+  };
+  recDir.files.set(`${key}.tmp.failed_cleanup.json`, 'partial garbage');
+  const cleanupFailure = await mgr.cleanupMaintenance('proj-recovery-1');
+  assert.ok(cleanupFailure.cleanupFailures.some((failure) => failure.startsWith('TEMP_CLEANUP_FAILED')));
 
   // 5. Missing durable storage fails explicitly as RECOVERY_STORAGE_UNAVAILABLE
   const noStorageMgr = new CrashRecoveryAndSessionLock(null, {
