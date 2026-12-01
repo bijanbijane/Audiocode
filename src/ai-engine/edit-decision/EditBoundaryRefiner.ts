@@ -135,7 +135,7 @@ export interface BoundaryRefinementInput {
   readonly totalSourceSamples: number;
   readonly tokenSpans?: readonly NormalizedTokenSpan[];
   readonly siblingEvents?: readonly SpeechEvent[];
-  readonly pcmSource?: import('../../audio-renderer/AudioRenderTypes').ChunkedPcmSource;
+  readonly pcmSource?: import('../../audio-renderer/ChunkedPcmSource').ChunkedPcmSource;
   readonly sourceRevision?: string;
   readonly searchRadiusSamples?: number;
 }
@@ -149,7 +149,7 @@ export interface BoundaryRefinementInput {
  */
 export class EditBoundaryRefiner {
   public static async refinePcmWindow(input: {
-    readonly pcmSource: import('../../audio-renderer/AudioRenderTypes').ChunkedPcmSource;
+    readonly pcmSource: import('../../audio-renderer/ChunkedPcmSource').ChunkedPcmSource;
     readonly sourceId: string;
     readonly sourceRevision: string;
     readonly boundarySample: number;
