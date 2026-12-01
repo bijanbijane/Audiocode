@@ -3,13 +3,15 @@
 This directory contains the Cloudflare-native platform control plane. The audio
 processing pipeline remains local to the user's device.
 
-## Resource names and current state
+## Resource names and current state — reconciled 2026-12-01
 
-- D1 database: `audiocode-db` — provisioned in Production.
-- Backend Worker: `audiocode-backend` — Worker source, D1 routes, tests and Wrangler configuration prepared; not deployed.
-- Frontend Worker: `audiocode-frontend` — Static Assets Worker, backend Service Binding, tests and Wrangler configuration prepared; not deployed.
+- Production D1: `audiocode-db` exists (ID `44565b91-1f85-4e6c-8e58-227dc82ced47`); only `0001_platform_core` is recorded as applied.
+- Staging D1: `audiocode-staging-db` exists (ID `bdfee758-d69a-4242-99bf-c27b283396b6`); `0001_platform_core` and `0002_license_seat_index` are applied.
+- Backend Worker: `audiocode-backend-staging` is deployed with the Staging D1 and four Staging rate-limit bindings. Its original Ed25519 signing secrets are absent, so registration/login fail closed. No Production AudioCode Backend Worker was present in the current Worker inventory.
+- Frontend Worker: `audiocode-frontend-staging` exists, but its active version is a bootstrap only. It has a `BACKEND` Service Binding and no `ASSETS` binding or Static Assets. Ordinary application paths return 503 from the deployed bootstrap. No Production AudioCode Frontend Worker was present in the current Worker inventory.
+- The browser-to-Worker-to-D1 end-to-end path is not complete or verified.
 
-Production D1 database ID: `44565b91-1f85-4e6c-8e58-227dc82ced47`.
+See [STAGING.md](STAGING.md) for the live resource IDs, deployment versions, exact blockers, and acceptance gates. Production D1 and Workers have not been modified during this Staging continuation.
 
 ## Data boundary
 
