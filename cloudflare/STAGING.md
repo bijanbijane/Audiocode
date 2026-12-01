@@ -153,7 +153,7 @@ This section supersedes any earlier statement that the Cloudflare connector has 
 
 ### Exact remaining prerequisites
 
-1. Connect Cloudflare with a user-owned API token that can be used by Workers Builds, or provide another approved Cloudflare-managed deployment path. Do not paste the token into chat or GitHub.
+1. Establish a user-owned Cloudflare API-token path for Workers Builds. Cloudflare's Builds API documentation specifies Account-level `Workers Builds Configuration: Edit` and `Workers Scripts: Read`; the deploy credential must also have `Workers Scripts: Edit` for the existing Staging Worker. The current ChatGPT Cloudflare OAuth connection cannot access user-token endpoints (403). Keep the token in the Cloudflare-managed integration/build configuration only—never in chat, GitHub, or the browser. Do not use the existing `my-app build token`.
 2. Build from the exact current `main` SHA and publish the complete `dist-cloudflare/` Static Assets bundle together with the matching Frontend Worker source.
 3. Recover the original Ed25519 key pair, key ID, and version from the owner's secure source; verify it against the existing Desktop trust root before provisioning Worker Secrets.
 4. Run live Frontend asset, service-binding, API routing, registration/login fail-closed, and authenticated account smoke tests. Do not create real customer data for testing.
