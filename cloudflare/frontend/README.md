@@ -39,3 +39,16 @@ The access token is stored in tab-scoped `sessionStorage`, checked against its J
 ### Backend staging dependency status
 
 The target backend Worker is now deployed and its live D1 health/auth fail-closed smoke passed (GitHub Actions run `46293546534`, attempt 2). The frontend Worker itself remains undeployed: the staging workflow's frontend deploy step explicitly skipped because `CLOUDFLARE_API_TOKEN` is empty. The frontend Wrangler dry-run confirmed the 65-file static asset bundle and `BACKEND` Service Binding target, but there is no live frontend Worker URL or browser-to-backend request yet.
+
+
+## Staging deployment workflow hardening — 2026-12-01
+
+The staging workflow now uses the explicit `cloudflare/frontend/wrangler.staging.toml` file for frontend dry-run and deployment. It packages the validated `dist-cloudflare/` assets and compiled staging backend bundle into the `audiocode-staging-deploy-bundle` GitHub Actions artifact (7-day retention) before the deployment-credential preflight.
+
+The workflow fails closed if the GitHub Actions `staging` Environment does not provide `CLOUDFLARE_API_TOKEN`. It no longer exits successfully after silently skipping backend or frontend deployment. A missing credential produces a failed deployment job while retaining the validated artifact; no Worker deployment is attempted.
+
+For least-privilege GitHub Actions deployment, the intended token is an account-owned Cloudflare API token with the `Individual Workers Editor` permission (Workers `Editor` at Individual Workers scope) limited to `audiocode-backend-staging` and `audiocode-frontend-staging`. Cloudflare does not allow an individual-Worker role to create a Worker that does not exist yet; initial creation requires product-level Workers `Admin`. Therefore, create the empty `audiocode-frontend-staging` Worker once in the Cloudflare dashboard (without adding a custom domain or route), then create the narrowly scoped token and save it only as the GitHub Actions Environment secret `CLOUDFLARE_API_TOKEN` under `staging`.
+
+This workflow uses Wrangler directly from GitHub Actions; it does not use Cloudflare Workers Builds or the shared `my-app build token`. Never reuse that shared token or expose any token value in source, logs, or chat. This branch does not create the Worker, create a token, change GitHub secrets, or deploy anything.
+
+The pre-deploy and post-deploy smoke checks are read-only: they verify `GET /healthz` reaches the staging D1 and `GET /api/v1/auth/me` rejects a missing bearer with HTTP 401. They do not submit a valid registration payload or create a probe user, including after signing material is provisioned.
