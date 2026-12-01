@@ -121,3 +121,41 @@ It does not change Production readiness or authorize Production deployment.
 
 Production Workers, Production D1, routes, custom domains, DNS and Production
 secrets were not changed during this Staging work.
+
+
+## Latest connector-level audit — 2026-12-01
+
+This section supersedes any earlier statement that the Cloudflare connector has no Worker write access. It does not authorize Production changes.
+
+### Live Worker configuration readback
+
+- Backend active version: `92645213-23a9-4a8e-be44-95dfe92fb274`; active deployment: `72830084-25e6-4e95-89f7-6d5037886c3d`; 100% traffic. Settings readback confirms the Staging D1 binding `DB` and the four Staging rate-limit bindings. The Worker secret inventory is empty.
+- Frontend active version: `ad0a5978-4b69-4c87-9da3-615ee8c4dec6`; Worker tag: `7172b83f33b34cc6b9505fb1bddfe8c7`; active deployment: `4f07c8ee-c216-4db0-8424-df8e63199d01`. Its settings contain only the `BACKEND` Service Binding. `has_assets=false`; no `ASSETS` binding or static asset bundle is present.
+- Readback of the active Frontend script confirms it is a bootstrap module. It forwards `/healthz` and `/platform-api/*` to the backend, but returns HTTP 503 for ordinary application paths. Its proxy strips the `/platform-api` prefix, while the current main-branch source intentionally preserves that prefix. Do not treat the bootstrap as the AudioCode frontend.
+- The current Frontend Worker has no Workers Builds trigger/configuration. A direct read of its trigger list returned an empty array.
+
+### Credential and build-path audit
+
+- The Cloudflare connector can write Worker scripts: a uniquely named, harmless permission-probe Worker was created and immediately deleted; the subsequent Worker inventory contains only the two AudioCode Staging Workers. No probe resource remains.
+- The connector cannot access user API-token endpoints: `GET /user/tokens/permission_groups` returned HTTP 403 (OAuth scope unavailable). The account-owned token list is empty.
+- Cloudflare's current Workers Builds documentation states that the Builds API requires a user-owned API token; account-owned API tokens are not supported for this flow. The account has one existing build token named `my-app build token`, associated with another application. It is out of scope and must not be reused.
+- No AudioCode Workers Builds trigger or build token was created. Do not reuse another application's token, put a Cloudflare token in GitHub, or put any token in the browser.
+- GitHub Actions run [46651623706](https://github.com/bijanbijane/Audiocode/actions/runs/46651623706) built and validated an artifact from old SHA `02a0ba91c51a065c68d8afc08bd64175ed9d1839`, but stopped at the missing `CLOUDFLARE_API_TOKEN` preflight. The artifact is stale relative to current main `5dffe5bc9c03bbc79ff7d4529e9f3c556952c886`; it must not be deployed.
+- Current main CI for `5dffe5bc9c03bbc79ff7d4529e9f3c556952c886` passed: Architecture run [46702046878](https://github.com/bijanbijane/Audiocode/actions/runs/46702046878) and AVAPARDAZ run [46702046956](https://github.com/bijanbijane/Audiocode/actions/runs/46702046956). These runs do not include a fresh Cloudflare asset build or deployment.
+- Direct Worker-script writes through the connector are available, but the current execution interface does not provide a supported way to transfer the complete 33 MB static asset directory into the Cloudflare Assets upload API. No partial or placeholder asset bundle was deployed.
+
+### Trust-root and database boundaries
+
+- The Backend Worker has no configured secrets. The original Ed25519 private/public pair, key ID, and key version were not found in the repository or searchable project Library. The Notion engineering checkpoint also records that the original trust root is an owner-controlled prerequisite. Do not generate, rotate, or substitute a key.
+- Staging D1 records migrations `0001_platform_core` and `0002_license_seat_index`; Production D1 records only `0001_platform_core`. Production was queried read-only and was not migrated.
+- The Staging Backend health and D1 `SELECT 1` smoke passed on the GitHub runner in run [46651623706](https://github.com/bijanbijane/Audiocode/actions/runs/46651623706). Unauthenticated `/api/v1/auth/me` returned 401; registration without the original signing material remains fail-closed with 503. No user rows were created.
+- Frontend HTTP smoke and full browser → Frontend Worker → Backend → D1 integration remain NOT VERIFIED.
+
+### Exact remaining prerequisites
+
+1. Connect Cloudflare with a user-owned API token that can be used by Workers Builds, or provide another approved Cloudflare-managed deployment path. Do not paste the token into chat or GitHub.
+2. Build from the exact current `main` SHA and publish the complete `dist-cloudflare/` Static Assets bundle together with the matching Frontend Worker source.
+3. Recover the original Ed25519 key pair, key ID, and version from the owner's secure source; verify it against the existing Desktop trust root before provisioning Worker Secrets.
+4. Run live Frontend asset, service-binding, API routing, registration/login fail-closed, and authenticated account smoke tests. Do not create real customer data for testing.
+
+**Disposition:** PARTIALLY COMPLETED — Backend → Staging D1 is verified. Frontend assets and trust-root-dependent authentication are blocked. Production remains untouched.
