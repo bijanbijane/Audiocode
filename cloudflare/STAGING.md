@@ -168,3 +168,14 @@ This section supersedes any earlier statement that the Cloudflare connector has 
 - Architecture Governance run [46706632013](https://github.com/bijanbijane/Audiocode/actions/runs/46706632013), on the same source SHA: core typecheck, reliability/fault-injection, quality gates, production build, Koochik provenance/license checks, and native runtime/binary verification jobs COMPLETED / SUCCESS. The cross-target internal installer package job subsequently COMPLETED / SUCCESS; all Architecture Governance jobs are now terminal and the workflow COMPLETED / SUCCESS.
 - AVAPARDAZ run [46707043718](https://github.com/bijanbijane/Audiocode/actions/runs/46707043718), on documentation-only HEAD `116838408113ec6ef7b77f9d945b7f84ab571fc3`: Levels 1, 2–4, and 5 COMPLETED / SUCCESS.
 - The CI runs validate source/build/test behavior only. They do not deploy the frontend assets, provision signing secrets, or verify live browser → Frontend Worker → Backend Worker → D1 traffic. The live Staging inventory above remains authoritative for deployment state.
+
+
+## Live Staging re-audit — 2026-12-01 (latest connector readback)
+
+- Frontend Worker `audiocode-frontend-staging` still has one binding only: Service Binding `BACKEND` → `audiocode-backend-staging`. The live settings response contains no `ASSETS` binding and no static-assets configuration.
+- Frontend deployment inventory still contains exactly the bootstrap deployment `4f07c8ee-c216-4db0-8424-df8e63199d01`, with version `ad0a5978-4b69-4c87-9da3-615ee8c4dec6` receiving 100% traffic.
+- Workers Builds readback for Frontend tag `7172b83f33b34cc6b9505fb1bddfe8c7` returned HTTP 404 / Cloudflare code `12040`: no build configuration is associated with this script tag. The Frontend build-trigger list returned an empty array.
+- Backend secret-name inventory remains empty. Secret values were not requested or exposed.
+- Current Frontend staging config in Git is `cloudflare/frontend/wrangler.staging.toml`: it declares `ASSETS` from `../../dist-cloudflare` and `BACKEND` to the staging backend. The live Worker does not yet match this intended config.
+- The Cloudflare API supports a three-stage direct Static Assets upload (manifest/session, multipart file-byte upload, then attach assets to a Worker version). The connector can form multipart requests, but this session has no access to the complete built `dist-cloudflare/` file tree or a current-main asset artifact; external fetches from the Cloudflare execution sandbox are blocked. Do not submit a partial manifest or deploy placeholder assets. Preferred route remains Cloudflare Workers Builds from the official repository once its required user-owned credential path is available.
+- No Worker, asset, secret, Build trigger, or Production resource was modified during this read-only re-audit.
