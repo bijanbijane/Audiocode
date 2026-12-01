@@ -159,3 +159,12 @@ This section supersedes any earlier statement that the Cloudflare connector has 
 4. Run live Frontend asset, service-binding, API routing, registration/login fail-closed, and authenticated account smoke tests. Do not create real customer data for testing.
 
 **Disposition:** PARTIALLY COMPLETED — Backend → Staging D1 is verified. Frontend assets and trust-root-dependent authentication are blocked. Production remains untouched.
+
+
+## Exact-main CI reconciliation — 2026-12-01
+
+- Current repository `main` HEAD is `116838408113ec6ef7b77f9d945b7f84ab571fc3`. This is a documentation-only commit on top of application source SHA `753c408c8b825c15bc37f583a625f9497891c65e`.
+- AVAPARDAZ run [46706631807](https://github.com/bijanbijane/Audiocode/actions/runs/46706631807), on source SHA `753c408c8b825c15bc37f583a625f9497891c65e`: Level 1, Levels 2–4, and Level 5 all COMPLETED / SUCCESS. This includes the Cloudflare static-assets build, WASM size checks, frontend/backend Wrangler dry-runs (validation only), browser E2E, real ONNX/WASM inference, and CEP/supply-chain audit.
+- Architecture Governance run [46706632013](https://github.com/bijanbijane/Audiocode/actions/runs/46706632013), on the same source SHA: core typecheck, reliability/fault-injection, quality gates, production build, Koochik provenance/license checks, and native runtime/binary verification jobs COMPLETED / SUCCESS. The cross-target internal installer package job remained IN PROGRESS at the latest observation; therefore this workflow is not yet terminal and must not be marked fully passed.
+- AVAPARDAZ run [46707043718](https://github.com/bijanbijane/Audiocode/actions/runs/46707043718), on documentation-only HEAD `116838408113ec6ef7b77f9d945b7f84ab571fc3`: Levels 1, 2–4, and 5 COMPLETED / SUCCESS.
+- The CI runs validate source/build/test behavior only. They do not deploy the frontend assets, provision signing secrets, or verify live browser → Frontend Worker → Backend Worker → D1 traffic. The live Staging inventory above remains authoritative for deployment state.
