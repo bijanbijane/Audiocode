@@ -177,13 +177,24 @@ describe('Phase 1C-D: Non-Destructive Intelligent Audio Editing Integration (ED-
 
       // Reset targetId to review if needed, then approve all safe (non-CRITICAL) decisions for preview & export
       session.setDecisionApproval(targetId, 'RESET');
-      session.setBulkApproval({ action: 'APPROVE_ALL', includeNeedsReview: true });
-      if (!session.getCanonicalEdlItems().some((i) => i.status === 'APPROVED')) {
-        session.addManualCut({
+      let bulkApprovalBlocked = false;
+      try {
+        session.setBulkApproval({ action: 'APPROVE_ALL', includeNeedsReview: true });
+      } catch (error) {
+        bulkApprovalBlocked =
+          error instanceof Error &&
+          error.message.includes('CRITICAL_OR_UNKNOWN_RISK');
+      }
+      if (
+        bulkApprovalBlocked ||
+        !session.getCanonicalEdlItems().some((i) => i.status === 'APPROVED')
+      ) {
+        const manual = session.addManualCut({
           startSec: 1.3,
           endSec: 1.75,
           reason: 'حذف تپق اممم',
         });
+        session.setDecisionApproval(manual.decisionId, 'APPROVE');
       }
 
       // Generate FULL Preview and Final Export

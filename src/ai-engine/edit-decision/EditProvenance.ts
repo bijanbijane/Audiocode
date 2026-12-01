@@ -6,6 +6,7 @@ import {
   EdlPersistenceStatus,
   EdlSourceContext,
 } from './EditDecisionTypes';
+import crypto from 'node:crypto';
 
 export interface EdlStorageAdapter {
   saveEdlJson(edlId: string, serializedJson: string): Promise<void>;
@@ -17,17 +18,13 @@ export interface EdlStorageAdapter {
  * across repeated runs with identical inputs.
  */
 export function deterministicHexHash(input: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
 }
 
 export function buildDeterministicProposalId(params: {
   readonly projectId: string;
   readonly sourceAudioHash: string;
+  readonly sourceRevision?: string;
   readonly transcriptVersion: string;
   readonly eventIds: readonly string[];
   readonly operation: string;
@@ -37,6 +34,7 @@ export function buildDeterministicProposalId(params: {
   const key = [
     params.projectId,
     params.sourceAudioHash,
+    params.sourceRevision ?? params.sourceAudioHash,
     params.transcriptVersion,
     [...params.eventIds].sort().join(','),
     params.operation,
@@ -51,6 +49,7 @@ export function buildDeterministicEdlId(context: EdlSourceContext): string {
     context.projectId,
     context.sourceAudioId,
     context.sourceAudioHash,
+    context.sourceRevision ?? context.sourceAudioHash,
     context.transcriptVersion,
     String(context.sampleRate),
   ].join('|');

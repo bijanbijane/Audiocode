@@ -126,6 +126,30 @@ export interface RefinedBoundaryResult {
   readonly appliedEvidence: readonly string[];
   readonly warnings: readonly string[];
   readonly rejectionReason?: string;
+  readonly pcmProvenance?: PcmBoundaryProvenance;
+}
+
+export type PcmRefinementStatus =
+  | 'NOT_REQUESTED'
+  | 'PCM_VERIFIED'
+  | 'LINGUISTIC_BOUNDARY'
+  | 'ESTIMATED_BOUNDARY'
+  | 'HUMAN_CONFIRMED'
+  | 'NO_SAFE_BOUNDARY';
+
+export interface PcmBoundaryProvenance {
+  readonly status: PcmRefinementStatus;
+  readonly sourceId: string;
+  readonly sourceRevision: string;
+  readonly sampleRate: number;
+  readonly channelCount: number;
+  readonly windowStartSample: number;
+  readonly windowEndSampleExclusive: number;
+  readonly searchRadiusSamples: number;
+  readonly channelRmsDbfs: readonly number[];
+  readonly antiPhaseGuardApplied: boolean;
+  readonly algorithmVersion: string;
+  readonly rejectionReasons: readonly string[];
 }
 
 export type EditConfidenceClassification =
@@ -271,6 +295,14 @@ export interface EditConflictRecord {
   readonly conflictId: string;
   readonly type: EditConflictType;
   readonly involvedProposalIds: readonly string[];
+  readonly projectId?: string;
+  readonly sourceId?: string;
+  readonly sourceRevision?: string;
+  readonly trackId?: string;
+  readonly clipId?: string;
+  readonly sourceInterval?: SourceSampleInterval;
+  readonly severity?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  readonly blocking?: boolean;
   readonly resolutionAction: EditConflictResolutionAction;
   readonly winningProposalId?: string;
   readonly supersededProposalIds: readonly string[];

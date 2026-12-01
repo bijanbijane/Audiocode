@@ -11,6 +11,8 @@ import {
 import { EditDecisionEngine } from './EditDecisionEngine';
 import { EditConflictResolver } from './EditConflictResolver';
 import { EditDecisionValidator } from './EditDecisionValidator';
+import { EditBoundaryRefiner } from './EditBoundaryRefiner';
+import { createPlanarArrayPcmSource } from '../../audio-renderer/AudioSourceReader';
 
 function makeEvent(params: {
   id: string;
@@ -90,6 +92,76 @@ function makeToken(params: { id: string; startSec: number; endSec: number }): Pe
     isDisfluency: true,
   };
 }
+
+test('Task 02: source revision changes proposal identity and batch approval is atomic', async () => {
+  const context = {
+    projectId: 'proj-task02',
+    sourceAudioId: 'aud-task02',
+    sourceAudioHash: 'sha256:' + 'a'.repeat(64),
+    sourceRevision: 'rev-a',
+    transcriptVersion: 'tr-task02',
+    sampleRate: 48_000 as const,
+    channelLayout: 'mono' as const,
+    totalSourceSamples: 480_000,
+  };
+  const edlA = await EditDecisionEngine.generateEdl({
+    context,
+    events: [makeEvent({ id: 'ev-a', startSec: 1.0, endSec: 1.2 })],
+    tokens: [makeToken({ id: 'ev-a', startSec: 1.0, endSec: 1.2 })],
+  });
+  const edlB = await EditDecisionEngine.generateEdl({
+    context: { ...context, sourceRevision: 'rev-b' },
+    events: [makeEvent({ id: 'ev-a', startSec: 1.0, endSec: 1.2 })],
+    tokens: [makeToken({ id: 'ev-a', startSec: 1.0, endSec: 1.2 })],
+  });
+  assert.notEqual(edlA.edlId, edlB.edlId);
+
+  if (edlA.proposals.length > 0) {
+    const proposalId = edlA.proposals[0].proposalId;
+    const missingBatch = EditDecisionEngine.approveProposalBatch(edlA, [proposalId, 'missing-proposal'], {
+      actorId: 'tester',
+      nowMs: 1002,
+    });
+    assert.equal(missingBatch.ok, false);
+    assert.equal(missingBatch.snapshot.edlVersion, edlA.edlVersion);
+    assert.equal(missingBatch.approvedProposalIds.length, 0);
+  }
+});
+
+test('Task 02: PCM refinement validates exact revision, layout, and bounded window', async () => {
+  const pcm = new Float32Array(48000);
+  pcm.fill(0.05);
+  pcm[24000] = 0.8;
+  const source = createPlanarArrayPcmSource({
+    sourceAudioId: 'aud-pcm',
+    sourceAudioHash: 'sha256:' + 'b'.repeat(64),
+    sampleRate: 48000,
+    channels: [pcm],
+  });
+  const verified = await EditBoundaryRefiner.refinePcmWindow({
+    pcmSource: source,
+    sourceId: 'aud-pcm',
+    sourceRevision: 'sha256:' + 'b'.repeat(64),
+    boundarySample: 24000,
+    sampleRate: 48000,
+    totalSourceSamples: pcm.length,
+    searchRadiusSamples: 100,
+  });
+  assert.equal(verified.status, 'PCM_VERIFIED');
+  assert.equal(verified.windowStartSample, 23900);
+  assert.equal(verified.windowEndSampleExclusive, 24101);
+
+  const mismatch = await EditBoundaryRefiner.refinePcmWindow({
+    pcmSource: source,
+    sourceId: 'aud-pcm',
+    sourceRevision: 'sha256:' + 'c'.repeat(64),
+    boundarySample: 24000,
+    sampleRate: 48000,
+    totalSourceSamples: pcm.length,
+  });
+  assert.equal(mismatch.status, 'NO_SAFE_BOUNDARY');
+  assert.ok(mismatch.rejectionReasons.includes('PCM_SOURCE_REVISION_MISMATCH'));
+});
 
 test('EditDecisionValidator dry-run simulation shifts post-cut clips and sibling sync-group tracks without false drift', async () => {
   const sampleRate = 48_000 as const;

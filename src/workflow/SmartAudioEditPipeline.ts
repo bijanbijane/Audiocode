@@ -667,31 +667,42 @@ export class SmartAudioEditPipeline {
     let batchResult: BatchLowRiskApprovalResult | undefined;
 
     if (params.action === 'APPROVE_ALL_LOW_RISK') {
+      let skippedIds: string[] = [];
       const approvedIds: string[] = [];
-      const skippedIds: string[] = [];
       for (const p of currentEdl.proposals) {
         if (!isProposalLowRiskApprovable(p)) {
           skippedIds.push(p.proposalId);
-          continue;
-        }
-        const res = EditDecisionEngine.approveProposal(currentEdl, p.proposalId, {
-          reason: params.reason ?? 'تأیید گروهی پیشنهادهای کم‌ریسک توسط کاربر',
-          actorId: params.actorId ?? 'user',
-        });
-        if (res.ok) {
-          currentEdl = res.snapshot;
-          approvedIds.push(p.proposalId);
         } else {
-          skippedIds.push(p.proposalId);
+          approvedIds.push(p.proposalId);
         }
       }
-      batchResult = {
-        ok: true,
-        snapshot: currentEdl,
-        approvedProposalIds: approvedIds,
-        skippedProposalIds: skippedIds,
-        reasonFa: `${approvedIds.length} پیشنهاد کم‌ریسک با تأیید کاربر تصویب شد و ${skippedIds.length} مورد برای بررسی دستی باقی ماند.`,
-      };
+      const batch = EditDecisionEngine.approveProposalBatch(currentEdl, approvedIds, {
+          reason: params.reason ?? 'تأیید گروهی پیشنهادهای کم‌ریسک توسط کاربر',
+          actorId: params.actorId ?? 'user',
+      });
+      if (!batch.ok) {
+        batchResult = {
+          ok: false,
+          snapshot: currentEdl,
+          approvedProposalIds: [],
+          skippedProposalIds: currentEdl.proposals.map((p) => p.proposalId),
+          reasonFa: batch.failure?.message ?? 'تأیید گروهی به دلیل خطای اعتبارسنجی لغو شد.',
+        };
+      } else {
+        currentEdl = batch.snapshot;
+        skippedIds = currentEdl.proposals
+          .filter((p) => p.status !== 'APPROVED')
+          .map((p) => p.proposalId);
+      }
+      if (!batchResult) {
+        batchResult = {
+          ok: true,
+          snapshot: currentEdl,
+          approvedProposalIds: [...approvedIds],
+          skippedProposalIds: [...skippedIds],
+          reasonFa: `${approvedIds.length} پیشنهاد کم‌ریسک با تأیید کاربر تصویب شد و ${skippedIds.length} مورد برای بررسی دستی باقی ماند.`,
+        };
+      }
     } else {
       const ids = params.proposalIds ?? [];
       for (const id of ids) {

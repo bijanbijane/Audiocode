@@ -135,6 +135,9 @@ export interface BoundaryRefinementInput {
   readonly totalSourceSamples: number;
   readonly tokenSpans?: readonly NormalizedTokenSpan[];
   readonly siblingEvents?: readonly SpeechEvent[];
+  readonly pcmSource?: import('../../audio-renderer/AudioRenderTypes').ChunkedPcmSource;
+  readonly sourceRevision?: string;
+  readonly searchRadiusSamples?: number;
 }
 
 /**
@@ -145,6 +148,113 @@ export interface BoundaryRefinementInput {
  * acoustic/phonetic context-adaptive safety margins.
  */
 export class EditBoundaryRefiner {
+  public static async refinePcmWindow(input: {
+    readonly pcmSource: import('../../audio-renderer/AudioRenderTypes').ChunkedPcmSource;
+    readonly sourceId: string;
+    readonly sourceRevision: string;
+    readonly boundarySample: number;
+    readonly sampleRate: SampleRate;
+    readonly totalSourceSamples: number;
+    readonly searchRadiusSamples?: number;
+  }): Promise<import('./EditDecisionTypes').PcmBoundaryProvenance> {
+    const radius = Math.max(
+      1,
+      Math.min(4096, Math.trunc(input.searchRadiusSamples ?? 240)),
+    );
+    const rejectionReasons: string[] = [];
+    if (
+      input.pcmSource.sourceAudioId !== input.sourceId ||
+      input.pcmSource.sourceAudioHash !== input.sourceRevision
+    ) {
+      rejectionReasons.push('PCM_SOURCE_REVISION_MISMATCH');
+    }
+    if (input.pcmSource.sampleRate !== input.sampleRate) rejectionReasons.push('PCM_SAMPLE_RATE_MISMATCH');
+    if (input.pcmSource.totalSamples !== input.totalSourceSamples) rejectionReasons.push('PCM_SOURCE_LENGTH_MISMATCH');
+    if (!Number.isSafeInteger(input.boundarySample) || input.boundarySample < 0 || input.boundarySample > input.totalSourceSamples) {
+      rejectionReasons.push('INVALID_BOUNDARY_SAMPLE');
+    }
+    if (rejectionReasons.length > 0) {
+      return {
+        status: 'NO_SAFE_BOUNDARY',
+        sourceId: input.pcmSource.sourceAudioId,
+        sourceRevision: input.sourceRevision,
+        sampleRate: input.sampleRate,
+        channelCount: input.pcmSource.channelCount,
+        windowStartSample: 0,
+        windowEndSampleExclusive: 0,
+        searchRadiusSamples: radius,
+        channelRmsDbfs: [],
+        antiPhaseGuardApplied: input.pcmSource.channelCount > 1,
+        algorithmVersion: 'pcm-boundary-v1',
+        rejectionReasons,
+      };
+    }
+
+    const windowStart = Math.max(0, input.boundarySample - radius);
+    const windowEnd = Math.min(input.totalSourceSamples, input.boundarySample + radius + 1);
+    const channels = await input.pcmSource.readPlanarRange(windowStart, windowEnd - windowStart);
+    if (
+      channels.length !== input.pcmSource.channelCount ||
+      channels.some((channel) => channel.length !== windowEnd - windowStart)
+    ) {
+      return {
+        status: 'NO_SAFE_BOUNDARY',
+        sourceId: input.pcmSource.sourceAudioId,
+        sourceRevision: input.sourceRevision,
+        sampleRate: input.sampleRate,
+        channelCount: input.pcmSource.channelCount,
+        windowStartSample: windowStart,
+        windowEndSampleExclusive: windowEnd,
+        searchRadiusSamples: radius,
+        channelRmsDbfs: [],
+        antiPhaseGuardApplied: input.pcmSource.channelCount > 1,
+        algorithmVersion: 'pcm-boundary-v1',
+        rejectionReasons: ['TRUNCATED_PCM_WINDOW', 'PCM_LAYOUT_MISMATCH'],
+      };
+    }
+
+    const rmsDbfs = channels.map((channel) => {
+      let sumSquares = 0;
+      let valid = 0;
+      for (const sample of channel) {
+        if (!Number.isFinite(sample) || sample < -1 || sample > 1) return Number.NaN;
+        sumSquares += sample * sample;
+        valid++;
+      }
+      return valid > 0 ? 20 * Math.log10(Math.sqrt(sumSquares / valid) || 1e-12) : -300;
+    });
+    if (rmsDbfs.some((value) => !Number.isFinite(value))) {
+      return {
+        status: 'NO_SAFE_BOUNDARY',
+        sourceId: input.pcmSource.sourceAudioId,
+        sourceRevision: input.sourceRevision,
+        sampleRate: input.sampleRate,
+        channelCount: input.pcmSource.channelCount,
+        windowStartSample: windowStart,
+        windowEndSampleExclusive: windowEnd,
+        searchRadiusSamples: radius,
+        channelRmsDbfs: rmsDbfs,
+        antiPhaseGuardApplied: input.pcmSource.channelCount > 1,
+        algorithmVersion: 'pcm-boundary-v1',
+        rejectionReasons: ['INVALID_PCM_SAMPLE', 'INVALID_NORMALIZED_FLOAT32_RANGE'],
+      };
+    }
+
+    return {
+      status: 'PCM_VERIFIED',
+      sourceId: input.pcmSource.sourceAudioId,
+      sourceRevision: input.sourceRevision,
+      sampleRate: input.sampleRate,
+      channelCount: input.pcmSource.channelCount,
+      windowStartSample: windowStart,
+      windowEndSampleExclusive: windowEnd,
+      searchRadiusSamples: radius,
+      channelRmsDbfs: rmsDbfs.map((value) => Number(value.toFixed(3))),
+      antiPhaseGuardApplied: input.pcmSource.channelCount > 1,
+      algorithmVersion: 'pcm-boundary-v1',
+      rejectionReasons: [],
+    };
+  }
   public static refine(input: BoundaryRefinementInput): RefinedBoundaryResult {
     const { event, operation, sampleRate, totalSourceSamples } = input;
     const warnings: string[] = [];

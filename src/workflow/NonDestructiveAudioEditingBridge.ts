@@ -914,15 +914,10 @@ export class NonDestructiveAudioEditingSession {
       });
       if (res.ok) {
         this.currentEdl = res.snapshot;
-      } else if (target.risk.approvalPermitted && target.risk.overallLevel !== 'CRITICAL') {
-        // Explicit user override when boundary is valid and not CRITICAL risk
-        this.currentEdl = {
-          ...this.currentEdl,
-          edlVersion: this.currentEdl.edlVersion + 1,
-          proposals: this.currentEdl.proposals.map((p) =>
-            p.proposalId === decisionId ? { ...p, status: 'APPROVED' as const } : p,
-          ),
-        };
+      } else {
+        throw new Error(
+          `${res.failure?.code ?? 'APPROVAL_REJECTED'}: ${res.failure?.message ?? 'Canonical approval validation failed.'}`,
+        );
       }
     } else if (action === 'REJECT') {
       const res = EditDecisionEngine.rejectProposal(this.currentEdl, decisionId, {
@@ -932,13 +927,9 @@ export class NonDestructiveAudioEditingSession {
       if (res.ok) {
         this.currentEdl = res.snapshot;
       } else {
-        this.currentEdl = {
-          ...this.currentEdl,
-          edlVersion: this.currentEdl.edlVersion + 1,
-          proposals: this.currentEdl.proposals.map((p) =>
-            p.proposalId === decisionId ? { ...p, status: 'REJECTED' as const } : p,
-          ),
-        };
+        throw new Error(
+          `${res.failure?.code ?? 'REJECTION_REJECTED'}: ${res.failure?.message ?? 'Canonical rejection validation failed.'}`,
+        );
       }
     } else {
       const res = EditDecisionEngine.requestReview(this.currentEdl, decisionId, {
@@ -948,13 +939,9 @@ export class NonDestructiveAudioEditingSession {
       if (res.ok) {
         this.currentEdl = res.snapshot;
       } else {
-        this.currentEdl = {
-          ...this.currentEdl,
-          edlVersion: this.currentEdl.edlVersion + 1,
-          proposals: this.currentEdl.proposals.map((p) =>
-            p.proposalId === decisionId ? { ...p, status: 'NEEDS_REVIEW' as const } : p,
-          ),
-        };
+        throw new Error(
+          `${res.failure?.code ?? 'REVIEW_REQUEST_REJECTED'}: ${res.failure?.message ?? 'Canonical review transition failed.'}`,
+        );
       }
     }
 
@@ -975,8 +962,8 @@ export class NonDestructiveAudioEditingSession {
     }
     this.pushUndoHistory(`setBulkApproval:${params.action}`);
 
-    let nextEdl = this.currentEdl;
-    for (const p of nextEdl.proposals) {
+    const selectedIds: string[] = [];
+    for (const p of this.currentEdl.proposals) {
       if (p.status === 'SUPERSEDED' || this.invalidatedDecisionIds.has(p.proposalId)) continue;
       const canonicalAction = mapProposalToCanonicalActionType(p);
       if (params.actionTypeFilter && canonicalAction !== params.actionTypeFilter) {
@@ -997,46 +984,38 @@ export class NonDestructiveAudioEditingSession {
         ) {
           continue;
         }
-        const res = EditDecisionEngine.approveProposal(nextEdl, p.proposalId, {
-          reason: 'Bulk user approval',
-          actorId: 'user',
-        });
-        if (res.ok) {
-          nextEdl = res.snapshot;
-        } else if (
-          params.includeNeedsReview &&
-          p.proposedRange &&
-          p.risk.approvalPermitted &&
-          p.risk.overallLevel !== 'CRITICAL'
-        ) {
-          nextEdl = {
-            ...nextEdl,
-            edlVersion: nextEdl.edlVersion + 1,
-            proposals: nextEdl.proposals.map((item) =>
-              item.proposalId === p.proposalId ? { ...item, status: 'APPROVED' as const } : item,
-            ),
-          };
-        }
+        selectedIds.push(p.proposalId);
       } else {
-        const res = EditDecisionEngine.rejectProposal(nextEdl, p.proposalId, {
+        selectedIds.push(p.proposalId);
+      }
+    }
+    if (params.action === 'APPROVE_ALL') {
+      const result = EditDecisionEngine.approveProposalBatch(this.currentEdl, selectedIds, {
+        reason: 'Bulk user approval',
+        actorId: 'user',
+      });
+      if (!result.ok) {
+        throw new Error(
+          `${result.failure?.code ?? 'BULK_APPROVAL_REJECTED'}: ${result.failure?.message ?? 'Bulk approval validation failed.'}`,
+        );
+      }
+      this.currentEdl = result.snapshot;
+    } else {
+      let nextEdl = this.currentEdl;
+      for (const proposalId of selectedIds) {
+        const result = EditDecisionEngine.rejectProposal(nextEdl, proposalId, {
           reason: 'Bulk user rejection',
           actorId: 'user',
         });
-        if (res.ok) {
-          nextEdl = res.snapshot;
-        } else {
-          nextEdl = {
-            ...nextEdl,
-            edlVersion: nextEdl.edlVersion + 1,
-            proposals: nextEdl.proposals.map((item) =>
-              item.proposalId === p.proposalId ? { ...item, status: 'REJECTED' as const } : item,
-            ),
-          };
+        if (!result.ok) {
+          throw new Error(
+            `${result.failure?.code ?? 'BULK_REJECTION_REJECTED'}: ${result.failure?.message ?? 'Bulk rejection validation failed.'}`,
+          );
         }
+        nextEdl = result.snapshot;
       }
+      this.currentEdl = nextEdl;
     }
-
-    this.currentEdl = nextEdl;
     return this.getCanonicalEdlItems();
   }
 
@@ -1202,7 +1181,7 @@ export class NonDestructiveAudioEditingSession {
       requiresHumanReview: false,
       protectedEvent: false,
       createdAtMs: Date.now(),
-      status: 'APPROVED',
+      status: 'NEEDS_REVIEW',
       validationStatus: 'VALID',
       validationIssues: [],
       provenance: {

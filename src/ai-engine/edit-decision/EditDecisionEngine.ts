@@ -48,6 +48,13 @@ export interface HumanDecisionResult {
   readonly failure: EditValidationFailure | null;
 }
 
+export interface BulkApprovalResult {
+  readonly ok: boolean;
+  readonly snapshot: EditDecisionListSnapshot;
+  readonly approvedProposalIds: readonly string[];
+  readonly failure: EditValidationFailure | null;
+}
+
 /**
  * Risk-Aware Edit Decision Engine & Immutable EDL Manager (AVP-P05-001)
  *
@@ -479,6 +486,74 @@ export class EditDecisionEngine {
       actorId: options?.actorId,
       nowMs,
     });
+  }
+
+  /** All-or-nothing approval of an explicit proposal batch. */
+  public static approveProposalBatch(
+    edl: EditDecisionListSnapshot,
+    proposalIds: readonly string[],
+    options?: {
+      readonly reason?: string;
+      readonly actorId?: string;
+      readonly nowMs?: number;
+    },
+  ): BulkApprovalResult {
+    if (proposalIds.length === 0) {
+      return {
+        ok: false,
+        snapshot: edl,
+        approvedProposalIds: [],
+        failure: {
+          code: 'INVALID_STATE_TRANSITION',
+          severity: 'ERROR',
+          message: 'Bulk approval requires at least one proposalId.',
+          actionableFix: 'Provide one or more explicit proposal IDs.',
+        },
+      };
+    }
+    if (new Set(proposalIds).size !== proposalIds.length) {
+      return {
+        ok: false,
+        snapshot: edl,
+        approvedProposalIds: [],
+        failure: {
+          code: 'DUPLICATE_PROPOSAL_ID',
+          severity: 'ERROR',
+          message: 'Bulk approval contains duplicate proposal IDs.',
+          actionableFix: 'Remove duplicate IDs before retrying.',
+        },
+      };
+    }
+
+    let candidate = edl;
+    const approvedIds: string[] = [];
+    for (const proposalId of proposalIds) {
+      const result = this.approveProposal(candidate, proposalId, {
+        reason: options?.reason,
+        actorId: options?.actorId,
+        nowMs: options?.nowMs,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          snapshot: edl,
+          approvedProposalIds: [],
+          failure: result.failure,
+        };
+      }
+      candidate = result.snapshot;
+      approvedIds.push(proposalId);
+    }
+    const finalValidation = EditDecisionValidator.validateEdlSnapshot(candidate);
+    if (!finalValidation.isValid) {
+      return {
+        ok: false,
+        snapshot: edl,
+        approvedProposalIds: [],
+        failure: finalValidation.failures.find((f) => f.severity === 'ERROR') ?? null,
+      };
+    }
+    return { ok: true, snapshot: candidate, approvedProposalIds: approvedIds, failure: null };
   }
 
   public static rejectProposal(
@@ -1095,6 +1170,7 @@ export class EditDecisionEngine {
     const proposalId = buildDeterministicProposalId({
       projectId: context.projectId,
       sourceAudioHash: context.sourceAudioHash,
+      sourceRevision: context.sourceRevision,
       transcriptVersion: eventTranscriptVersion,
       eventIds: [event.eventId],
       operation: evalRes.operation,
