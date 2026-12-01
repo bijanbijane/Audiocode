@@ -1,6 +1,6 @@
 # AudioCode Cloudflare Backend Worker
 
-Status: source foundation implemented; not deployed and not connected to production traffic.
+Status: full Worker source is deployed and smoke-verified in isolated Staging (`audiocode-backend-staging` → Staging D1); not deployed to Production. Registration/login remain fail-closed until the original Ed25519 key pair, key ID, and key version are recovered and provisioned.
 
 ## Implemented in this increment
 
