@@ -50,6 +50,7 @@ export interface TranscriptToken {
 export interface TranscriptDocument {
   readonly schemaVersion: 'avp.transcript.v1';
   readonly transcriptVersion: string;
+  readonly sourceRevision?: string;
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
   readonly sampleRate: number;
@@ -179,6 +180,158 @@ export interface SmartEditPreviewResult {
   readonly windowEndSample: number;
   readonly appliedProposalIds: readonly string[];
   readonly failureReason?: string;
+}
+
+export interface AudioSourceIdentity {
+  readonly sourceId: string;
+  readonly contentHash: string;
+  readonly sampleRate: number;
+  readonly channelCount: number;
+  readonly totalSamples: number;
+  readonly durationSeconds: number;
+  readonly format: string;
+}
+
+export type SemanticDecision =
+  | 'SAFE_CANDIDATE'
+  | 'PRESERVE'
+  | 'HUMAN_REVIEW_REQUIRED'
+  | 'INSUFFICIENT_EVIDENCE';
+
+export type Engine02TypedErrorCode =
+  | 'INVALID_SOURCE_IDENTITY'
+  | 'INVALID_TIMESTAMP'
+  | 'MISSING_PROVENANCE'
+  | 'CONFLICTING_PROVENANCE'
+  | 'INVALID_SPEECH_EVENT'
+  | 'ANALYSIS_UNCERTAIN';
+
+export interface Engine02TypedError {
+  readonly code: Engine02TypedErrorCode;
+  readonly message: string;
+  readonly sourceId?: string;
+  readonly transcriptVersion?: string;
+  readonly evidenceNotes: readonly string[];
+}
+
+export class Engine02AnalysisError extends Error {
+  readonly code: Engine02TypedErrorCode;
+  readonly sourceId?: string;
+  readonly evidenceNotes: readonly string[];
+
+  constructor(error: Engine02TypedError) {
+    super(`${error.code}: ${error.message}`);
+    this.name = 'Engine02AnalysisError';
+    this.code = error.code;
+    this.sourceId = error.sourceId;
+    this.evidenceNotes = [...error.evidenceNotes];
+  }
+}
+
+export type SpeechEventEvidenceType =
+  | 'MODEL_GENERATED'
+  | 'TRANSCRIPT_DERIVED'
+  | 'TIMING_ALIGNMENT'
+  | 'ACOUSTIC'
+  | 'HUMAN_CONFIRMED';
+
+export function validateAudioSourceIdentity(
+  identity: AudioSourceIdentity,
+): readonly Engine02TypedError[] {
+  const errors: Engine02TypedError[] = [];
+  if (!identity.sourceId?.trim()) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Missing canonical source identity.',
+      evidenceNotes: ['sourceId is required'],
+    });
+  }
+  const hash = identity.contentHash?.trim() ?? '';
+  const validHash =
+    /^[a-fA-F0-9]{64}$/.test(hash) || /^sha256:[a-fA-F0-9]{64}$/.test(hash);
+  if (!validHash) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Invalid SHA-256 content hash.',
+      sourceId: identity.sourceId,
+      evidenceNotes: ['Expected 64 hexadecimal characters or sha256:<64 hexadecimal characters>'],
+    });
+  }
+  if (!Number.isFinite(identity.sampleRate) || identity.sampleRate <= 0) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Sample rate must be finite and positive.',
+      sourceId: identity.sourceId,
+      evidenceNotes: [`sampleRate=${String(identity.sampleRate)}`],
+    });
+  }
+  if (!Number.isInteger(identity.channelCount) || identity.channelCount <= 0) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Channel count must be a positive integer.',
+      sourceId: identity.sourceId,
+      evidenceNotes: [`channelCount=${String(identity.channelCount)}`],
+    });
+  }
+  if (!Number.isSafeInteger(identity.totalSamples) || identity.totalSamples <= 0) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Total samples must be a positive safe integer.',
+      sourceId: identity.sourceId,
+      evidenceNotes: [`totalSamples=${String(identity.totalSamples)}`],
+    });
+  }
+  if (!Number.isFinite(identity.durationSeconds) || identity.durationSeconds <= 0) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Duration must be finite and positive.',
+      sourceId: identity.sourceId,
+      evidenceNotes: [`durationSeconds=${String(identity.durationSeconds)}`],
+    });
+  }
+  if (!identity.format?.trim()) {
+    errors.push({
+      code: 'INVALID_SOURCE_IDENTITY',
+      message: 'Missing source format.',
+      sourceId: identity.sourceId,
+      evidenceNotes: ['format is required'],
+    });
+  }
+  return errors;
+}
+
+export function validateEngine02Timestamp(
+  timeSeconds: number,
+  identity: AudioSourceIdentity,
+): readonly Engine02TypedError[] {
+  const errors: Engine02TypedError[] = [];
+  if (!Number.isFinite(timeSeconds) || timeSeconds < 0) {
+    errors.push({
+      code: 'INVALID_TIMESTAMP',
+      message: 'Timestamp must be finite and non-negative.',
+      sourceId: identity.sourceId,
+      evidenceNotes: [`timeSeconds=${String(timeSeconds)}`],
+    });
+    return errors;
+  }
+  const samplePosition = Math.round(timeSeconds * identity.sampleRate);
+  if (
+    !Number.isSafeInteger(samplePosition) ||
+    samplePosition < 0 ||
+    samplePosition > identity.totalSamples
+  ) {
+    errors.push({
+      code: 'INVALID_TIMESTAMP',
+      message: 'Timestamp maps outside the declared source interval.',
+      sourceId: identity.sourceId,
+      evidenceNotes: [
+        `timeSeconds=${String(timeSeconds)}`,
+        `samplePosition=${String(samplePosition)}`,
+        `totalSamples=${String(identity.totalSamples)}`,
+      ],
+    });
+  }
+  return errors;
 }
 
 export interface PrecisionAudioRenderer {

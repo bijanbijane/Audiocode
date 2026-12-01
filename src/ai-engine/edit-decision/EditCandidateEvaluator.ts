@@ -62,6 +62,76 @@ function normalizeText(text?: string): string {
     .trim();
 }
 
+export type PersianSemanticDecision =
+  | 'SAFE_CANDIDATE'
+  | 'PRESERVE'
+  | 'HUMAN_REVIEW_REQUIRED'
+  | 'INSUFFICIENT_EVIDENCE';
+
+export function classifyPersianSemanticDecision(
+  event: SpeechEvent,
+  context?: {
+    readonly surroundingText?: string;
+    readonly isQuotation?: boolean;
+    readonly isList?: boolean;
+  },
+): PersianSemanticDecision {
+  if (
+    event.detectionState === 'UNSUPPORTED' ||
+    event.detectionState === 'UNCERTAIN' ||
+    event.uncertaintyState === 'INSUFFICIENT_EVIDENCE' ||
+    event.uncertaintyState === 'CONFLICTING_EVIDENCE' ||
+    event.uncertaintyState === 'UNSUPPORTED_CAPABILITY'
+  ) {
+    return 'INSUFFICIENT_EVIDENCE';
+  }
+
+  const text = normalizeText(event.relatedText ?? event.linguisticEvidence?.canonicalForm);
+  const surrounding = normalizeText(context?.surroundingText);
+  if (
+    context?.isQuotation ||
+    context?.isList ||
+    /(^|[\\s،؛])(?:نه|نبود|ندارم|ندارد|ندارند|نکن|نکنند|هیچ)(?:$|[\\s،؛])/u.test(text) ||
+    /«|»/.test(surrounding)
+  ) {
+    return 'PRESERVE';
+  }
+
+  if (
+    event.category === 'FALSE_START' ||
+    event.category === 'SELF_CORRECTION' ||
+    event.subtype === 'INTENTIONAL_EMPHASIS_REPETITION' ||
+    event.subtype === 'LEGITIMATE_LEXICAL_REPETITION' ||
+    event.subtype === 'MEANINGFUL_DISCOURSE_MARKER_PRESERVED'
+  ) {
+    return 'PRESERVE';
+  }
+
+  if (
+    event.category === 'UNCERTAIN_SPEECH_EVENT' ||
+    event.requiresHumanReview ||
+    event.confidence < 0.58 ||
+    event.scores.acousticScore === null ||
+    event.provenance.timingPrecision === 'SEGMENT_ONLY' ||
+    event.provenance.timingPrecision === 'NONE'
+  ) {
+    return 'HUMAN_REVIEW_REQUIRED';
+  }
+
+  if (
+    event.category === 'WORD_REPETITION' ||
+    event.category === 'SYLLABLE_REPETITION' ||
+    event.category === 'STUTTER' ||
+    event.category === 'FILLER'
+  ) {
+    if (event.subtype === 'ACCIDENTAL_WORD_REPETITION' || event.subtype === 'SYLLABLE_REPETITION') {
+      return 'SAFE_CANDIDATE';
+    }
+  }
+
+  return 'HUMAN_REVIEW_REQUIRED';
+}
+
 export function classifyEventConfidence(event: SpeechEvent): EditConfidenceClassification {
   if (
     event.detectionState === 'UNSUPPORTED' ||

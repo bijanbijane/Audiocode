@@ -55,6 +55,8 @@ export interface SpeechSegmentTimingInput {
 
 export interface SpeechEventAnalysisRequest {
   readonly trackId: string;
+  readonly sourceId?: string;
+  readonly sourceRevision?: string;
   readonly sampleRate: SampleRate;
   readonly totalSamples: number;
   /** Either provide a mono PCM buffer directly OR a bounded streaming window reader */
@@ -276,7 +278,19 @@ export class SpeechEventEngine {
         truncatedByEventCap = true;
         return;
       }
-      allEvents.push(applyPrecisionEligibilityAndThresholds(ev, config));
+      const eligible = applyPrecisionEligibilityAndThresholds(ev, config);
+      const evidenceTypes: SpeechEvent['evidenceTypes'] = [
+        ...(ev.linguisticEvidence ? (['TRANSCRIPT_DERIVED'] as const) : []),
+        ...(ev.acousticEvidence ? (['ACOUSTIC'] as const) : []),
+        ...(ev.provenance.timingPrecision !== 'NONE' ? (['TIMING_ALIGNMENT'] as const) : []),
+        'MODEL_GENERATED',
+      ];
+      allEvents.push({
+        ...eligible,
+        sourceId: request.sourceId,
+        sourceRevision: request.sourceRevision,
+        evidenceTypes,
+      });
     };
 
     // --- 1. Bounded Window Acoustic + Cross-Modal Processing ---

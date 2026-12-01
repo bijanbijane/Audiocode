@@ -10,6 +10,8 @@ export const SPEECH_EVENT_THRESHOLD_CONFIG_VERSION = 'speech-thresholds-v1.0.0';
 
 export type SpeechEventCategory =
   | 'FILLER'
+  | 'NORMAL_SPEECH'
+  | 'REPETITION'
   | 'WORD_REPETITION'
   | 'SYLLABLE_REPETITION'
   | 'STUTTER'
@@ -176,6 +178,15 @@ export interface SpeechEventProvenance {
 export interface SpeechEvent {
   readonly eventId: string;
   readonly trackId: string;
+  readonly sourceId?: string;
+  readonly sourceRevision?: string;
+  readonly evidenceTypes?: readonly (
+    | 'MODEL_GENERATED'
+    | 'TRANSCRIPT_DERIVED'
+    | 'TIMING_ALIGNMENT'
+    | 'ACOUSTIC'
+    | 'HUMAN_CONFIRMED'
+  )[];
   readonly category: SpeechEventCategory;
   readonly subtype: SpeechEventSubtype;
   readonly detectionState: SpeechEventDetectionState;
@@ -205,6 +216,103 @@ export interface SpeechEvent {
   /** Explicit safeguard stating observable speech pattern only, never medical diagnosis */
   readonly nonMedicalNotice?: string;
   readonly explanationFa: string;
+}
+
+export interface SpeechEventEvidenceValidationIssue {
+  readonly code:
+    | 'DUPLICATE_EVENT_ID'
+    | 'OVERLAPPING_EVENTS'
+    | 'MISSING_PROVENANCE'
+    | 'INVALID_TIMING'
+    | 'SEGMENT_ONLY_TIMING'
+    | 'CONFLICTING_CLASSIFICATION';
+  readonly eventId?: string;
+  readonly message: string;
+}
+
+export function validateSpeechEventEvidence(
+  events: readonly SpeechEvent[],
+  context: {
+    readonly sourceId: string;
+    readonly sampleRate: number;
+    readonly totalSamples: number;
+  },
+): readonly SpeechEventEvidenceValidationIssue[] {
+  const issues: SpeechEventEvidenceValidationIssue[] = [];
+  const seen = new Set<string>();
+  const ordered = [...events].sort((a, b) => a.startSec - b.startSec || a.eventId.localeCompare(b.eventId));
+
+  for (let i = 0; i < ordered.length; i++) {
+    const event = ordered[i];
+    if (seen.has(event.eventId)) {
+      issues.push({
+        code: 'DUPLICATE_EVENT_ID',
+        eventId: event.eventId,
+        message: `Duplicate stable event ID "${event.eventId}".`,
+      });
+    }
+    seen.add(event.eventId);
+
+    if (!event.sourceId || event.sourceId !== context.sourceId) {
+      issues.push({
+        code: 'MISSING_PROVENANCE',
+        eventId: event.eventId,
+        message: 'Event source ID is missing or contradicts the validated source.',
+      });
+    }
+    if (!Number.isFinite(event.startSec) || !Number.isFinite(event.endSec) || event.endSec <= event.startSec) {
+      issues.push({
+        code: 'INVALID_TIMING',
+        eventId: event.eventId,
+        message: 'Event interval is non-finite, reversed, or zero-length.',
+      });
+    } else {
+      const startSample = Math.round(event.startSec * context.sampleRate);
+      const endSample = Math.round(event.endSec * context.sampleRate);
+      if (
+        startSample < 0 ||
+        endSample > context.totalSamples ||
+        !Number.isSafeInteger(startSample) ||
+        !Number.isSafeInteger(endSample)
+      ) {
+        issues.push({
+          code: 'INVALID_TIMING',
+          eventId: event.eventId,
+          message: 'Event interval maps outside the declared source.',
+        });
+      }
+    }
+    if (
+      event.provenance.timingPrecision === 'SEGMENT_ONLY' ||
+      event.provenance.timingPrecision === 'PARTIAL'
+    ) {
+      issues.push({
+        code: 'SEGMENT_ONLY_TIMING',
+        eventId: event.eventId,
+        message: 'Segment-level or partial timing must not be treated as precise word timing.',
+      });
+    }
+    if (event.scores.conflicts.length > 0 && event.detectionState === 'DETECTED') {
+      issues.push({
+        code: 'CONFLICTING_CLASSIFICATION',
+        eventId: event.eventId,
+        message: 'Detected classification conflicts with recorded evidence.',
+      });
+    }
+
+    for (let j = i + 1; j < ordered.length; j++) {
+      const next = ordered[j];
+      if (next.startSec >= event.endSec) break;
+      if (next.trackId === event.trackId && next.eventId !== event.eventId) {
+        issues.push({
+          code: 'OVERLAPPING_EVENTS',
+          eventId: event.eventId,
+          message: `Event "${event.eventId}" overlaps "${next.eventId}".`,
+        });
+      }
+    }
+  }
+  return issues;
 }
 
 export type TimelineSuggestionClass =

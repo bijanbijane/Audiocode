@@ -31,12 +31,19 @@ import {
 import { EditDecisionEngine } from './EditDecisionEngine';
 import { isSupportedSampleRate } from './EditBoundaryRefiner';
 import type { EditDecisionListSnapshot } from './EditDecisionTypes';
+import {
+  Engine02AnalysisError,
+  validateAudioSourceIdentity,
+  type AudioSourceIdentity,
+} from '../../workflow/SmartAudioEditContracts';
 
 export interface Engine02FromShahabRequest {
   readonly projectId: string;
   readonly trackId?: string;
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
+  readonly sourceRevision?: string;
+  readonly format?: string;
   readonly sampleRate: SampleRate;
   readonly totalSourceSamples: number;
   readonly channelLayout?: 'mono' | 'stereo';
@@ -107,6 +114,21 @@ function resolveEdlSampleRate(rate: number): SampleRate {
 export async function analyzeShahabOutputWithEngine02(
   request: Engine02FromShahabRequest,
 ): Promise<Engine02SmartEditOutput> {
+  const identity: AudioSourceIdentity = {
+    sourceId: request.sourceAudioId,
+    contentHash: request.sourceAudioHash,
+    sampleRate: request.sampleRate,
+    channelCount: request.channelLayout === 'stereo' ? 2 : 1,
+    totalSamples: request.totalSourceSamples,
+    durationSeconds: request.sampleRate > 0
+      ? request.totalSourceSamples / request.sampleRate
+      : 0,
+    format: request.format ?? 'unknown',
+  };
+  const identityFailures = validateAudioSourceIdentity(identity);
+  if (identityFailures.length > 0) {
+    throw new Engine02AnalysisError(identityFailures[0]);
+  }
   const trackId = request.trackId ?? 'track-main';
   const nowMs = request.nowMs ?? Date.now();
   const config =
@@ -152,6 +174,8 @@ export async function analyzeShahabOutputWithEngine02(
 
   const speechEvents = await SpeechEventEngine.analyzeRecording({
     trackId,
+    sourceId: request.sourceAudioId,
+    sourceRevision: request.sourceRevision,
     sampleRate: analysisRate,
     totalSamples: analysisTotalSamples,
     pcmMono: request.pcmMono,
@@ -181,6 +205,7 @@ export async function analyzeShahabOutputWithEngine02(
       projectId: request.projectId,
       sourceAudioId: request.sourceAudioId,
       sourceAudioHash: request.sourceAudioHash,
+      sourceRevision: request.sourceRevision,
       transcriptVersion,
       alignmentVersion: shahab
         ? 'segment-stride-40ms-no-word-align'

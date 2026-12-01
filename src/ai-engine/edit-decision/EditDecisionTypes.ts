@@ -157,6 +157,7 @@ export interface EditProposalProvenance {
   readonly projectId: string;
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
+  readonly sourceRevision?: string;
   readonly transcriptVersion: string;
   readonly alignmentVersion?: string;
   readonly speechEventSourceIds: readonly string[];
@@ -204,6 +205,7 @@ export interface EditProposal {
   readonly trackId: string;
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
+  readonly sourceRevision?: string;
   readonly transcriptVersion: string;
   readonly alignmentVersion?: string;
   readonly speechEventSourceIds: readonly string[];
@@ -323,6 +325,7 @@ export interface EditDecisionListSnapshot {
   readonly projectId: string;
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
+  readonly sourceRevision?: string;
   readonly transcriptVersion: string;
   readonly alignmentVersion?: string;
   readonly timebaseFlicksPerSecond: typeof FLICKS_PER_SECOND;
@@ -353,6 +356,7 @@ export interface EdlSourceContext {
   readonly projectId: string;
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
+  readonly sourceRevision?: string;
   readonly transcriptVersion: string;
   readonly alignmentVersion?: string;
   readonly eventDetectorVersion?: string;

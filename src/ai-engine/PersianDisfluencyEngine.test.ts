@@ -111,3 +111,12 @@ test('Detects ZWNJ-joined discourse filler «به‌اصطلاح» and direct si
   assert.ok(rep, 'Expected direct word repetition detection');
   assert.deepEqual(rep.affectedTokenIds, ['t4']);
 });
+
+test('Persian normalization keeps original text separate and preserves ZWNJ/orthography variants', () => {
+  const raw = 'به‌اصطلاح  يي ك كتاب‌ها';
+  const normalized = PersianTextNormalizer.normalize(raw);
+  assert.equal(normalized.original, raw);
+  assert.notEqual(normalized.normalized, normalized.original);
+  assert.equal(normalized.normalized.includes('ی'), true);
+  assert.equal(normalized.normalized.includes('ک'), true);
+});

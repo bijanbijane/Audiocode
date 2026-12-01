@@ -17,6 +17,11 @@ import { AudioRenderPlanner } from '../../audio-renderer/AudioRenderPlanner';
 import type { AudioRenderConfig } from '../../audio-renderer/AudioRenderTypes';
 import { decodeWavToMono16k } from '../../shahab/ShahabZipformerEngine';
 import { createShahabSdkEngine, type ShahabSdkTranscriptResult } from '../../shahab/sdk/ShahabSdk';
+import {
+  validateAudioSourceIdentity,
+  validateEngine02Timestamp,
+  type AudioSourceIdentity,
+} from '../../workflow/SmartAudioEditContracts';
 
 const SAMPLE_RATE: SampleRate = 16000;
 
@@ -1009,3 +1014,23 @@ test(
   }
   },
 );
+
+test('22. Engine 02 source identity and timestamp validation rejects invalid provenance', () => {
+  const identity: AudioSourceIdentity = {
+    sourceId: 'audio-foundation',
+    contentHash: 'a'.repeat(64),
+    sampleRate: 16000,
+    channelCount: 1,
+    totalSamples: 16000,
+    durationSeconds: 1,
+    format: 'wav',
+  };
+  assert.deepEqual(validateAudioSourceIdentity(identity), []);
+  assert.equal(validateEngine02Timestamp(-0.1, identity).length > 0, true);
+  assert.equal(validateEngine02Timestamp(Number.NaN, identity).length > 0, true);
+  assert.equal(validateEngine02Timestamp(1.0, identity).length, 0);
+  assert.equal(validateEngine02Timestamp(1.1, identity).length > 0, true);
+
+  const invalidIdentity = { ...identity, channelCount: 1.5, sampleRate: 0 };
+  assert.equal(validateAudioSourceIdentity(invalidIdentity).length >= 2, true);
+});
