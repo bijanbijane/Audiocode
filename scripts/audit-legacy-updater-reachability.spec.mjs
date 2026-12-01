@@ -63,11 +63,11 @@ test('scans benchmark source roots for legacy updater references', () => {
     );
     writeFileSync(
       path.join(targetDirectory, 'ProductionReleaseAndBetaEngine.ts'),
-      'export class AvapardazPackageUpdateManager {}\\n',
+      'export class AvapardazPackageUpdateManager {}\n',
     );
     writeFileSync(
       path.join(benchmarkDirectory, 'legacy-updater-entry.mjs'),
-      "import { AvapardazPackageUpdateManager } from '../../src/lifecycle/ProductionReleaseAndBetaEngine.js';\\n",
+      "import { AvapardazPackageUpdateManager } from '../../src/lifecycle/ProductionReleaseAndBetaEngine.js';\n",
     );
 
     const result = spawnSync(
@@ -78,7 +78,7 @@ test('scans benchmark source roots for legacy updater references', () => {
 
     assert.equal(result.error, undefined, 'audit process must start successfully');
     assert.notEqual(result.status, 0, 'audit must detect a legacy updater reference under benchmarks/');
-    assert.match(result.stderr, /benchmarks\\/phase02\\/legacy-updater-entry\\.mjs/);
+    assert.match(result.stderr, /benchmarks\/phase02\/legacy-updater-entry\.mjs/);
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
