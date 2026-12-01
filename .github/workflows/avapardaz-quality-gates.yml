@@ -33,6 +33,8 @@ jobs:
             src/ai-engine/MultiSpeakerDiarizationAndCrosstalkEngine.test.ts
       - name: Build production web bundle
         run: npm run build
+      - name: Verify browser-safe deterministic provenance hashing
+        run: npx tsx --test src/ai-engine/edit-decision/EditProvenance.test.ts
       - name: Install Playwright Chromium runtime
         run: npx playwright install --with-deps chromium
       - name: Run real Studio browser E2E

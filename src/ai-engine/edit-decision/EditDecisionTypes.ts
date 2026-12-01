@@ -405,7 +405,7 @@ export interface EditDecisionGenerationRequest {
   readonly context: EdlSourceContext;
   readonly events: readonly SpeechEvent[];
   readonly tokens?: readonly (TimedPersianToken | PersianWordToken)[];
-  readonly pcmSource?: import('../../audio-renderer/AudioRenderTypes').ChunkedPcmSource;
+  readonly pcmSource?: import('../../audio-renderer/ChunkedPcmSource').ChunkedPcmSource;
   /** Optional explicit per-event transcript version map to catch mixed-version inputs */
   readonly eventTranscriptVersions?: Readonly<Record<string, string>>;
   /** Optional bounded batch size for deterministic large-list processing (default: 64) */
