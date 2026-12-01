@@ -50,6 +50,7 @@ import {
   CANONICAL_TARGET_SAMPLE_RATE_HZ,
   MAX_TOTAL_INGESTION_BUFFERS_BYTES,
   NativeIngestionMemoryTracker,
+  cleanupOrphanedCanonicalIngestionFiles,
   createStreamingCanonicalAudioSource,
   decodeWavChunkToPlanar,
   parseSourceWavHeaderBounded,
@@ -887,6 +888,10 @@ test('Phase 1C-A (4): Section 8 & 9 — Failure, Cancellation, Crash, Disk Error
       fs.writeFileSync(path.join(orphanDir1, 'canonical_16k_mono.wav.part'), 'orphan');
       fs.writeFileSync(path.join(orphanDir2, 'canonical_16k_mono.wav'), 'orphan');
       assert.equal(countCanonDirs(tmpDir), 2);
+
+      const cleanupResult = cleanupOrphanedCanonicalIngestionFiles(tmpDir);
+      assert.equal(cleanupResult.cleanedCount, 2);
+      assert.equal(cleanupResult.failureCount, 0);
 
       const engine = new LocalSherpaNeuralEngine({ canonicalStagingDir: tmpDir });
       env.installMockModelOnEngine(engine);

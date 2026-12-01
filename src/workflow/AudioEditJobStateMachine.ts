@@ -37,6 +37,7 @@ export interface AudioEditJob {
   readonly outputArtifactId?: string;
   readonly errorCode?: string;
   readonly errorMessage?: string;
+  readonly executionGeneration?: number;
 }
 
 export class IllegalJobStateTransitionError extends Error {
@@ -172,7 +173,10 @@ export function transitionAudioEditJob(
     edlId: patch?.edlId ?? current.edlId,
     previewArtifactId: patch?.previewArtifactId ?? current.previewArtifactId,
     outputArtifactId: patch?.outputArtifactId ?? current.outputArtifactId,
-    errorCode: nextStatus === 'FAILED' ? (patch?.errorCode ?? current.errorCode) : undefined,
+    errorCode:
+      nextStatus === 'FAILED' || nextStatus === 'CANCELLED'
+        ? (patch?.errorCode ?? current.errorCode)
+        : undefined,
     errorMessage:
       nextStatus === 'FAILED' || nextStatus === 'CANCELLED'
         ? (patch?.errorMessage ?? current.errorMessage)

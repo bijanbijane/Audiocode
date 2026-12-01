@@ -379,7 +379,19 @@ function verifyTargetRuntimeManifest(binaryPath: string, libDir: string, target:
     const runtimeRoot = path.dirname(path.dirname(binaryPath));
     const manifestPath = path.join(runtimeRoot, 'runtime-manifest.json');
     if (!fs.existsSync(manifestPath)) return false;
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const manifestFd = fs.openSync(manifestPath, 'r');
+    let manifestText = '';
+    try {
+      const manifestChunk = Buffer.allocUnsafe(64 * 1024);
+      let manifestBytes = 0;
+      while ((manifestBytes = fs.readSync(manifestFd, manifestChunk, 0, manifestChunk.length, null)) > 0) {
+        manifestText += manifestChunk.subarray(0, manifestBytes).toString('utf8');
+        if (manifestText.length > 1024 * 1024) return false;
+      }
+    } finally {
+      fs.closeSync(manifestFd);
+    }
+    const manifest = JSON.parse(manifestText);
     const hashFile = (filePath: string): string => {
       const hash = crypto.createHash('sha256');
       const fd = fs.openSync(filePath, 'r');
@@ -968,9 +980,14 @@ export class LocalSherpaNeuralEngine {
     const cpuCount = os.cpus()?.length || 4;
     this.defaultCpuThreads = Math.max(1, Math.min(8, options?.cpuThreads ?? Math.min(4, cpuCount)));
     try {
-      cleanupOrphanedCanonicalIngestionFiles(options?.canonicalStagingDir);
-    } catch {
-      // ignore startup cleanup failure on non-existent dir
+      const cleanup = cleanupOrphanedCanonicalIngestionFiles(options?.canonicalStagingDir);
+      if (cleanup.failureCount > 0) {
+        console.warn('[AVAPARDAZ] Canonical ingestion cleanup reported inaccessible orphan artifacts.');
+      }
+    } catch (error) {
+      console.warn(
+        `[AVAPARDAZ] Canonical ingestion startup cleanup failed: ${error instanceof Error ? error.name : 'CLEANUP_FAILED'}`,
+      );
     }
     this.refreshInstalledModels();
   }
@@ -1615,7 +1632,12 @@ export class LocalSherpaNeuralEngine {
           try { child.kill('SIGKILL'); } catch { /* best effort */ }
           return;
         }
-        stdout.push(Buffer.from(chunk));
+        if (stdout.length < 4096) {
+          stdout.push(Buffer.from(chunk));
+        } else {
+          fail(new Error('SHAHAB_BATCH_OUTPUT_RECORD_LIMIT_EXCEEDED'));
+          try { child.kill('SIGKILL'); } catch { /* best effort */ }
+        }
       });
       child.stderr.on('data', (chunk: Buffer) => {
         sampleRss();
@@ -1635,7 +1657,7 @@ export class LocalSherpaNeuralEngine {
           return;
         }
 
-        const output = Buffer.concat(stdout).toString('utf8');
+        const output = stdout.map((chunk) => chunk.toString('utf8')).join('');
         const parsed: SherpaJsonOutput[] = [];
         for (const rawLine of output.split(/\r?\n/)) {
           const line = rawLine.trim();

@@ -475,12 +475,15 @@ const DEFAULT_CANONICAL_STAGING_ROOT = path.join(
 export function cleanupOrphanedCanonicalIngestionFiles(
   stagingRoot = DEFAULT_CANONICAL_STAGING_ROOT,
   activeJobIds: ReadonlySet<string> = new Set(),
-): number {
-  if (!fs.existsSync(stagingRoot)) return 0;
+): { readonly cleanedCount: number; readonly failureCount: number } {
+  if (!fs.existsSync(stagingRoot)) return { cleanedCount: 0, failureCount: 0 };
   let cleaned = 0;
+  let failures = 0;
   try {
     const lstat = fs.lstatSync(stagingRoot);
-    if (lstat.isSymbolicLink() || !lstat.isDirectory()) return 0;
+    if (lstat.isSymbolicLink() || !lstat.isDirectory()) {
+      return { cleanedCount: 0, failureCount: 1 };
+    }
     for (const entryName of fs.readdirSync(stagingRoot)) {
       if (!/^canon_[a-f0-9]{16,32}/i.test(entryName)) continue;
       const jobIdMatch = entryName.match(/^(canon_[a-f0-9]{16,32})/i);
@@ -493,13 +496,13 @@ export function cleanupOrphanedCanonicalIngestionFiles(
         fs.rmSync(fullPath, { recursive: true, force: true });
         cleaned += 1;
       } catch {
-        // ignore
+        failures++;
       }
     }
   } catch {
-    // ignore
+    failures++;
   }
-  return cleaned;
+  return { cleanedCount: cleaned, failureCount: failures };
 }
 
 function buildCanonical16kMonoWavHeader(sampleCount: number): Buffer {

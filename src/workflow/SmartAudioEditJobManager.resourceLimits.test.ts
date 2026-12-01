@@ -134,6 +134,21 @@ function makeManager(
   });
 }
 
+test('SmartAudioEditJobManager cancellation is idempotent and ignores late callbacks', () => {
+  const pipeline = makePipeline();
+  const manager = makeManager(pipeline);
+  const created = manager.createJobFromAudio({ ownerId: 'owner-1', jobId: 'job-cancel-race' });
+  assert.equal(created.job.status, 'IDLE');
+
+  const first = manager.cancelJob('job-cancel-race', 'owner-1');
+  const second = manager.cancelJob('job-cancel-race', 'owner-1');
+  assert.equal(first.job.status, 'CANCELLED');
+  assert.equal(second.job.status, 'CANCELLED');
+  assert.equal(first.job.errorCode, 'USER_CANCELLATION');
+  assert.equal(second.job.errorCode, 'USER_CANCELLATION');
+  manager.disposeAll();
+});
+
 test('SmartAudioEditJobManager rejects a single job larger than the retained-byte cap without inserting it', () => {
   const manager = makeManager(makePipeline({ rawBytes: ONE_MIB + 1 }));
   assert.throws(

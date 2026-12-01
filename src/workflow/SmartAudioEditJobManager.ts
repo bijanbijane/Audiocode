@@ -55,6 +55,7 @@ export interface SmartAudioEditJobManagerLimits {
 
 interface ManagedJobEntry {
   readonly ownerId: string;
+  generation: number;
   job: AudioEditJob;
   session: SmartAudioEditSession;
   audio: ImportedAudioContext | null;
@@ -215,6 +216,7 @@ export class SmartAudioEditJobManager {
     try {
     const entry: ManagedJobEntry = {
       ownerId,
+      generation: 1,
       job,
       session,
       audio,
@@ -312,6 +314,7 @@ export class SmartAudioEditJobManager {
 
     const { controller, cleanup } = this.linkAbortController(options?.signal, options?.timeoutMs);
     entry.activeAbort = controller;
+    const operationGeneration = entry.generation;
     entry.lastAccessedAtMs = Date.now();
     this.activeAsrCount++;
 
@@ -324,7 +327,14 @@ export class SmartAudioEditJobManager {
         languageHint: options?.languageHint ?? 'fa',
         signal: controller.signal,
         onJobUpdate: (updated) => {
-          entry.job = updated;
+          if (
+            entry.generation === operationGeneration &&
+            entry.job.status !== 'COMPLETED' &&
+            entry.job.status !== 'FAILED' &&
+            entry.job.status !== 'CANCELLED'
+          ) {
+            entry.job = updated;
+          }
         },
       });
       entry.job = afterAsr.job;
@@ -415,6 +425,7 @@ export class SmartAudioEditJobManager {
 
     const { controller, cleanup } = this.linkAbortController(params.signal, params.timeoutMs);
     entry.activeAbort = controller;
+    const operationGeneration = entry.generation;
     entry.lastAccessedAtMs = Date.now();
     try {
       const res = await this.pipeline.generatePreview({
@@ -427,7 +438,14 @@ export class SmartAudioEditJobManager {
         crossfadeMs: params.crossfadeMs,
         abortSignal: controller.signal,
         onJobUpdate: (updated) => {
-          entry.job = updated;
+          if (
+            entry.generation === operationGeneration &&
+            entry.job.status !== 'COMPLETED' &&
+            entry.job.status !== 'FAILED' &&
+            entry.job.status !== 'CANCELLED'
+          ) {
+            entry.job = updated;
+          }
         },
       });
       entry.job = res.job;
@@ -479,6 +497,7 @@ export class SmartAudioEditJobManager {
 
     const { controller, cleanup } = this.linkAbortController(params?.signal, params?.timeoutMs);
     entry.activeAbort = controller;
+    const operationGeneration = entry.generation;
     entry.lastAccessedAtMs = Date.now();
     this.activeRenderCount++;
     let managedOutputDir: string | null = null;
@@ -502,7 +521,14 @@ export class SmartAudioEditJobManager {
         outputFilePath,
         abortSignal: controller.signal,
         onJobUpdate: (updated) => {
-          entry.job = updated;
+          if (
+            entry.generation === operationGeneration &&
+            entry.job.status !== 'COMPLETED' &&
+            entry.job.status !== 'FAILED' &&
+            entry.job.status !== 'CANCELLED'
+          ) {
+            entry.job = updated;
+          }
         },
       });
 
@@ -576,14 +602,18 @@ export class SmartAudioEditJobManager {
   public cancelJob(jobId: string, ownerId?: string): JobSnapshotResponse {
     this.sweepExpiredJobs();
     const entry = this.requireEntry(jobId, ownerId);
+    if (entry.job.status === 'CANCELLED' || entry.job.status === 'COMPLETED' || entry.job.status === 'FAILED') {
+      entry.lastAccessedAtMs = Date.now();
+      return this.toSnapshot(entry);
+    }
+    entry.generation += 1;
     if (entry.activeAbort) {
       entry.activeAbort.abort();
     }
-    if (entry.job.status !== 'CANCELLED' && entry.job.status !== 'COMPLETED' && entry.job.status !== 'FAILED') {
-      entry.job = transitionAudioEditJob(entry.job, 'CANCELLED', {
-        errorMessage: 'عملیات توسط کاربر لغو شد.',
-      });
-    }
+    entry.job = transitionAudioEditJob(entry.job, 'CANCELLED', {
+      errorCode: 'USER_CANCELLATION',
+      errorMessage: 'عملیات توسط کاربر لغو شد.',
+    });
     entry.lastAccessedAtMs = Date.now();
     return this.toSnapshot(entry);
   }

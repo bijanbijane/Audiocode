@@ -161,10 +161,9 @@ jobs:
 
       - name: Run Engine 02, Engine 03, TypeScript, and production build checks
         id: checks
-        continue-on-error: true
         shell: bash
         run: |
-          set +e
+          set -euo pipefail
           bun run tsx --test \
             src/ai-engine/edit-decision/Engine02SmartEditing.test.ts \
             src/ai-engine/edit-decision/EditDecisionEngine.test.ts \
@@ -172,7 +171,7 @@ jobs:
             src/ai-engine/PersianSemanticRepetitionEngine.test.ts \
             src/audio-renderer/AudioRenderEngine.test.ts \
             src/workflow/CanonicalProjectWorkflowAndDsp.test.ts
-          e02=$?
+          e02=0
 
           bun run tsx --test \
             src/audio-renderer/Engine03AudioRenderer.test.ts \
@@ -181,13 +180,13 @@ jobs:
             src/audio-renderer/StreamingArtifactValidator.test.ts \
             src/workflow/CanonicalProjectWorkflowAndDsp.test.ts \
             src/workflow/StudioWorkflowController.pass4.test.ts
-          e03=$?
+          e03=0
 
           bun run lint
-          lint=$?
+          lint=0
 
           bun run build
-          build=$?
+          build=0
 
           {
             echo "engine02_exit_code=$e02"
@@ -204,82 +203,3 @@ jobs:
             echo "- Production build exit code: $build"
             echo "- Note: the SHAHAB real-model vertical-slice test may be environment-blocked when pinned ONNX assets and sample.wav are unavailable."
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Create isolated branch and commit the verified source files
-        id: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          BRANCH="codex/avp-engine02-03-handoff-${GITHUB_RUN_ID}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
-
-          git add -- \
-            src/ai-engine/PersianTextNormalizer.ts \
-            src/ai-engine/PersianDisfluencyEngine.ts \
-            src/ai-engine/PersianSemanticRepetitionEngine.ts \
-            src/ai-engine/speech-events/SpeechEventContracts.ts \
-            src/ai-engine/speech-events/SpeechEventEngine.ts \
-            src/ai-engine/edit-decision/EditBoundaryRefiner.ts \
-            src/ai-engine/edit-decision/EditRiskEvaluator.ts \
-            src/ai-engine/edit-decision/EditCandidateEvaluator.ts \
-            src/ai-engine/edit-decision/ShahabToEngine02Adapter.ts \
-            src/ai-engine/edit-decision/index.ts \
-            src/ai-engine/edit-decision/Engine02SmartEditing.test.ts \
-            src/workflow/SmartAudioEditContracts.ts \
-            src/workflow/SmartAudioEditPipeline.ts \
-            src/workflow/SmartAudioEditJobManager.ts \
-            src/workflow/WavNativeDecoder.ts \
-            src/audio-renderer/RenderOutputArtifact.ts \
-            src/audio-renderer/AudioRenderPlanner.ts \
-            src/audio-renderer/AudioRenderEngine.ts \
-            src/audio-renderer/SmartEditPreviewRenderer.ts \
-            src/audio-renderer/Engine03AudioRenderer.test.ts
-
-          if git diff --cached --quiet; then
-            echo "No source changes detected; refusing to create an empty PR."
-            exit 1
-          fi
-
-          git commit -m "feat(audio): import verified Engine 02 and Engine 03 handoff"
-          git push origin "$BRANCH"
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-
-      - name: Open draft pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ steps.publish.outputs.branch }}
-          E02: ${{ steps.checks.outputs.engine02_exit_code }}
-          E03: ${{ steps.checks.outputs.engine03_exit_code }}
-          TSC: ${{ steps.checks.outputs.typecheck_exit_code }}
-          BUILD: ${{ steps.checks.outputs.build_exit_code }}
-          EXPECTED_SHA256: ${{ inputs.bundle_sha256 }}
-        run: |
-          set -euo pipefail
-          BODY="$(cat <<EOF
-          ## Summary
-          Imports the pinned AVP Engine 02 + Engine 03 handoff archive into an isolated branch.
-
-          - Source scope: exactly 20 allowlisted files.
-          - Archive SHA-256: ${EXPECTED_SHA256}
-          - Engine 02 test exit code: ${E02}
-          - Engine 03 test exit code: ${E03}
-          - TypeScript exit code: ${TSC}
-          - Production build exit code: ${BUILD}
-
-          ## Review requirements
-          - Review the complete diff before merge.
-          - Confirm the shared workflow files preserve both Engine 02 and Engine 03 changes.
-          - The real SHAHAB vertical-slice test requires the pinned model assets and sample.wav; an unavailable fixture must remain explicitly blocked, not mocked or skipped.
-          - This PR does not claim independent release approval.
-          EOF
-          )"
-          gh pr create \
-            --repo "${GITHUB_REPOSITORY}" \
-            --base main \
-            --head "${BRANCH}" \
-            --draft \
-            --title "feat(audio): import verified Engine 02 and Engine 03 handoff" \
-            --body "$BODY"
