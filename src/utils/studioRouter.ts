@@ -54,10 +54,14 @@ export function parseStudioRoute(locationLike?: {
 
   // Clean project studio path: /studio or /studio/:projectId
   if (path === '/studio' || path.startsWith('/studio/')) {
-    const pathId =
-      path.length > '/studio/'.length
-        ? decodeURIComponent(path.slice('/studio/'.length))
-        : null;
+    let pathId: string | null = null;
+    if (path.length > '/studio/'.length) {
+      try {
+        pathId = decodeURIComponent(path.slice('/studio/'.length));
+      } catch {
+        pathId = null;
+      }
+    }
     const validPathId = pathId && pathId.trim().length > 0 ? pathId.trim() : null;
     const resolvedTab: StudioWorkspaceTab =
       queryLab && (queryTab === 'shahab' || queryTab === 'graph' || queryTab === 'storage')

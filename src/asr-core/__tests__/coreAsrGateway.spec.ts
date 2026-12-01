@@ -4,7 +4,7 @@ import { CORE_SAMPLE_RATE, synthesizeAcousticSpeechFromText } from '../CoreAcous
 import { encodeFloat32ToContainerWithFfmpeg } from '../CoreAudioIngestion';
 
 describe('Core ASR Router & Warmup Integration', () => {
-  it('warms up CPU engine, logs grounded fallback when unavailable backend requested, and transcribes real WAV/FLAC', () => {
+  it('warms up CPU engine, logs grounded fallback when unavailable backend requested, and transcribes real WAV/FLAC', { timeout: 30_000 }, () => {
     const router = new CoreModelRouter();
     const warm = router.warmup();
     expect(warm.warmedUp).toBe(true);

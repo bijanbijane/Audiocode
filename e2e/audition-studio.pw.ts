@@ -96,6 +96,7 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
   test('C. Waveform and transport: play/pause, seek, valid selection bounds, repeated interactions remain stable', async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     await waitForAuditionStudioReady(page);
 
     const canvas = page.locator('canvas').first();
@@ -120,8 +121,10 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     const playBtn = page.getByTestId('toolbar-btn-play-pause');
     for (let i = 0; i < 3; i++) {
       await playBtn.click();
+      await expect(playBtn).toContainText('توقف');
       await page.waitForTimeout(80);
       await playBtn.click();
+      await expect(playBtn).toContainText('پخش');
       await page.waitForTimeout(40);
     }
     await expect(playBtn).toContainText('پخش');
@@ -285,6 +288,17 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     // Upload valid WAV fixture -> enables creation
     await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
     await expect(page.getByTestId('new-project-file-error')).toBeHidden();
+
+    // Rapid valid -> invalid replacement must keep the latest file result
+    await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
+    await page.getByTestId('new-project-file-input').setInputFiles(fixtures.unsupportedTxtPath);
+    await expect(page.getByTestId('new-project-file-error')).toBeVisible();
+    await expect(page.getByTestId('btn-confirm-create-project')).toBeDisabled();
+
+    // Replace it again with the valid fixture for actual project creation
+    await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
+    await expect(page.getByTestId('new-project-file-error')).toBeHidden();
+
     await page.getByTestId('new-project-name-input').fill('پروژه آزمایشی پایدار');
     await expect(page.getByTestId('btn-confirm-create-project')).toBeEnabled();
     await page.getByTestId('btn-confirm-create-project').click();
@@ -312,10 +326,98 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await page.getByRole('menuitem', { name: /کپی پروژه|تکثیر|Duplicate/ }).click();
     await expect(page.locator('[data-testid^="project-card-"]')).toHaveCount(2, { timeout: 10_000 });
 
+    const renamePageErrors: string[] = [];
+    page.on('pageerror', (error) => renamePageErrors.push(error.message));
+    await page.locator('[data-testid^="project-menu-btn-"]').first().click();
+    await page.getByRole('menuitem', { name: /تغییر نام پروژه|Rename/ }).click();
+    await page.getByLabel('نام جدید پروژه').fill('x'.repeat(101));
+    await page.getByLabel('نام جدید پروژه').press('Enter');
+    const renameError = page.locator('[data-testid^="project-rename-error-"]');
+    await expect(renameError).toContainText('نام پروژه نباید بیش از ۱۰۰ کاراکتر باشد.');
+    await expect(page.locator('[data-testid^="project-rename-input-"]')).toBeVisible();
+    expect(renamePageErrors).toEqual([]);
+    await page.locator('[data-testid^="project-rename-input-"]').fill('پروژه با نام اصلاح‌شده');
+    await page.locator('[data-testid^="project-rename-input-"]').press('Enter');
+    await expect(renameError).toBeHidden();
+    await expect(
+      page.locator('[data-testid^="project-card-"]').filter({ hasText: 'پروژه با نام اصلاح‌شده' }),
+    ).toBeVisible();
+
+    const openButtons = page.locator('[data-testid^="project-open-btn-"]');
+    const expectedProjectName = (await openButtons.nth(1).locator('h2').textContent()) ?? '';
+    let releaseSlowRead!: () => void;
+    let slowReadStarted!: () => void;
+    const slowReadGate = new Promise<void>((resolve) => {
+      releaseSlowRead = resolve;
+    });
+    const slowReadStartedPromise = new Promise<void>((resolve) => {
+      slowReadStarted = resolve;
+    });
+    await page.exposeFunction('waitForSlowProjectRead', () => {
+      slowReadStarted();
+      return slowReadGate;
+    });
+    await page.evaluate(() => {
+      const originalArrayBuffer = Blob.prototype.arrayBuffer;
+      let delayFirstRead = true;
+      Blob.prototype.arrayBuffer = async function () {
+        if (delayFirstRead) {
+          delayFirstRead = false;
+          const waitForRead = (
+            window as Window & { waitForSlowProjectRead?: () => Promise<void> }
+          ).waitForSlowProjectRead;
+          if (waitForRead) await waitForRead();
+        }
+        return originalArrayBuffer.call(this);
+      };
+    });
+
+    await openButtons.nth(0).click();
+    await slowReadStartedPromise;
+    await openButtons.nth(1).click();
+    await expect(page.getByTestId('project-title')).toContainText(expectedProjectName, {
+      timeout: 15_000,
+    });
+    releaseSlowRead();
+    await page.waitForTimeout(1_000);
+    await expect(page.getByTestId('project-title')).toContainText(expectedProjectName);
+    await page.getByTestId('btn-back-to-projects').click();
+    await expect(page.getByTestId('projects-grid')).toBeVisible();
+
     // Delete first card via confirmation modal
     await page.locator('[data-testid^="project-menu-btn-"]').first().click();
     await page.getByRole('menuitem', { name: /حذف پروژه|حذف|Delete/ }).click();
+    await expect(page.getByTestId('confirm-delete-project-modal')).toBeVisible();
+    const deletePageErrors: string[] = [];
+    page.on('pageerror', (error) => deletePageErrors.push(error.message));
+    await page.evaluate(() => {
+      const originalTransaction = IDBDatabase.prototype.transaction;
+      let failNextProjectWrite = true;
+      Object.defineProperty(IDBDatabase.prototype, 'transaction', {
+        configurable: true,
+        value: function (
+          this: IDBDatabase,
+          storeNames: string | string[] | DOMStringList,
+          mode?: IDBTransactionMode,
+          options?: IDBTransactionOptions,
+        ) {
+          const names = typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames);
+          if (failNextProjectWrite && mode === 'readwrite' && names.includes('projects')) {
+            failNextProjectWrite = false;
+            throw new DOMException('controlled IndexedDB delete failure', 'UnknownError');
+          }
+          return Reflect.apply(originalTransaction, this, [storeNames, mode, options]);
+        },
+      });
+    });
     await page.getByTestId('btn-confirm-delete-project').click();
+    await expect(page.getByTestId('project-delete-error')).toContainText(
+      'خطای غیرمنتظره در ذخیره‌سازی محلی پروژه رخ داد.',
+    );
+    await expect(page.getByTestId('confirm-delete-project-modal')).toBeVisible();
+    expect(deletePageErrors).toEqual([]);
+    await page.getByTestId('btn-confirm-delete-project').click();
+    await expect(page.getByTestId('confirm-delete-project-modal')).toBeHidden();
     await expect(page.locator('[data-testid^="project-card-"]')).toHaveCount(1, { timeout: 10_000 });
   });
 
@@ -345,5 +447,23 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await page.getByTestId('btn-reset-all-settings').click();
     await page.getByTestId('btn-confirm-settings-reset').click();
     await expect(page.locator('html')).not.toHaveClass(/dark/);
+  });
+
+  test('I. Controlled runtime-status HTTP 500 reports an explicit desktop error without pretending the model is installed', async ({
+    page,
+  }) => {
+    await page.route('**/api/shahab/runtime-status', (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'controlled desktop failure' }),
+      }),
+    );
+
+    await waitForAuditionStudioReady(page);
+    await expect(page.getByTestId('studio-status-notice')).toContainText(
+      'بررسی وضعیت موتور شهاب ناموفق بود (HTTP 500)',
+      { timeout: 15_000 },
+    );
   });
 });

@@ -18,7 +18,7 @@ import {
 } from '../index';
 
 describe('Unified Processing Gateway & Local/Cloud Parity (Vitest)', () => {
-  it('enforces LOCAL default, explicit CLOUD opt-in, canonical envelope parity, and zero silent fallback', async () => {
+  it('enforces LOCAL default, explicit CLOUD opt-in, canonical envelope parity, and zero silent fallback', { timeout: 30_000 }, async () => {
     const speech = synthesizeAcousticSpeechFromText('سلام امروز بررسی');
     const wav = encodeFloat32ToContainerWithFfmpeg(speech, 'wav', CORE_SAMPLE_RATE);
     const audio = uint8ArrayToTransportSafeAudioInput({

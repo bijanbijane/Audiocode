@@ -584,6 +584,10 @@ export class StudioAudioTransport {
   private isPlaying = false;
   private activeSessionToken: symbol | null = null;
 
+  public getIsPlaying(): boolean {
+    return this.isPlaying;
+  }
+
   private ensureContext(sampleRate: number): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

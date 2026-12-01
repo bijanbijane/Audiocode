@@ -27,7 +27,7 @@ import {
   ProjectSortField,
   filterAndSortProjects,
 } from '../projects/projectLibraryLogic';
-import { projectLibraryStore } from '../projects/projectLibraryStore';
+import { ProjectStoreError, projectLibraryStore } from '../projects/projectLibraryStore';
 import { GlobalAppBar } from './GlobalAppBar';
 import { ShellSystemCluster } from './ShellSystemCluster';
 import { AccessibleModal } from './AccessibleModal';
@@ -142,8 +142,11 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [isSavingRename, setIsSavingRename] = useState(false);
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<PersistedProjectSummary | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
   const [previewModeNote, setPreviewModeNote] = useState<Record<string, 'audio' | 'pattern'>>({});
   const previewTimerRef = useRef<number | null>(null);
@@ -303,24 +306,74 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
   }, [projects, searchQuery, statusFilter, sortBy]);
 
   const handleStartRename = (item: PersistedProjectSummary) => {
+    if (isSavingRename) return;
     setOpenMenuId(null);
     setRenamingId(item.id);
     setRenameDraft(item.name);
+    setRenameError(null);
   };
 
   const handleCommitRename = async (projectId: string) => {
-    const clean = renameDraft.trim();
-    setRenamingId(null);
-    if (!clean) return;
-    await onRenameProject(projectId, clean);
+    if (isSavingRename) return;
+    const clean = renameDraft.replace(/\s+/g, ' ').trim();
+    if (!clean) {
+      setRenameError(isFa ? 'نام پروژه نمی‌تواند خالی باشد.' : 'Project name cannot be empty.');
+      return;
+    }
+
+    setIsSavingRename(true);
+    setRenameError(null);
+    try {
+      await onRenameProject(projectId, clean);
+      setRenamingId(null);
+    } catch (err) {
+      setRenameError(
+        err instanceof ProjectStoreError
+          ? isFa
+            ? err.messageFa
+            : err.message
+          : err instanceof Error
+            ? err.message
+            : isFa
+              ? 'تغییر نام پروژه ناموفق بود.'
+              : 'Unable to rename project.',
+      );
+    } finally {
+      setIsSavingRename(false);
+    }
   };
+
+  const renderRenameError = (projectId: string) =>
+    renameError ? (
+      <p
+        id={`project-rename-error-${projectId}`}
+        data-testid={`project-rename-error-${projectId}`}
+        role="alert"
+        className="text-[11px] text-[var(--avp-error)]"
+      >
+        {renameError}
+      </p>
+    ) : null;
 
   const handleConfirmDelete = async () => {
     if (!confirmDeleteItem) return;
     setIsDeleting(true);
+    setDeleteError(null);
     try {
       await onDeleteProject(confirmDeleteItem.id);
       setConfirmDeleteItem(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof ProjectStoreError
+          ? isFa
+            ? err.messageFa
+            : err.message
+          : err instanceof Error
+            ? err.message
+            : isFa
+              ? 'حذف پروژه ناموفق بود.'
+              : 'Unable to delete project.',
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -805,6 +858,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                                 data-testid={`project-delete-btn-${item.id}`}
                                 onClick={() => {
                                   setOpenMenuId(null);
+                                  setDeleteError(null);
                                   setConfirmDeleteItem(item);
                                 }}
                                 className="w-full px-3 py-2 text-start hover:bg-[var(--avp-error)]/10 text-[var(--avp-error)] flex items-center gap-2 cursor-pointer"
@@ -820,29 +874,39 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                       {/* Title + Audio Filename + Technical Spec Badge */}
                       <div className="space-y-1.5">
                         {isRenaming ? (
-                          <div
-                            className="relative z-10 flex items-center gap-1.5"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              type="text"
-                              autoFocus
-                              aria-label={isFa ? 'نام جدید پروژه' : 'New project name'}
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') void handleCommitRename(item.id);
-                                if (e.key === 'Escape') setRenamingId(null);
-                              }}
-                              className="flex-1 h-8 px-2.5 rounded-lg border border-[var(--avp-brand)] bg-[var(--avp-bg)] text-xs font-semibold focus:outline-none"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => void handleCommitRename(item.id)}
-                              className="h-8 px-2.5 rounded-lg bg-[var(--avp-brand)] text-white text-xs font-semibold cursor-pointer"
-                            >
-                              {isFa ? 'ثبت' : 'Save'}
-                            </button>
+                          <div className="relative z-10 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                autoFocus
+                                data-testid={`project-rename-input-${item.id}`}
+                                aria-label={isFa ? 'نام جدید پروژه' : 'New project name'}
+                                aria-describedby={renameError ? `project-rename-error-${item.id}` : undefined}
+                                disabled={isSavingRename}
+                                value={renameDraft}
+                                onChange={(e) => {
+                                  setRenameDraft(e.target.value);
+                                  setRenameError(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void handleCommitRename(item.id);
+                                  if (e.key === 'Escape' && !isSavingRename) {
+                                    setRenamingId(null);
+                                    setRenameError(null);
+                                  }
+                                }}
+                                className="flex-1 h-8 px-2.5 rounded-lg border border-[var(--avp-brand)] bg-[var(--avp-bg)] text-xs font-semibold focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                disabled={isSavingRename}
+                                onClick={() => void handleCommitRename(item.id)}
+                                className="h-8 px-2.5 rounded-lg bg-[var(--avp-brand)] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                {isSavingRename ? (isFa ? 'در حال ذخیره...' : 'Saving...') : isFa ? 'ثبت' : 'Save'}
+                              </button>
+                            </div>
+                            {renderRenameError(item.id)}
                           </div>
                         ) : (
                           <button
@@ -1015,26 +1079,39 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                                 )}
                               </button>
                               {isRenaming ? (
-                                <div className="flex items-center gap-1">
-                                  <input
-                                    type="text"
-                                    autoFocus
-                                    aria-label={isFa ? 'نام جدید پروژه' : 'New project name'}
-                                    value={renameDraft}
-                                    onChange={(e) => setRenameDraft(e.target.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') void handleCommitRename(item.id);
-                                      if (e.key === 'Escape') setRenamingId(null);
-                                    }}
-                                    className="h-7 px-2 rounded border border-[var(--avp-brand)] bg-[var(--avp-bg)] text-xs font-semibold focus:outline-none"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCommitRename(item.id)}
-                                    className="h-7 px-2 rounded bg-[var(--avp-brand)] text-white text-[11px] font-semibold cursor-pointer"
-                                  >
-                                    {isFa ? 'ثبت' : 'Save'}
-                                  </button>
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex items-center gap-1">
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      data-testid={`project-rename-input-${item.id}`}
+                                      aria-label={isFa ? 'نام جدید پروژه' : 'New project name'}
+                                      aria-describedby={renameError ? `project-rename-error-${item.id}` : undefined}
+                                      disabled={isSavingRename}
+                                      value={renameDraft}
+                                      onChange={(e) => {
+                                        setRenameDraft(e.target.value);
+                                        setRenameError(null);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') void handleCommitRename(item.id);
+                                        if (e.key === 'Escape' && !isSavingRename) {
+                                          setRenamingId(null);
+                                          setRenameError(null);
+                                        }
+                                      }}
+                                      className="h-7 px-2 rounded border border-[var(--avp-brand)] bg-[var(--avp-bg)] text-xs font-semibold focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={isSavingRename}
+                                      onClick={() => void handleCommitRename(item.id)}
+                                      className="h-7 px-2 rounded bg-[var(--avp-brand)] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                                    >
+                                      {isSavingRename ? (isFa ? 'در حال ذخیره...' : 'Saving...') : isFa ? 'ثبت' : 'Save'}
+                                    </button>
+                                  </div>
+                                  {renderRenameError(item.id)}
                                 </div>
                               ) : (
                                 <button
@@ -1106,7 +1183,10 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                               <button
                                 type="button"
                                 data-testid={`project-menu-btn-${item.id}`}
-                                onClick={() => setConfirmDeleteItem(item)}
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setConfirmDeleteItem(item);
+                                }}
                                 title={isFa ? 'حذف پروژه' : 'Delete project'}
                                 aria-label={isFa ? 'حذف پروژه' : 'Delete project'}
                                 className="w-11 h-11 lg:w-7 lg:h-7 rounded-[var(--avp-radius-sm)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-error)] hover:bg-[var(--avp-error)]/10 inline-flex items-center justify-center cursor-pointer"
@@ -1130,7 +1210,10 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
       <AccessibleModal
         isOpen={Boolean(confirmDeleteItem)}
         onClose={() => {
-          if (!isDeleting) setConfirmDeleteItem(null);
+          if (!isDeleting) {
+            setConfirmDeleteItem(null);
+            setDeleteError(null);
+          }
         }}
         disableEscape={isDeleting}
         closeOnBackdropClick={!isDeleting}
@@ -1157,10 +1240,19 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               </div>
             </div>
 
+            {deleteError && (
+              <p data-testid="project-delete-error" role="alert" className="text-xs text-[var(--avp-error)]">
+                {deleteError}
+              </p>
+            )}
+
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setConfirmDeleteItem(null)}
+                onClick={() => {
+                  setConfirmDeleteItem(null);
+                  setDeleteError(null);
+                }}
                 disabled={isDeleting}
                 className="avp-btn avp-btn-outline"
               >

@@ -175,6 +175,7 @@ import {
 } from './lifecycle/BrowserPersianModelInstaller';
 import {
   fetchShahabRuntimeStatus,
+  fetchShahabRuntimeStatusProbe,
   fetchShahabSampleAudioFile,
   transcribePcmWithShahabLocal,
   type ShahabLocalRuntimeStatusResponse,
@@ -477,6 +478,7 @@ export default function App() {
 
   const transportRef = useRef<StudioAudioTransport | null>(null);
   const projectResourceLeaseRef = useRef<ProjectResourceLeaseSlot>(new ProjectResourceLeaseSlot());
+  const projectOpenSequenceRef = useRef(0);
   const isMountedRef = useRef<boolean>(true);
   const activePlaybackScopeRef = useRef<'timeline' | 'selection'>('timeline');
   const historyRef = useRef<TimelineHistoryManager>(new TimelineHistoryManager());
@@ -656,11 +658,12 @@ export default function App() {
         }
       });
 
-    void fetchShahabRuntimeStatus()
-      .then((status) => {
+    void fetchShahabRuntimeStatusProbe()
+      .then((probe) => {
         if (cancelled) return;
         setShahabStatusCheckedOnce(true);
         setShahabStatusLastCheckedMs(Date.now());
+        const status = probe.status;
         if (status) {
           shahabRuntimeStatusRef.current = status;
           setShahabRuntimeStatus(status);
@@ -672,6 +675,8 @@ export default function App() {
               message: `موتور شهاب (${status.modelId}) متصل و آماده اجرا است.`,
             });
           }
+        } else if (probe.errorFa) {
+          setStatusNotice(probe.errorFa);
         }
       })
       .catch(() => {
@@ -711,14 +716,18 @@ export default function App() {
 
     if (showSpinner) setIsRefreshingShahabStatus(true);
     try {
-      const status = await fetchShahabRuntimeStatus(probeController.signal);
+      const probe = await fetchShahabRuntimeStatusProbe(probeController.signal);
       if (!isMountedRef.current || seq !== shahabProbeSeqRef.current || probeController.signal.aborted) {
         return;
       }
       setShahabStatusCheckedOnce(true);
       setShahabStatusLastCheckedMs(Date.now());
+      const status = probe.status;
       shahabRuntimeStatusRef.current = status;
       setShahabRuntimeStatus(status);
+      if (!status && probe.errorFa) {
+        setStatusNotice(probe.errorFa);
+      }
       if (status?.available) {
         const currentAsrState = workflowRef.current?.getState().asrState;
         if (currentAsrState === 'MODEL_NOT_INSTALLED' || currentAsrState === 'RUNTIME_UNAVAILABLE') {
@@ -1059,9 +1068,12 @@ export default function App() {
 
   const handleOpenHubProject = useCallback(
     async (projectId: string, options?: { skipHistoryPush?: boolean; replaceHistory?: boolean }) => {
+      const requestSequence = ++projectOpenSequenceRef.current;
       try {
         setStatusNotice('در حال بارگذاری پروژه از حافظه محلی...');
         const loadedRec = await projectLibraryStore.getProjectWithAudio(projectId);
+        if (requestSequence !== projectOpenSequenceRef.current) return;
+
         const imported = await importAudioProject(loadedRec.audioFile, {
           broker: brokerRef.current,
           brokerReady: brokerReadyPromiseRef.current,
@@ -1069,6 +1081,10 @@ export default function App() {
           retainActivePcmMirror:
             loadedRec.audioFile.size <= AVAPARDAZ_AUDIO_CACHE_SPLIT.mainThreadBytes,
         });
+        if (requestSequence !== projectOpenSequenceRef.current) {
+          imported.runtimeResourceLease?.dispose();
+          return;
+        }
 
         transportRef.current?.stop();
         setIsPlaying(false);
@@ -1119,6 +1135,7 @@ export default function App() {
         }
         setStatusNotice(`پروژه «${loadedRec.record.name}» بارگذاری شد.`);
       } catch (err) {
+        if (requestSequence !== projectOpenSequenceRef.current) return;
         const msg = err instanceof Error ? err.message : 'باز کردن پروژه ناموفق بود.';
         setHubError(msg);
         setStatusNotice(msg);
@@ -1139,12 +1156,17 @@ export default function App() {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       const parsed = parseStudioRoute();
+      if (parsed.appView !== 'studio' || !parsed.projectId) {
+        projectOpenSequenceRef.current += 1;
+      }
       setIsLabMode(parsed.isLabMode);
       setAppView(parsed.appView);
       setActiveTab(parsed.isLabMode ? parsed.activeTab : 'studio');
       if (parsed.appView === 'studio' && parsed.projectId) {
         if (parsed.projectId !== activePersistedProjectIdRef.current) {
           void handleOpenHubProject(parsed.projectId, { skipHistoryPush: true });
+        } else {
+          projectOpenSequenceRef.current += 1;
         }
       } else if (parsed.appView === 'studio' && !parsed.projectId) {
         setActivePersistedProjectId(null);
@@ -1166,6 +1188,7 @@ export default function App() {
 
   const handleCreateHubProject = useCallback(
     async (params: { name: string; file: File; detectedContainer: string }) => {
+      projectOpenSequenceRef.current += 1;
       const imported = await importAudioProject(params.file, {
         broker: brokerRef.current,
         brokerReady: brokerReadyPromiseRef.current,
@@ -1262,6 +1285,7 @@ export default function App() {
   );
 
   const handleReturnToProjectsHub = useCallback(async () => {
+    projectOpenSequenceRef.current += 1;
     transportRef.current?.stop();
     setIsPlaying(false);
     setPreviewingId(null);
@@ -1306,6 +1330,7 @@ export default function App() {
   ]);
 
   const handleOpenSampleStudio = useCallback(() => {
+    projectOpenSequenceRef.current += 1;
     setActivePersistedProjectId(null);
     setProjectSaveStatus('sample');
     setLoopSelection(globalSettings.playback.loopEnabledByDefault);
@@ -1492,7 +1517,7 @@ export default function App() {
 
   const handleTogglePlay = () => {
     if (!transportRef.current) return;
-    if (isPlaying) {
+    if (transportRef.current.getIsPlaying()) {
       transportRef.current.stop();
       setIsPlaying(false);
       setPreviewingId(null);

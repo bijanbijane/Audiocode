@@ -39,6 +39,13 @@ test('parseStudioRoute resolves /studio and /studio/:projectId plus legacy ?view
     activeTab: 'studio',
     isLabMode: false,
   });
+
+  assert.deepEqual(parseStudioRoute({ pathname: '/studio/%ZZ', search: '' }), {
+    appView: 'studio',
+    projectId: null,
+    activeTab: 'studio',
+    isLabMode: false,
+  });
 });
 
 test('parseStudioRoute resolves /lab/shahab, /lab/graph, /lab/storage directly', () => {

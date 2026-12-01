@@ -44,8 +44,10 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isValidating, setIsValidating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const validationRequestSeqRef = useRef(0);
 
   const resetDialog = () => {
+    validationRequestSeqRef.current += 1;
     setSelectedFile(null);
     setValidation(null);
     setProjectName('');
@@ -65,12 +67,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
   const inspectFile = async (file: File | null | undefined) => {
     if (!file) return;
+    const requestSeq = ++validationRequestSeqRef.current;
     setSubmitError(null);
     setNameError(null);
     setIsValidating(true);
     setSelectedFile(file);
     try {
       const res = await validateBrowserAudioFile(file, MAX_PROJECT_AUDIO_FILE_BYTES);
+      if (validationRequestSeqRef.current !== requestSeq) return;
       setValidation(res);
       if (res.valid) {
         setProjectName((prev) =>
@@ -78,7 +82,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         );
       }
     } finally {
-      setIsValidating(false);
+      if (validationRequestSeqRef.current === requestSeq) {
+        setIsValidating(false);
+      }
     }
   };
 

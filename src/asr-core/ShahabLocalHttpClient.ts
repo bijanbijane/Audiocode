@@ -50,6 +50,11 @@ export interface ShahabLocalRuntimeStatusResponse {
   } | null;
 }
 
+export interface ShahabRuntimeStatusProbeResult {
+  readonly status: ShahabLocalRuntimeStatusResponse | null;
+  readonly errorFa: string | null;
+}
+
 export interface ShahabServerTranscriptToken {
   readonly tokenId: string;
   readonly rawText: string;
@@ -328,9 +333,9 @@ export function encodeMonoFloat32To16kFloat32WavBytes(
   return new Uint8Array(buffer);
 }
 
-export async function fetchShahabRuntimeStatus(
+export async function fetchShahabRuntimeStatusProbe(
   signal?: AbortSignal,
-): Promise<ShahabLocalRuntimeStatusResponse | null> {
+): Promise<ShahabRuntimeStatusProbeResult> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
@@ -344,19 +349,45 @@ export async function fetchShahabRuntimeStatus(
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
-      if (!res.ok || !isJsonContentType(res.headers.get('content-type'))) {
-        return null;
+      if (!res.ok) {
+        return {
+          status: null,
+          errorFa: `بررسی وضعیت موتور شهاب ناموفق بود (HTTP ${res.status}).`,
+        };
+      }
+      if (!isJsonContentType(res.headers.get('content-type'))) {
+        return {
+          status: null,
+          errorFa: 'سرور شهاب پاسخ نامعتبر غیر-JSON برای وضعیت موتور برگرداند.',
+        };
       }
       const data = (await res.json()) as ShahabLocalRuntimeStatusResponse;
-      if (typeof data?.available !== 'boolean') return null;
-      return data;
+      if (typeof data?.available !== 'boolean') {
+        return {
+          status: null,
+          errorFa: 'پاسخ وضعیت موتور شهاب ساختار معتبر ندارد.',
+        };
+      }
+      return { status: data, errorFa: null };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
     }
-  } catch {
-    return null;
+  } catch (err) {
+    if (signal?.aborted || (err instanceof Error && /abort/i.test(err.message))) {
+      return { status: null, errorFa: 'بررسی وضعیت موتور شهاب لغو شد.' };
+    }
+    return {
+      status: null,
+      errorFa: 'اتصال به وضعیت موتور محلی شهاب برقرار نشد.',
+    };
   }
+}
+
+export async function fetchShahabRuntimeStatus(
+  signal?: AbortSignal,
+): Promise<ShahabLocalRuntimeStatusResponse | null> {
+  return (await fetchShahabRuntimeStatusProbe(signal)).status;
 }
 
 export async function fetchShahabSampleAudioFile(signal?: AbortSignal): Promise<File> {
