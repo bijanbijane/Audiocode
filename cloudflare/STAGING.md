@@ -136,7 +136,7 @@ This section supersedes any earlier statement that the Cloudflare connector has 
 
 ### Credential and build-path audit
 
-- The Cloudflare connector can write Worker scripts: a uniquely named, harmless permission-probe Worker was created and immediately deleted; the subsequent Worker inventory contains only the two AudioCode Staging Workers. No probe resource remains.
+- The Cloudflare connector can write Worker scripts: a uniquely named, harmless permission-probe Worker was created and immediately deleted; the subsequent Worker inventory contains both AudioCode Staging Workers and unrelated EnglishCode/RadarTehran Workers; no permission-probe resource remains and those other applications were left unchanged.
 - The connector cannot access user API-token endpoints: `GET /user/tokens/permission_groups` returned HTTP 403 (OAuth scope unavailable). The account-owned token list is empty.
 - Cloudflare's current Workers Builds documentation states that the Builds API requires a user-owned API token; account-owned API tokens are not supported for this flow. The account has one existing build token named `my-app build token`, associated with another application. It is out of scope and must not be reused.
 - No AudioCode Workers Builds trigger or build token was created. Do not reuse another application's token, put a Cloudflare token in GitHub, or put any token in the browser.
