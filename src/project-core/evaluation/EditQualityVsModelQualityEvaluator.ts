@@ -1,6 +1,70 @@
 import { SampleRate, TimeRange } from '../../contracts/timebase.contract';
 import { AutomatedQualityGateRunner } from '../../quality-gate/AutomatedQualityGateRunner';
 
+export type PersianEvaluationEvidenceClass =
+  | 'UNIT_TESTED'
+  | 'SYNTHETICALLY_VALIDATED'
+  | 'HUMAN_ANNOTATED'
+  | 'INDEPENDENTLY_EVALUATED'
+  | 'NOT_YET_EVALUATED';
+
+export interface PersianAnnotationProvenance {
+  readonly schemaVersion: 'avp.persian-annotation.v1';
+  readonly sourceId: string;
+  readonly sourceRevision: string;
+  readonly datasetId: string;
+  readonly fixtureVersion: string;
+  readonly contentHash: string;
+  readonly usagePermission: 'LICENSED' | 'PUBLIC_DOMAIN' | 'INTERNAL_SYNTHETIC' | 'UNKNOWN';
+  readonly evidenceClass: PersianEvaluationEvidenceClass;
+}
+
+export interface PersianAnnotationRecord {
+  readonly annotationId: string;
+  readonly annotatorId: string;
+  readonly annotationRevision: number;
+  readonly annotationTimestampMs: number;
+  readonly sourceId: string;
+  readonly sourceRevision: string;
+  readonly strictVerbatimTranscript: string;
+  readonly wordBoundaries: readonly {
+    readonly tokenId: string;
+    readonly text: string;
+    readonly startSec: number;
+    readonly endSec: number;
+  }[];
+  readonly disfluencyCategories: readonly string[];
+  readonly adjudicationStatus: 'PENDING' | 'ADJUDICATED' | 'DISAGREEMENT_PRESERVED';
+  readonly disagreementIds: readonly string[];
+  readonly provenance: PersianAnnotationProvenance;
+}
+
+export function validatePersianAnnotation(
+  annotation: PersianAnnotationRecord,
+  activeSource: { readonly sourceId: string; readonly sourceRevision: string; readonly durationSec: number },
+): readonly string[] {
+  const failures: string[] = [];
+  if (annotation.sourceId !== activeSource.sourceId) failures.push('ANNOTATION_SOURCE_ID_MISMATCH');
+  if (annotation.sourceRevision !== activeSource.sourceRevision) failures.push('ANNOTATION_SOURCE_REVISION_MISMATCH');
+  if (annotation.provenance.sourceId !== activeSource.sourceId) failures.push('PROVENANCE_SOURCE_ID_MISMATCH');
+  if (annotation.provenance.sourceRevision !== activeSource.sourceRevision) failures.push('PROVENANCE_SOURCE_REVISION_MISMATCH');
+  if (annotation.provenance.schemaVersion !== 'avp.persian-annotation.v1') failures.push('UNSUPPORTED_ANNOTATION_SCHEMA');
+  if (annotation.provenance.usagePermission === 'UNKNOWN') failures.push('USAGE_PERMISSION_UNKNOWN');
+  if (!Number.isSafeInteger(annotation.annotationRevision) || annotation.annotationRevision < 1) failures.push('INVALID_ANNOTATION_REVISION');
+  for (const boundary of annotation.wordBoundaries) {
+    if (
+      !Number.isFinite(boundary.startSec) ||
+      !Number.isFinite(boundary.endSec) ||
+      boundary.startSec < 0 ||
+      boundary.endSec <= boundary.startSec ||
+      boundary.endSec > activeSource.durationSec
+    ) {
+      failures.push(`INVALID_ANNOTATION_BOUNDARY:${boundary.tokenId}`);
+    }
+  }
+  return failures;
+}
+
 /** ۱. معیارهای مستقل کیفیت مدل هوش مصنوعی (بخش ۳۹ سند معماری) */
 export interface AiModelDetectionQualityReport {
   readonly rawWerPercent: number;

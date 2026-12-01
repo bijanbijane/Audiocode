@@ -733,6 +733,14 @@ test('Phase 09: AdobeAuditionHostAdapter exports valid SESX v1.9 and honestly fl
   assert.equal(validation.track_count, 1);
   assert.equal(validation.clip_count, 1);
   assert.equal(validation.verified_in_desktop_audition, false);
+  assert.equal(
+    adapter.validateSesxDocument('<sesx><session><tracks><audioTrack></session></sesx>').valid_xml_structure,
+    false,
+  );
+  assert.equal(
+    adapter.validateSesxDocument(sesx_xml.replace('<sesx version="1.9">', '<!DOCTYPE sesx SYSTEM "external.dtd"><sesx version="1.9">')).valid_sesx_semantics,
+    false,
+  );
 
   const matrix = adapter.getHostCapabilityMatrix();
   assert.ok(matrix.length >= 3);

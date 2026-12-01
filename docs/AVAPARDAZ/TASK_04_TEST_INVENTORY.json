@@ -1,7 +1,11 @@
 {
   "schemaVersion": "1.0.0",
-  "generatedAtUtc": "2026-11-30T22:22:05.302Z",
-  "repositoryCommit": "aa5379a9195776e55837074639ab1eb8aeb2eeaa",
+  "generatedAtUtc": "2026-12-01T12:54:52.923Z",
+  "repository": "bijanbijane/Audiocode",
+  "repositoryCommit": "33ac82834ae562d9d2c101ed3ff2d76ed7498585",
+  "branch": "main",
+  "workflowRunId": null,
+  "workflowAttempt": null,
   "suites": [
     {
       "suiteId": "root-vitest",
@@ -18,11 +22,11 @@
       "mandatory": true,
       "workflow": "ci-quality-gate.yml",
       "discovered": 27,
-      "executed": 135,
-      "passed": 135,
-      "failed": 0,
-      "skipped": 0,
-      "skipReason": null
+      "executed": null,
+      "passed": null,
+      "failed": null,
+      "skipped": null,
+      "skipReason": "Not executed by inventory generation."
     },
     {
       "suiteId": "root-node-tsx",
@@ -43,11 +47,11 @@
       "mandatory": true,
       "workflow": "ci-quality-gate.yml",
       "discovered": 230,
-      "executed": 882,
-      "passed": 858,
-      "failed": 0,
-      "skipped": 24,
-      "skipReason": null
+      "executed": null,
+      "passed": null,
+      "failed": null,
+      "skipped": null,
+      "skipReason": "Not executed by inventory generation."
     },
     {
       "suiteId": "playwright-browser-e2e",
@@ -64,11 +68,11 @@
       "mandatory": true,
       "workflow": "avapardaz-quality-gates.yml",
       "discovered": 1,
-      "executed": 8,
-      "passed": 8,
-      "failed": 0,
-      "skipped": 0,
-      "skipReason": null
+      "executed": null,
+      "passed": null,
+      "failed": null,
+      "skipped": null,
+      "skipReason": "Not executed by inventory generation."
     },
     {
       "suiteId": "python-benchmarks",

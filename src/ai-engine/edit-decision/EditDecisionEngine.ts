@@ -206,6 +206,7 @@ export class EditDecisionEngine {
             thresholdConfigVersion,
             modelVersions,
             nowMs,
+            pcmSource: request.pcmSource,
           });
           rawProposals.push(proposal);
           processedEventCount++;
@@ -1155,6 +1156,7 @@ export class EditDecisionEngine {
     readonly thresholdConfigVersion: string;
     readonly modelVersions: Readonly<Record<string, string>>;
     readonly nowMs: number;
+    readonly pcmSource?: EditDecisionGenerationRequest['pcmSource'];
   }): EditProposal {
     const {
       event,
@@ -1167,6 +1169,7 @@ export class EditDecisionEngine {
       thresholdConfigVersion,
       modelVersions,
       nowMs,
+      pcmSource,
     } = params;
 
     const evalRes = EditCandidateEvaluator.evaluate(event, {
@@ -1180,6 +1183,8 @@ export class EditDecisionEngine {
       totalSourceSamples: context.totalSourceSamples,
       tokenSpans,
       siblingEvents: allEvents,
+      pcmSource,
+      sourceRevision: context.sourceRevision ?? context.sourceAudioHash,
     });
 
     // If boundary quality is insufficient on a destructive candidate, downgrade to review

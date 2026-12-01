@@ -350,3 +350,36 @@ test('EditConflictResolver catches overlap when a later proposal is revised back
   });
   assert.ok(direct.conflicts.length >= 1);
 });
+
+test('Task 05: stale and duplicate batch approvals are atomic and idempotency-safe', async () => {
+  const sampleRate = 48_000 as const;
+  const edl = await EditDecisionEngine.generateEdl({
+    context: {
+      projectId: 'proj-race',
+      sourceAudioId: 'aud-race',
+      sourceAudioHash: 'sha256:' + 'a'.repeat(64),
+      sourceRevision: 'rev-1',
+      transcriptVersion: 'tr-1',
+      sampleRate,
+      channelLayout: 'mono',
+      totalSourceSamples: sampleRate * 5,
+    },
+    events: [makeEvent({ id: 'ev-race', startSec: 1.0, endSec: 1.2 })],
+    tokens: [makeToken({ id: 'ev-race', startSec: 1.0, endSec: 1.2 })],
+  });
+  if (edl.proposals.length === 0) return;
+  const proposalId = edl.proposals[0].proposalId;
+
+  const staleBatch = EditDecisionEngine.approveProposalBatch(edl, [proposalId], {
+    expectedEdlRevision: edl.edlVersion + 1,
+    expectedSourceRevision: 'rev-old',
+    expectedTranscriptRevision: 'tr-old',
+  });
+  assert.equal(staleBatch.ok, false);
+  assert.equal(staleBatch.snapshot, edl);
+  assert.equal(staleBatch.approvedProposalIds.length, 0);
+
+  const duplicateBatch = EditDecisionEngine.approveProposalBatch(edl, [proposalId, proposalId]);
+  assert.equal(duplicateBatch.ok, false);
+  assert.equal(duplicateBatch.snapshot, edl);
+});

@@ -1,7 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const root = process.cwd();
+
+function getExactHeadSha() {
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function getBranchName() {
+  try {
+    return execFileSync('git', ['branch', '--show-current'], { cwd: root, encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+}
 
 function walk(dir, matches, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -35,11 +53,11 @@ const suites = [
     mandatory: true,
     workflow: 'ci-quality-gate.yml',
     discovered: vitest.length,
-    executed: 135,
-    passed: 135,
-    failed: 0,
-    skipped: 0,
-    skipReason: null,
+    executed: null,
+    passed: null,
+    failed: null,
+    skipped: null,
+    skipReason: 'Not executed by inventory generation.',
   },
   {
     suiteId: 'root-node-tsx',
@@ -51,11 +69,11 @@ const suites = [
     mandatory: true,
     workflow: 'ci-quality-gate.yml',
     discovered: nodeTs.length,
-    executed: 882,
-    passed: 858,
-    failed: 0,
-    skipped: 24,
-    skipReason: null,
+    executed: null,
+    passed: null,
+    failed: null,
+    skipped: null,
+    skipReason: 'Not executed by inventory generation.',
   },
   {
     suiteId: 'playwright-browser-e2e',
@@ -67,11 +85,11 @@ const suites = [
     mandatory: true,
     workflow: 'avapardaz-quality-gates.yml',
     discovered: playwright.length,
-    executed: 8,
-    passed: 8,
-    failed: 0,
-    skipped: 0,
-    skipReason: null,
+    executed: null,
+    passed: null,
+    failed: null,
+    skipped: null,
+    skipReason: 'Not executed by inventory generation.',
   },
   {
     suiteId: 'python-benchmarks',
@@ -107,10 +125,22 @@ const suites = [
   },
 ];
 
+const exactHeadSha = getExactHeadSha();
+if (!exactHeadSha) {
+  throw new Error('TEST_INVENTORY_REVISION_UNKNOWN: git rev-parse HEAD failed.');
+}
+if (!/^[0-9a-f]{40}$/i.test(exactHeadSha)) {
+  throw new Error(`TEST_INVENTORY_REVISION_INVALID: ${exactHeadSha}`);
+}
+
 const inventory = {
   schemaVersion: '1.0.0',
   generatedAtUtc: new Date().toISOString(),
-  repositoryCommit: process.env.GITHUB_SHA || 'aa5379a9195776e55837074639ab1eb8aeb2eeaa',
+  repository: 'bijanbijane/Audiocode',
+  repositoryCommit: exactHeadSha.toLowerCase(),
+  branch: getBranchName(),
+  workflowRunId: process.env.GITHUB_RUN_ID ?? null,
+  workflowAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
   suites,
   reconciliation: {
     rule: 'discovered = executed + skipped, for suites with a closed inventory',

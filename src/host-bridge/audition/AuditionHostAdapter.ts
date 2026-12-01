@@ -241,6 +241,51 @@ export class AdobeAuditionHostAdapter {
   public validateSesxDocument(sesxXml: string): SesxValidationReport {
     const issues: SesxValidationIssue[] = [];
     const trimmed = typeof sesxXml === 'string' ? sesxXml.trim() : '';
+    if (trimmed.length > 16 * 1024 * 1024) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'SESX_RESOURCE_LIMIT',
+        message: 'SESX document exceeds the 16 MiB parser resource limit.',
+      });
+    }
+    if (/<!ENTITY|<!DOCTYPE\s+(?!sesx\s*>)[^>]*SYSTEM|<!DOCTYPE[^>]*(?:PUBLIC|SYSTEM)|<\?xml-stylesheet|https?:\/\/|file:\/\//i.test(trimmed)) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'SESX_FORBIDDEN_EXTERNAL_CONTENT',
+        message: 'SESX XML must not declare entities, external resources, stylesheets, or file URLs.',
+      });
+    }
+
+    const stack: string[] = [];
+    let structuralXmlValid = true;
+    const tagPattern = /<\/?([A-Za-z_][A-Za-z0-9_.:-]*)\b[^>]*>|<\?/g;
+    let tagMatch: RegExpExecArray | null;
+    while ((tagMatch = tagPattern.exec(trimmed)) !== null) {
+      const token = tagMatch[0];
+      if (token.startsWith('<?')) continue;
+      if (token.startsWith('</')) {
+        const nameMatch = token.match(/^<\/([A-Za-z_][A-Za-z0-9_.:-]*)/);
+        const name = nameMatch?.[1];
+        if (!name || stack.pop() !== name) structuralXmlValid = false;
+      } else {
+        if (!/\/>$/.test(token)) {
+          const nameMatch = token.match(/^<([A-Za-z_][A-Za-z0-9_.:-]*)/);
+          if (nameMatch) stack.push(nameMatch[1]);
+        }
+      }
+      if (stack.length > 256 || tagPattern.lastIndex > 16 * 1024 * 1024) {
+        structuralXmlValid = false;
+        break;
+      }
+    }
+    if (stack.length !== 0) structuralXmlValid = false;
+    if (!structuralXmlValid) {
+      issues.push({
+        severity: 'ERROR',
+        code: 'SESX_MALFORMED_XML_STRUCTURE',
+        message: 'SESX XML contains mismatched, unclosed, or excessively nested elements.',
+      });
+    }
 
     const hasSesxRoot = /<sesx\b[^>]*>/.test(trimmed) && /<\/sesx>\s*$/.test(trimmed);
     const hasSession = /<session\b[^>]*>/.test(trimmed) && /<\/session>/.test(trimmed);
@@ -347,7 +392,7 @@ export class AdobeAuditionHostAdapter {
 
     const hasErrors = issues.some((i) => i.severity === 'ERROR');
     return Object.freeze({
-      valid_xml_structure: hasSesxRoot && hasSession && hasFiles,
+      valid_xml_structure: structuralXmlValid && hasSesxRoot && hasSession && hasFiles,
       valid_sesx_semantics: !hasErrors,
       verified_in_desktop_audition: false as const,
       verification_disclaimer:
