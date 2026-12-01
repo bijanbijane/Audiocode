@@ -142,7 +142,7 @@ This section supersedes any earlier statement that the Cloudflare connector has 
 - No AudioCode Workers Builds trigger or build token was created. Do not reuse another application's token, put a Cloudflare token in GitHub, or put any token in the browser.
 - GitHub Actions run [46651623706](https://github.com/bijanbijane/Audiocode/actions/runs/46651623706) built and validated an artifact from old SHA `02a0ba91c51a065c68d8afc08bd64175ed9d1839`, but stopped at the missing `CLOUDFLARE_API_TOKEN` preflight. The artifact is stale relative to current main `5dffe5bc9c03bbc79ff7d4529e9f3c556952c886`; it must not be deployed.
 - Current main CI for `5dffe5bc9c03bbc79ff7d4529e9f3c556952c886` passed: Architecture run [46702046878](https://github.com/bijanbijane/Audiocode/actions/runs/46702046878) and AVAPARDAZ run [46702046956](https://github.com/bijanbijane/Audiocode/actions/runs/46702046956). These runs do not include a fresh Cloudflare asset build or deployment.
-- Direct Worker-script writes through the connector are available, but the current execution interface does not provide a supported way to transfer the complete 33 MB static asset directory into the Cloudflare Assets upload API. No partial or placeholder asset bundle was deployed.
+- Direct Worker-script writes through the connector are available, but the current execution interface does not provide a supported way to transfer the complete static asset directory into the Cloudflare Assets upload API. The only inspected historical artifact (SHA `02a0ba91`) contained about 33 MB of uncompressed frontend assets; the exact current-main asset size has not been measured. No partial or placeholder asset bundle was deployed.
 
 ### Trust-root and database boundaries
 
