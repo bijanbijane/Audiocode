@@ -9,6 +9,8 @@ import {
 } from '../ai-engine/edit-decision/EditDecisionTypes';
 import { MemoryPressureLevel } from '../runtime/memory/MemoryBudgetManager';
 import type { RenderOutputArtifact } from './RenderOutputArtifactContracts';
+import type { ChunkedPcmSource } from './ChunkedPcmSource';
+export type { ChunkedPcmSource } from './ChunkedPcmSource';
 
 export const AUDIO_RENDERER_VERSION = '6.0.0-avp-p06' as const;
 
@@ -328,16 +330,6 @@ export interface AudioRenderResult {
   readonly edlImmutableVerified: true;
   readonly appliedProposalIds: readonly string[];
   readonly failureReason?: string;
-}
-
-export interface ChunkedPcmSource {
-  readonly sourceAudioId: string;
-  readonly sourceAudioHash: string;
-  readonly sampleRate: SampleRate;
-  readonly channelCount: number;
-  readonly totalSamples: number;
-  /** Reads [startSample, startSample + sampleCount) as planar Float32Array[channel] */
-  readPlanarRange(startSample: number, sampleCount: number): Promise<Float32Array[]>;
 }
 
 export interface AudioRenderRequest {
