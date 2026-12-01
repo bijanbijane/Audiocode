@@ -17,7 +17,7 @@ const TARGET_FILE = path.join(REPOSITORY_ROOT, 'src/lifecycle/ProductionReleaseA
 const TARGET_MODULE = 'ProductionReleaseAndBetaEngine';
 const TARGET_SYMBOL = 'AvapardazPackageUpdateManager';
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
-const SOURCE_ROOTS = ['src', 'backend/src', 'companion', 'packages', 'scripts', 'cloudflare', 'sdk', 'public'];
+const SOURCE_ROOTS = ['src', 'backend/src', 'companion', 'packages', 'scripts', 'cloudflare', 'sdk', 'public', 'benchmarks'];
 const ROOT_SOURCE_FILES = ['server.ts', 'vite.config.ts', 'vitest.config.ts', 'playwright.config.ts'];
 const EXCLUDED_DIRECTORIES = new Set([
   '.git', 'node_modules', 'dist', 'coverage', '__tests__', '__fixtures__',

@@ -43,3 +43,43 @@ test('fails closed when the legacy updater target file is missing', () => {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
 });
+
+test('scans benchmark source roots for legacy updater references', () => {
+  const cacheRoot = path.join(REPOSITORY_ROOT, 'node_modules', '.cache');
+  mkdirSync(cacheRoot, { recursive: true });
+  const fixtureRoot = mkdtempSync(path.join(cacheRoot, 'legacy-updater-benchmark-audit-'));
+
+  try {
+    const scriptsDirectory = path.join(fixtureRoot, 'scripts');
+    const targetDirectory = path.join(fixtureRoot, 'src', 'lifecycle');
+    const benchmarkDirectory = path.join(fixtureRoot, 'benchmarks', 'phase02');
+    mkdirSync(scriptsDirectory, { recursive: true });
+    mkdirSync(targetDirectory, { recursive: true });
+    mkdirSync(benchmarkDirectory, { recursive: true });
+
+    copyFileSync(
+      path.join(REPOSITORY_ROOT, 'scripts', 'audit-legacy-updater-reachability.mjs'),
+      path.join(scriptsDirectory, 'audit-legacy-updater-reachability.mjs'),
+    );
+    writeFileSync(
+      path.join(targetDirectory, 'ProductionReleaseAndBetaEngine.ts'),
+      'export class AvapardazPackageUpdateManager {}\\n',
+    );
+    writeFileSync(
+      path.join(benchmarkDirectory, 'legacy-updater-entry.mjs'),
+      "import { AvapardazPackageUpdateManager } from '../../src/lifecycle/ProductionReleaseAndBetaEngine.js';\\n",
+    );
+
+    const result = spawnSync(
+      process.execPath,
+      [path.join(scriptsDirectory, 'audit-legacy-updater-reachability.mjs')],
+      { cwd: fixtureRoot, encoding: 'utf8' },
+    );
+
+    assert.equal(result.error, undefined, 'audit process must start successfully');
+    assert.notEqual(result.status, 0, 'audit must detect a legacy updater reference under benchmarks/');
+    assert.match(result.stderr, /benchmarks\\/phase02\\/legacy-updater-entry\\.mjs/);
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
