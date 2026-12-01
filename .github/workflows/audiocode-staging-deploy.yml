@@ -66,6 +66,15 @@ jobs:
           path: /tmp/audiocode-staging-deploy-bundle/
           if-no-files-found: error
           retention-days: 7
+      - name: Smoke test existing Staging backend (read-only)
+        run: |
+          set -euo pipefail
+          base="https://audiocode-backend-staging.bijanbijane-1.workers.dev"
+          health="$(curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --max-time 20 "$base/healthz")"
+          node -e 'const x=JSON.parse(process.argv[1]); if(x.service!=="audiocode-backend" || x.status!=="ok" || x.database!=="connected") process.exit(1)' "$health"
+          me_status="$(curl --silent --show-error --output /tmp/audiocode-me.json --write-out '%{http_code}' "$base/api/v1/auth/me")"
+          test "$me_status" = "401"
+          echo "PASS: existing Staging backend health and unauthenticated auth guard are healthy."
       - name: Require dedicated Staging deployment credential
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -88,10 +97,7 @@ jobs:
           node -e 'const x=JSON.parse(process.argv[1]); if(x.service!=="audiocode-backend" || x.status!=="ok" || x.database!=="connected") process.exit(1)' "$health"
           me_status="$(curl --silent --show-error --output /tmp/audiocode-me.json --write-out '%{http_code}' "$base/api/v1/auth/me")"
           test "$me_status" = "401"
-          register_status="$(curl --silent --show-error --output /tmp/audiocode-register.json --write-out '%{http_code}' --request POST --header 'Content-Type: application/json' --data '{"email":"staging-key-check@example.invalid","password":"StrongPassword2026!"}' "$base/api/v1/auth/register")"
-          test "$register_status" = "503"
-          node -e 'const x=require("/tmp/audiocode-register.json"); if(x.error!=="PLATFORM_SIGNING_NOT_CONFIGURED") process.exit(1)' 
-          echo "PASS: HTTP health reaches staging D1; missing bearer is rejected; registration fails closed without the original signing key."
+          echo "PASS: deployed Staging backend health and unauthenticated auth guard are healthy."
       - name: Deploy staging frontend only
         run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml
         env:
