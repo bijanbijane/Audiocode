@@ -911,6 +911,10 @@ export class NonDestructiveAudioEditingSession {
       const res = EditDecisionEngine.approveProposal(this.currentEdl, decisionId, {
         reason: 'Approved by user in NonDestructiveAudioEditingSession',
         actorId: 'user',
+        expectedEdlRevision: this.currentEdl.edlVersion,
+        expectedProposalRevision: target.proposalVersion,
+        expectedSourceRevision: this.currentEdl.sourceRevision ?? this.currentEdl.sourceAudioHash,
+        expectedTranscriptRevision: this.currentEdl.transcriptVersion,
       });
       if (res.ok) {
         this.currentEdl = res.snapshot;
@@ -1848,6 +1852,12 @@ export class NonDestructiveAudioEditingSession {
   public static async restoreFromSerializedSession(
     serialized: SerializedNonDestructiveEditSession,
   ): Promise<NonDestructiveAudioEditingSession> {
+    if (serialized.schemaVersion !== '1.0.0') {
+      throw new Error(`UNSUPPORTED_SESSION_SCHEMA: ${serialized.schemaVersion}`);
+    }
+    if (!serialized.projectId?.trim() || !serialized.trackId?.trim()) {
+      throw new Error('INVALID_SESSION_IDENTITY: Missing projectId or trackId.');
+    }
     const currentSourceIntegrity = await inspectSourceWavFileIntegrity(
       serialized.sourceIntegrity.filePath,
     );
@@ -1870,7 +1880,23 @@ export class NonDestructiveAudioEditingSession {
       canonicalTranscript: serialized.canonicalTranscript,
       transcriptDocument: transcriptDoc,
     });
-    session.currentEdl = structuredClone(serialized.edl);
+    const restoredEdl = structuredClone(serialized.edl);
+    const { deserializeEdlSnapshot, serializeEdlSnapshot } =
+      await import('../ai-engine/edit-decision/EditProvenance');
+    const roundTrip = deserializeEdlSnapshot(serializeEdlSnapshot(restoredEdl));
+    if (!roundTrip.ok || !roundTrip.snapshot) {
+      throw new Error(
+        `INVALID_RESTORED_EDL: ${roundTrip.failures.map((failure) => failure.message).join(' | ')}`,
+      );
+    }
+    if (
+      roundTrip.snapshot.sourceAudioId !== currentSourceIntegrity.sourceAudioId ||
+      roundTrip.snapshot.sourceAudioHash !== currentSourceIntegrity.sha256 ||
+      roundTrip.snapshot.transcriptVersion !== transcriptDoc.transcriptVersion
+    ) {
+      throw new Error('STALE_RESTORED_EDL: Restored EDL dependencies no longer match the active source or transcript.');
+    }
+    session.currentEdl = roundTrip.snapshot;
     session.appliedExportCount = serialized.appliedExportCount;
     session.appliedDecisionSignature = serialized.lastAppliedDecisionSignature;
     return session;

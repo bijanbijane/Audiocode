@@ -367,6 +367,11 @@ export class SmartAudioEditJobManager {
         | 'REDO';
       readonly proposalIds?: readonly string[];
       readonly reason?: string;
+      readonly expectedEdlRevision?: number;
+      readonly expectedProposalRevision?: number;
+      readonly expectedSourceRevision?: string;
+      readonly expectedTranscriptRevision?: string;
+      readonly requestId?: string;
     },
   ): { readonly snapshot: JobSnapshotResponse; readonly batchResult?: BatchLowRiskApprovalResult } {
     this.sweepExpiredJobs();
@@ -377,6 +382,11 @@ export class SmartAudioEditJobManager {
       action: params.action,
       proposalIds: params.proposalIds,
       reason: params.reason,
+      expectedEdlRevision: params.expectedEdlRevision,
+      expectedProposalRevision: params.expectedProposalRevision,
+      expectedSourceRevision: params.expectedSourceRevision,
+      expectedTranscriptRevision: params.expectedTranscriptRevision,
+      requestId: params.requestId,
     });
     entry.job = res.job;
     entry.session = res.session;

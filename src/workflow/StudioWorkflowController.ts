@@ -915,6 +915,10 @@ export class StudioWorkflowController {
         ? EditDecisionEngine.approveProposal(edl, params.proposalId, {
             reason: params.reason,
             nowMs: params.nowMs,
+            expectedEdlRevision: edl.edlVersion,
+            expectedProposalRevision: edl.proposals.find((p) => p.proposalId === params.proposalId)?.proposalVersion,
+            expectedSourceRevision: edl.sourceRevision ?? edl.sourceAudioHash,
+            expectedTranscriptRevision: edl.transcriptVersion,
           })
         : params.action === 'REJECT'
           ? EditDecisionEngine.rejectProposal(edl, params.proposalId, {

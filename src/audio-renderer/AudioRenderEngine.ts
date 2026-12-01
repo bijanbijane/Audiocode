@@ -307,6 +307,54 @@ export class AudioRenderEngine {
 
       const plan = planResult.plan;
 
+      const executionEdlCheck = AudioRenderPlanner.buildPlan({
+        ...request,
+        edl: request.edl,
+        sourceAudioId: request.source.sourceAudioId,
+        sourceAudioHash: request.source.sourceAudioHash,
+        sourceSampleRate: request.source.sampleRate,
+        channelCount: request.source.channelCount,
+        totalSourceSamples: request.source.totalSamples,
+        expectedSourceAudioHash: request.expectedSourceAudioHash,
+        expectedTranscriptVersion: request.expectedTranscriptVersion,
+        expectedEdlVersion: request.expectedEdlVersion,
+        config: request.config,
+        nowMs,
+      });
+      if (
+        !executionEdlCheck.ok ||
+        !executionEdlCheck.plan ||
+        executionEdlCheck.plan.planHash !== plan.planHash ||
+        executionEdlCheck.plan.edlVersion !== request.edl.edlVersion
+      ) {
+        const failures = executionEdlCheck.failures.length > 0
+          ? executionEdlCheck.failures
+          : [{
+              code: 'STALE_EDL_OR_TRANSCRIPT' as const,
+              severity: 'ERROR' as const,
+              message: 'EDL or render-plan revision changed at execution boundary.',
+              actionableFix: 'Invalidate the old plan and construct a fresh handoff.',
+            }];
+        const preValidation: RenderValidationReport = {
+          phase: 'PRE_RENDER',
+          passed: false,
+          errorCount: failures.length,
+          warningCount: 0,
+          failures,
+        };
+        emitState('FAILED_VALIDATION', 'EDL یا Plan در مرز اجرای رندر تغییر کرده است', null);
+        return this.makeFailedResult({
+          renderId,
+          state: 'FAILED_VALIDATION',
+          plan,
+          preValidation,
+          sourceDurationSec,
+          startWallMs,
+          peakReservedBytes: this.budget.getSnapshot().accountedBytes,
+          failureReason: 'Render execution rejected stale or mutated EDL/plan.',
+        });
+      }
+
       // Validate resume checkpoint compatibility BEFORE any writes
       if (checkpointToResume) {
         const cpCheck = AudioRenderRecovery.validateCheckpointCompatibility(

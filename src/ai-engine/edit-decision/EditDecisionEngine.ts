@@ -363,6 +363,11 @@ export class EditDecisionEngine {
       readonly reason?: string;
       readonly actorId?: string;
       readonly nowMs?: number;
+      readonly expectedEdlRevision?: number;
+      readonly expectedProposalRevision?: number;
+      readonly expectedSourceRevision?: string;
+      readonly expectedTranscriptRevision?: string;
+      readonly requestId?: string;
     },
   ): HumanDecisionResult {
     const nowMs = options?.nowMs ?? Date.now();
@@ -378,6 +383,75 @@ export class EditDecisionEngine {
           proposalId,
           message: `Proposal "${proposalId}" was not found in EDL ${edl.edlId}.`,
           actionableFix: 'Verify the proposalId against the active EDL snapshot.',
+        },
+      };
+    }
+
+    if (
+      options?.expectedEdlRevision !== undefined &&
+      options.expectedEdlRevision !== edl.edlVersion
+    ) {
+      return {
+        ok: false,
+        snapshot: edl,
+        updatedProposal: target,
+        failure: {
+          code: 'STALE_PROPOSAL',
+          severity: 'ERROR',
+          proposalId,
+          message: `Stale EDL revision: expected ${options.expectedEdlRevision}, current ${edl.edlVersion}.`,
+          actionableFix: 'Reload the active EDL and retry against the current edlVersion.',
+        },
+      };
+    }
+    if (
+      options?.expectedProposalRevision !== undefined &&
+      options.expectedProposalRevision !== target.proposalVersion
+    ) {
+      return {
+        ok: false,
+        snapshot: edl,
+        updatedProposal: target,
+        failure: {
+          code: 'STALE_PROPOSAL',
+          severity: 'ERROR',
+          proposalId,
+          message: `Stale proposal revision: expected ${options.expectedProposalRevision}, current ${target.proposalVersion}.`,
+          actionableFix: 'Reload the proposal and retry against the current proposalVersion.',
+        },
+      };
+    }
+    if (
+      options?.expectedSourceRevision !== undefined &&
+      (edl.sourceRevision ?? edl.sourceAudioHash) !== options.expectedSourceRevision
+    ) {
+      return {
+        ok: false,
+        snapshot: edl,
+        updatedProposal: target,
+        failure: {
+          code: 'STALE_PROPOSAL',
+          severity: 'ERROR',
+          proposalId,
+          message: 'Stale source revision: approval dependencies no longer match the active source.',
+          actionableFix: 'Regenerate the EDL against the active source revision.',
+        },
+      };
+    }
+    if (
+      options?.expectedTranscriptRevision !== undefined &&
+      edl.transcriptVersion !== options.expectedTranscriptRevision
+    ) {
+      return {
+        ok: false,
+        snapshot: edl,
+        updatedProposal: target,
+        failure: {
+          code: 'STALE_PROPOSAL',
+          severity: 'ERROR',
+          proposalId,
+          message: `Stale transcript revision: expected ${options.expectedTranscriptRevision}, current ${edl.transcriptVersion}.`,
+          actionableFix: 'Regenerate the EDL against the active transcript revision.',
         },
       };
     }
@@ -496,6 +570,10 @@ export class EditDecisionEngine {
       readonly reason?: string;
       readonly actorId?: string;
       readonly nowMs?: number;
+      readonly expectedEdlRevision?: number;
+      readonly expectedSourceRevision?: string;
+      readonly expectedTranscriptRevision?: string;
+      readonly requestId?: string;
     },
   ): BulkApprovalResult {
     if (proposalIds.length === 0) {
@@ -532,6 +610,10 @@ export class EditDecisionEngine {
         reason: options?.reason,
         actorId: options?.actorId,
         nowMs: options?.nowMs,
+        expectedEdlRevision: options?.expectedEdlRevision,
+        expectedSourceRevision: options?.expectedSourceRevision,
+        expectedTranscriptRevision: options?.expectedTranscriptRevision,
+        requestId: options?.requestId,
       });
       if (!result.ok) {
         return {

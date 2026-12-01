@@ -631,6 +631,11 @@ export function createSmartAudioEditHttpRouter(options?: {
           action?: 'APPROVE' | 'REJECT' | 'RETURN_TO_REVIEW' | 'APPROVE_ALL_LOW_RISK' | 'UNDO' | 'REDO';
           proposalIds?: string[];
           reason?: string;
+          expectedEdlRevision?: number;
+          expectedProposalRevision?: number;
+          expectedSourceRevision?: string;
+          expectedTranscriptRevision?: string;
+          requestId?: string;
         };
         const allowed = new Set([
           'APPROVE',
@@ -653,6 +658,11 @@ export function createSmartAudioEditHttpRouter(options?: {
           action: body.action,
           proposalIds: body.proposalIds,
           reason: body.reason,
+          expectedEdlRevision: body.expectedEdlRevision,
+          expectedProposalRevision: body.expectedProposalRevision,
+          expectedSourceRevision: body.expectedSourceRevision,
+          expectedTranscriptRevision: body.expectedTranscriptRevision,
+          requestId: body.requestId,
         });
         res.json(result);
       } catch (err) {

@@ -624,6 +624,11 @@ export class SmartAudioEditPipeline {
     readonly proposalIds?: readonly string[];
     readonly reason?: string;
     readonly actorId?: string;
+    readonly expectedEdlRevision?: number;
+    readonly expectedProposalRevision?: number;
+    readonly expectedSourceRevision?: string;
+    readonly expectedTranscriptRevision?: string;
+    readonly requestId?: string;
   }): ManagedSmartEditState & { readonly batchResult?: BatchLowRiskApprovalResult } {
     const { session } = params;
     if (!session.edl) {
@@ -679,6 +684,9 @@ export class SmartAudioEditPipeline {
       const batch = EditDecisionEngine.approveProposalBatch(currentEdl, approvedIds, {
           reason: params.reason ?? 'تأیید گروهی پیشنهادهای کم‌ریسک توسط کاربر',
           actorId: params.actorId ?? 'user',
+          expectedEdlRevision: params.expectedEdlRevision,
+          expectedSourceRevision: params.expectedSourceRevision,
+          expectedTranscriptRevision: params.expectedTranscriptRevision,
       });
       if (!batch.ok) {
         batchResult = {

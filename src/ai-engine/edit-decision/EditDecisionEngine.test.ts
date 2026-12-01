@@ -125,6 +125,24 @@ test('Task 02: source revision changes proposal identity and batch approval is a
     assert.equal(missingBatch.ok, false);
     assert.equal(missingBatch.snapshot.edlVersion, edlA.edlVersion);
     assert.equal(missingBatch.approvedProposalIds.length, 0);
+
+    const staleEdl = EditDecisionEngine.approveProposal(edlA, proposalId, {
+      expectedEdlRevision: edlA.edlVersion + 1,
+    });
+    assert.equal(staleEdl.ok, false);
+    assert.equal(staleEdl.snapshot, edlA);
+
+    const staleSource = EditDecisionEngine.approveProposal(edlA, proposalId, {
+      expectedSourceRevision: 'rev-b',
+    });
+    assert.equal(staleSource.ok, false);
+    assert.equal(staleSource.snapshot, edlA);
+
+    const staleTranscript = EditDecisionEngine.approveProposal(edlA, proposalId, {
+      expectedTranscriptRevision: 'tr-new',
+    });
+    assert.equal(staleTranscript.ok, false);
+    assert.equal(staleTranscript.snapshot, edlA);
   }
 });
 

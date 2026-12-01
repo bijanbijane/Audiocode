@@ -165,6 +165,7 @@ export interface CanonicalProjectState {
   readonly appliedOperations: readonly CanonicalTimelineOp[];
   readonly lastValidExport: ProjectExportRecord | null;
   readonly exportHistory: readonly ProjectExportRecord[];
+  readonly projectRevision: number;
 }
 
 const PERSIAN_FILLER_RE = /^(ام+|اِه?|آه?|خب|یعنی)$/;
@@ -193,6 +194,7 @@ export class CanonicalProjectWorkflowEngine {
       appliedOperations: [],
       lastValidExport: null,
       exportHistory: [],
+      projectRevision: 1,
     };
   }
 
@@ -253,6 +255,9 @@ export class CanonicalProjectWorkflowEngine {
       ...this.state,
       stage: 'AUDIO_IMPORTED',
       updatedAtMs: now,
+      projectRevision: sourceChanged
+        ? this.state.projectRevision + 1
+        : this.state.projectRevision,
       sourceAudio: record,
       transcript:
         sourceChanged && this.state.transcript
@@ -404,6 +409,7 @@ export class CanonicalProjectWorkflowEngine {
       ...this.state,
       stage: 'TRANSCRIBED',
       updatedAtMs: nowMs,
+      projectRevision: this.state.projectRevision + 1,
       transcript,
       suggestions: [],
       decisions: [],
@@ -496,6 +502,7 @@ export class CanonicalProjectWorkflowEngine {
       ...this.state,
       stage: 'ANALYZED',
       updatedAtMs: now,
+      projectRevision: this.state.projectRevision + 1,
       suggestions,
       decisions,
     };
@@ -561,6 +568,7 @@ export class CanonicalProjectWorkflowEngine {
     this.state = {
       ...this.state,
       updatedAtMs: now,
+      projectRevision: this.state.projectRevision + 1,
       decisions: nextDecisions,
     };
     return updated;
@@ -698,6 +706,7 @@ export class CanonicalProjectWorkflowEngine {
       edlSnapshots: [
         {
           stage: this.state.stage,
+          projectRevision: this.state.projectRevision,
           suggestions: this.state.suggestions,
           decisions: this.state.decisions,
           appliedOperations: this.state.appliedOperations,
@@ -760,6 +769,9 @@ export class CanonicalProjectWorkflowEngine {
         : [],
       lastValidExport: exportHistory.length > 0 ? exportHistory[exportHistory.length - 1] : null,
       exportHistory,
+      projectRevision: typeof (snap.projectRevision as unknown) === 'number'
+        ? (snap.projectRevision as number)
+        : 1,
     };
     return { ok: true, migrated: migration.decision === 'MIGRATION_REQUIRED' };
   }
