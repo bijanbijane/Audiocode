@@ -6,6 +6,7 @@
 - Branch: `main`
 - Initial HEAD: `77a63b75a16c05e7e04fab698927e7a0a8e65781`
 - Candidate implementation HEAD: `aa5379a9195776e55837074639ab1eb8aeb2eeaa`
+- Final report HEAD: `c55adfd0f2de31da533086555f4f7b60ade1dc78`
 - Remote baseline: `origin/main` synchronized before implementation
 - Historical audit baseline: `695e00b20305eea1d341a1f910cee403c135a98c`
 - Working production deployment: prohibited and not performed
@@ -120,6 +121,9 @@ At generation time:
   - Native runtime provisioning on Darwin arm64, Darwin x64 and Windows x64: passed.
   - Native binary format verification on Ubuntu, macOS Intel and Windows: passed.
   - Koochik model provenance and cross-target installer package build: passed.
+- Final evidence-only HEAD runs:
+  - AVAPARDAZ Quality & Release Gates: https://github.com/bijanbijane/Audiocode/actions/runs/46526367418 — `success` at `c55adfd0f2de31da533086555f4f7b60ade1dc78`
+  - Architecture Governance, Reliability & Release Quality Gate: https://github.com/bijanbijane/Audiocode/actions/runs/46526367386 — `success` at `c55adfd0f2de31da533086555f4f7b60ade1dc78`
 
 ## Browser evidence
 
@@ -135,7 +139,6 @@ This is UI and local-application E2E evidence. It is not real-model ASR E2E evid
 - Independent conversational Persian corpus, approved thresholds and adjudication: unavailable.
 - Real target-device peak RSS, long-duration, concurrency and recovery measurements: unavailable.
 - Staging deployment and external signing infrastructure: unavailable.
-- Hosted CI run links and candidate commit evidence: pending candidate commit and GitHub Actions execution.
 
 ## Qualification gate matrix
 
