@@ -56,18 +56,24 @@ The Builds configuration readback returned Cloudflare error 12040. The only
 existing account Build token is named `my-app build token` and belongs to
 another application; it must not be reused.
 
-Cloudflare documents that the Workers Builds management API requires a
-**user-owned** API token with Account-level permissions:
+Cloudflare's documented REST API examples use a **user-owned** API token
+with Account-level `Workers Builds Configuration: Edit` and
+`Workers Scripts: Read`. The current ChatGPT Cloudflare connection already
+has Workers Builds write access: a validation-only POST with an empty body
+returned the expected `400 Invalid request body`, not an authorization error.
+Do not grant API Tokens Write to this connection.
 
-- `Workers Builds Configuration: Edit`
-- `Workers Scripts: Read`
-
-The Build Token UUID used by the build system is a separate credential from
-that management API token. Create a dedicated Build Token for this Worker and
-ensure its associated deployment credential has `Workers Editor` permission
-scoped only to the existing `audiocode-frontend-staging` Worker. Do not grant
-account-wide Worker edit, R2, KV, zone-route, or Production access. Authorize
+The missing item is a dedicated Build Token UUID for this Worker. Create it
+through the Cloudflare dashboard using a deployment API token with the
+`Editor` role scoped only to the existing `audiocode-frontend-staging`
+Worker. Per-Worker Editor can deploy this existing Worker but cannot create or
+delete Workers. Do not grant account-wide Worker edit, R2, KV, zone-route, or
+Production access. Do not reuse the unrelated `my-app build token`. Authorize
 the Cloudflare GitHub App for only `bijanbijane/Audiocode`.
+
+Once the dedicated Build Token exists, its UUID can be read through the current
+Cloudflare connection and I can create the Worker Build configuration via the
+API. No token secret needs to be shared in chat or stored in GitHub.
 
 Use these settings when connecting the Worker:
 
