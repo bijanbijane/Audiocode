@@ -189,7 +189,7 @@ This section supersedes earlier assumptions where live Cloudflare state has sinc
 
 - Current `main` HEAD observed during this continuation: `c312d0e7881937815284c2e119d9977ea45e0b72`.
 - The earlier investigation SHA `7e726a51e1c51ebdc171c22e51856dda379246d5` is no longer the current `main` head.
-- The current PR for the dependency fix and Staging runtime checks is PR #15. It is not merged.
+- The current PR for the dependency fix and verified Staging status documentation is PR #15. It is not merged.
 
 ### Live Worker and D1 state
 
@@ -214,6 +214,7 @@ GitHub Actions run [46971352451](https://github.com/bijanbijane/Audiocode/action
 - Frontend `/healthz` reached Backend through the `BACKEND` Service Binding.
 - Frontend `/platform-api/api/v1/crypto/public-key` reached the Backend public-key endpoint.
 - Frontend `/platform-api/api/v1/auth/me` preserved the Backend HTTP 401 authentication guard.
+- The temporary PR-only runtime smoke job was reverted after verification so future PR updates do not create synthetic users automatically. The existing Staging deployment workflow remains manual-only.
 
 These checks establish that the configured Staging Ed25519 key pair is internally consistent and that Staging JWT issuance/verification works. They do **not** establish that this Staging public key matches the Desktop application's trusted Root key. The Staging key must not be treated as the Production trust root.
 
