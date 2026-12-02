@@ -58,17 +58,21 @@ another application; it must not be reused.
 
 Cloudflare's documented REST API examples use a **user-owned** API token
 with Account-level `Workers Builds Configuration: Edit` and
-`Workers Scripts: Read`. The current ChatGPT Cloudflare connection already
-has Workers Builds write access: a validation-only POST with an empty body
-returned the expected `400 Invalid request body`, not an authorization error.
-Do not grant API Tokens Write to this connection.
+`Workers Scripts: Read` to manage Build configurations. The current ChatGPT
+Cloudflare connection already has Workers Builds write access: a validation-only
+POST with an empty body returned the expected `400 Invalid request body`, not
+an authorization error. The connector also verified repository access. Do not
+grant API Tokens Write to the ChatGPT connection.
 
-The missing item is a dedicated Build Token UUID for this Worker. Create it
-through the Cloudflare dashboard using a deployment API token with the
-`Editor` role scoped only to the existing `audiocode-frontend-staging`
-Worker. Per-Worker Editor can deploy this existing Worker but cannot create or
-delete Workers. Do not grant account-wide Worker edit, R2, KV, zone-route, or
-Production access. Do not reuse the unrelated `my-app build token`.
+The remaining requirement is a dedicated **user-owned Build API token** for
+the build system. Create it under My Profile > API Tokens with the
+`Individual Workers: Editor` role scoped only to the existing
+`audiocode-frontend-staging` Worker. This grants deploy/update access to that
+Worker only; it does not grant access to other Workers or allow creating or
+deleting Workers. Select that token in the Worker's Settings > Builds > API
+token section to create a dedicated Build Token UUID. Do not accept the broad
+default token permissions (R2, KV, all-zone Routes, account-wide Worker edit),
+and do not reuse the unrelated `my-app build token`.
 
 The Cloudflare GitHub App can already read repository
 `bijanbijane/Audiocode` (repository ID `1460497848`); the read-only
