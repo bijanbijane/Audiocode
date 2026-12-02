@@ -149,6 +149,19 @@ jobs:
           test "$status" = "401"
           echo "PASS: unauthenticated /api/v1/auth/me returns HTTP 401"
 
+      - name: Verify Frontend to Backend Service Binding and API routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          frontend="https://audiocode-frontend-staging.bijanbijane-1.workers.dev"
+          health="$(curl --fail --silent --show-error --retry 4 --retry-all-errors --retry-delay 2 --max-time 20 "$frontend/healthz")"
+          node -e 'const x=JSON.parse(process.argv[1]); if(x.service!=="audiocode-backend" || x.status!=="ok" || x.database!=="connected") process.exit(1); console.log("PASS: Frontend /healthz reaches Backend through BACKEND service binding")' "$health"
+          key="$(curl --fail --silent --show-error --retry 4 --retry-all-errors --retry-delay 2 --max-time 20 "$frontend/platform-api/api/v1/crypto/public-key")"
+          node -e 'const x=JSON.parse(process.argv[1]); if(x.algorithm!=="Ed25519" || !x.keyId || !Number.isSafeInteger(x.keyVersion)) process.exit(1); console.log("PASS: Frontend /platform-api route reaches Backend public-key endpoint")' "$key"
+          status="$(curl --silent --show-error --output /tmp/audiocode-frontend-auth.json --write-out '%{http_code}' "$frontend/platform-api/api/v1/auth/me")"
+          test "$status" = "401"
+          echo "PASS: Frontend API proxy preserves Backend authentication guard"
+
       - name: Report current Frontend asset status without modifying it
         shell: bash
         run: |
