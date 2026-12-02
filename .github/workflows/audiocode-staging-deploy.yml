@@ -45,6 +45,7 @@ jobs:
           cp -a dist-cloudflare /tmp/audiocode-staging-deploy-bundle/frontend
           cp -a /tmp/audiocode-backend-staging-bundle /tmp/audiocode-staging-deploy-bundle/backend
       - name: Upload validated Staging bundle
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: audiocode-staging-deploy-bundle
