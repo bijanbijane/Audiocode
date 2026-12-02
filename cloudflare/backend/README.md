@@ -1,6 +1,6 @@
 # AudioCode Cloudflare Backend Worker
 
-Status: full Worker source is deployed and smoke-verified in isolated Staging (`audiocode-backend-staging` → Staging D1); not deployed to Production. Registration/login remain fail-closed until the original Ed25519 key pair, key ID, and key version are recovered and provisioned.
+Status: full Worker source is deployed and smoke-verified in isolated Staging (`audiocode-backend-staging` → Staging D1); not deployed to Production. A dedicated Staging Ed25519 key pair is provisioned and its internal match, registration/login, JWT signature verification, and authenticated `/auth/me` are runtime-verified. Compatibility with the Desktop trusted Root key and the original Production signing key remains unverified; the Staging key must not be used as a Production trust root.
 
 ## Implemented in this increment
 
@@ -101,3 +101,8 @@ GitHub Actions run `46293546534`, attempt 2, passed the live HTTP smoke:
 - D1 `users` count after the smoke remained zero.
 
 The first smoke attempt had reached a stale older Worker version and failed; version 4 was uploaded from the exact compiled bundle and the rerun passed. The full frontend Worker is still not deployed because GitHub Actions has no `CLOUDFLARE_API_TOKEN`; frontend Wrangler dry-run and asset build passed, but no live browser-to-backend request exists yet.
+
+
+## Live Staging verification — 2026-12-03
+
+Backend version 9 is active. The five secret names listed above are configured in Cloudflare; secret values are not read or logged. The runtime public-key endpoint reports a Staging key ID/version and invokes `signingKeys()`, which derives the public key from the private key and timing-safely compares it with the configured public key. A GitHub Actions smoke test passed health/D1, registration, login, JWT signature verification, and authenticated `/auth/me`. A temporary synthetic test account was deleted immediately after the run; all Staging D1 application-table counts returned to zero. See `../STAGING.md` for the run ID and complete evidence.
