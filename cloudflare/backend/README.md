@@ -21,9 +21,11 @@ Status: full Worker source is deployed and smoke-verified in isolated Staging (`
 - Device-seat enforcement, oldest-device eviction, seat upsert, and lease insertion execute in one D1 `batch()` transaction. Paid offline entitlement ends at the subscription's `current_period_end`, matching the existing PostgreSQL implementation; `offline_grace_hours` does not truncate already-paid access.
 - The lease envelope preserves the exact legacy field set and signing input: base64(JSON payload) signed as UTF-8 bytes, with both base64 and hex signature representations.
 
-## Required bindings and secrets before publication
+## Production publication requirements (not Staging)
 
-D1 binding DB points to audiocode-db (existing Production database ID: 44565b91-1f85-4e6c-8e58-227dc82ced47).
+The following bindings and signing material describe a future Production publication only; they are not the active Staging configuration. Staging uses `audiocode-staging-db` (`bdfee758-d69a-4242-99bf-c27b283396b6`) and a Staging-specific Ed25519 key pair. Desktop Trust Root compatibility for that Staging key remains unverified.
+
+Production D1 binding `DB` must point to `audiocode-db` (existing Production database ID: 44565b91-1f85-4e6c-8e58-227dc82ced47).
 
 The Wrangler configuration declares the `AUTH_RATE_LIMITER` binding (10 checks per 60 seconds per route/IP key). The binding is approximate and location-local, intended as abuse mitigation rather than strict quota enforcement. The Worker fails closed with 503 if the binding is unavailable.
 
