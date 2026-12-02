@@ -58,6 +58,15 @@ import { StudioMainWorkspace } from './studio/StudioMainWorkspace';
 import { StudioLabRouterView } from './studio/StudioLabRouterView';
 import { StudioModalsHost } from './studio/StudioModalsHost';
 import { StudioToast } from './studio/components/StudioToast';
+import { WordDeletionService } from './engine/word-deletion/WordDeletionService';
+import type { WordDeletionDecision } from './engine/word-deletion/WordDeletionTypes';
+import type { WordDeletionSnapshot } from './engine/word-deletion/WordDeletionSnapshot';
+import { InteractionModeController } from './engine/word-deletion/InteractionModeController';
+import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
+import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
+import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
+import { createPlanarArrayPcmSource } from './audio-renderer/AudioSourceReader';
+import { PreviewRevisionCache } from './audio-renderer/PreviewRevisionCache';
 import { useStudioToast } from './studio/hooks/useStudioToast';
 import {
   shouldCollapseLeftRailByDefault,
@@ -481,7 +490,21 @@ export default function App() {
   const projectOpenSequenceRef = useRef(0);
   const isMountedRef = useRef<boolean>(true);
   const activePlaybackScopeRef = useRef<'timeline' | 'selection'>('timeline');
+  const playbackGenerationRef = useRef(0);
   const historyRef = useRef<TimelineHistoryManager>(new TimelineHistoryManager());
+  const interactionModeControllerRef = useRef(new InteractionModeController());
+  const [wordDeletionMode, setWordDeletionMode] = useState<'NAVIGATION' | 'EDIT'>(
+    () => interactionModeControllerRef.current.getMode(),
+  );
+  const wordDeletionServiceRef = useRef<WordDeletionService | null>(null);
+  const wordDeletionBaseTracksRef = useRef<Track[] | null>(null);
+  const [wordDeletionDecisions, setWordDeletionDecisions] = useState<
+    readonly WordDeletionDecision[]
+  >([]);
+  const [wordDeletionSnapshotDigest, setWordDeletionSnapshotDigest] = useState<string | null>(null);
+  const [wordDeletionSnapshotId, setWordDeletionSnapshotId] = useState<string | null>(null);
+  const [wordDeletionSnapshot, setWordDeletionSnapshot] = useState<WordDeletionSnapshot | null>(null);
+  const previewRevisionCacheRef = useRef(new PreviewRevisionCache());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const keydownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
 
@@ -505,6 +528,7 @@ export default function App() {
     setProjectSessionNonce((nonce) => nonce + 1);
   };
   const projectRevisionRef = useRef<number>(1);
+  const activeEditRevisionRef = useRef<number>(0);
   const latestTracksRef = useRef<Track[]>(tracks);
   latestTracksRef.current = tracks;
   const latestProjectRef = useRef<LoadedStudioProject>(project);
@@ -514,6 +538,87 @@ export default function App() {
     const primaryAssetId = Object.keys(project.assets)[0];
     return primaryAssetId ? `avapardaz-${primaryAssetId.replace(/[^A-Za-z0-9_-]/g, '_')}` : 'avapardaz-demo-ep42';
   }, [project.assets]);
+
+  const commitWordDeletionDurably = async (params: {
+    readonly operationType: 'WORD_DELETE' | 'WORD_RESTORE' | 'BATCH_DELETE';
+    readonly tokenIds: readonly string[];
+    readonly decisionId: string | null;
+    readonly snapshotId: string | null;
+    readonly snapshotDigest: string | null;
+    readonly sourceAssetId: string;
+    readonly sourceAudioHash: string;
+    readonly tracks: Track[];
+    readonly nextTokens: PersianWordToken[];
+    readonly nextRecommendations: SmartRecommendation[];
+    readonly wordDeletionDecisions: readonly WordDeletionDecision[];
+  }): Promise<
+    | { readonly ok: true; readonly duplicate: boolean }
+    | { readonly ok: false; readonly code: string; readonly message: string }
+  > => {
+    const previousRevision = activeEditRevisionRef.current;
+    const nextRevision = previousRevision + 1;
+    const transactionId =
+      `edit_${activeProjectId}_${params.sourceAssetId}_${nextRevision}_${params.operationType}_${params.tokenIds.join('_')}`;
+    const entry: DurableEditJournalEntry = {
+      schemaVersion: '1.0.0',
+      transactionId,
+      projectId: activeProjectId,
+      sourceAssetId: params.sourceAssetId,
+      sourceAudioHash: params.sourceAudioHash,
+      operationType: params.operationType,
+      decisionId: params.decisionId,
+      tokenIds: [...params.tokenIds],
+      previousRevision,
+      newRevision: nextRevision,
+      snapshotId: params.snapshotId,
+      snapshotDigest: params.snapshotDigest,
+      payloadDigest: deterministicHexHash(
+        JSON.stringify({
+          operationType: params.operationType,
+          decisionId: params.decisionId,
+          tokenIds: params.tokenIds,
+          snapshotDigest: params.snapshotDigest,
+        }),
+      ),
+      createdAtMs: Date.now(),
+      provenance: 'USER',
+      validationStatus: 'VALID',
+    };
+    const result = await projectLibraryStore.commitDurableEdit({
+      projectId: activeProjectId,
+      sourceAssetId: params.sourceAssetId,
+      sourceAudioHash: params.sourceAudioHash,
+      entry,
+      updatedProjectPatch: {
+        tracks: params.tracks,
+        tokens: params.nextTokens,
+        recommendations: params.nextRecommendations,
+        wordDeletionDecisions: params.wordDeletionDecisions,
+      },
+    });
+    if (result.ok && !result.duplicate) {
+      activeEditRevisionRef.current = nextRevision;
+    }
+    return result;
+  };
+
+  const handleWordInteractionModeChange = useCallback(
+    (nextMode: 'NAVIGATION' | 'EDIT') => {
+      const transition = interactionModeControllerRef.current.setMode(nextMode, {
+        projectId: activeProjectId,
+        transcriptAvailable: tokens.length > 0,
+      });
+      setWordDeletionMode(interactionModeControllerRef.current.getMode());
+      if (transition) {
+        setStatusNotice(
+          nextMode === 'EDIT'
+            ? 'حالت ویرایش فعال شد؛ تغییر فقط با اقدام صریح انجام می‌شود.'
+            : 'حالت ناوبری فعال شد؛ عملیات ویرایش غیرفعال است.',
+        );
+      }
+    },
+    [activeProjectId, tokens.length],
+  );
 
   const buildCanonicalProjectSnapshot = (
     projId: string,
@@ -894,6 +999,21 @@ export default function App() {
     const primaryPcm = primaryAssetId ? currentProject.pcmSources[primaryAssetId] : undefined;
 
     if (primaryAsset && primaryPcm) {
+      interactionModeControllerRef.current.reset({
+        projectId: activeProjectId,
+      });
+      setWordDeletionMode('NAVIGATION');
+      if (!wordDeletionBaseTracksRef.current) {
+        wordDeletionBaseTracksRef.current = cloneTracks(currentProject.tracks);
+      }
+      wordDeletionServiceRef.current = new WordDeletionService({
+        projectId: activeProjectId,
+        sourceAssetId: primaryAsset.id,
+        sourceAudioHash: primaryAsset.contentHash,
+        transcriptRevision: `tr_${projectSessionNonce}`,
+        timelineRevision: projectRevisionRef.current,
+        initialDecisions: wordDeletionDecisions,
+      });
       ctrl.openProject({
         projectId: primaryAsset.id,
         projectName: currentProject.projectName,
@@ -1105,8 +1225,46 @@ export default function App() {
         setProject(hydratedProject);
         advanceProjectSession();
         setTracks(hydratedTracks);
+        wordDeletionBaseTracksRef.current = cloneTracks(hydratedTracks);
         setTokens(hydratedTokens);
         setRecommendations(hydratedRecs);
+        setWordDeletionDecisions(
+          loadedRec.record.wordDeletionDecisions
+            ? [...loadedRec.record.wordDeletionDecisions]
+            : [],
+        );
+        setWordDeletionSnapshotId(null);
+        setWordDeletionSnapshotDigest(null);
+        setWordDeletionSnapshot(null);
+        void projectLibraryStore
+          .getDurableEditJournal(loadedRec.record.id)
+          .then((journalEntries) => {
+            let expectedRevision = 0;
+            for (const entry of journalEntries) {
+              if (
+                entry.projectId !== loadedRec.record.id ||
+                entry.previousRevision !== expectedRevision ||
+                entry.newRevision !== expectedRevision + 1
+              ) {
+                setStatusNotice('بازیابی تاریخچه ویرایش ناقص بود؛ تغییرات پایدار پیشین حفظ شدند.');
+                return;
+              }
+              expectedRevision = entry.newRevision;
+            }
+            projectRevisionRef.current = Math.max(
+              loadedRec.record.editRevision ?? 0,
+              expectedRevision,
+            );
+            activeEditRevisionRef.current = expectedRevision;
+          })
+          .catch(() => {
+            setStatusNotice('خواندن تاریخچه ویرایش پایدار ناموفق بود؛ پروژه به صورت ایمن باز شد.');
+          });
+        setWordDeletionMode(
+          interactionModeControllerRef.current.reset({
+            projectId: loadedRec.record.id,
+          }).toMode,
+        );
         setSelectedRecId(hydratedRecs[0]?.id ?? null);
         setSelection(null);
         setPlayheadSec(0);
@@ -1223,6 +1381,14 @@ export default function App() {
 
       setProject({ ...imported, projectName: created.name });
       advanceProjectSession();
+      interactionModeControllerRef.current.reset({ projectId: created.id });
+      setWordDeletionMode('NAVIGATION');
+      setWordDeletionDecisions([]);
+      setWordDeletionSnapshotId(null);
+      setWordDeletionSnapshotDigest(null);
+      setWordDeletionSnapshot(null);
+      activeEditRevisionRef.current = 0;
+      wordDeletionBaseTracksRef.current = cloneTracks(imported.tracks);
       setTracks(cloneTracks(imported.tracks));
       setTokens(cloneTokens(imported.tokens));
       setRecommendations(cloneRecommendations(imported.recommendations));
@@ -1308,6 +1474,7 @@ export default function App() {
               createdAtMs: Date.now(),
             })),
           },
+          wordDeletionDecisions,
         });
       } catch {
         // Keep user navigable even if storage temporarily fails
@@ -1381,6 +1548,7 @@ export default function App() {
               createdAtMs: Date.now(),
             })),
           },
+          wordDeletionDecisions,
         })
         .then(() => {
           setProjectSaveStatus('saved');
@@ -1403,6 +1571,7 @@ export default function App() {
     recommendations,
     customMarkers,
     zoom,
+    wordDeletionDecisions,
   ]);
 
   const syncWorkflowTranscript = (
@@ -1426,6 +1595,7 @@ export default function App() {
   const totalDurationSec = flicksToSeconds(totalDurationFlicks);
 
   const handleStopAndReset = () => {
+    playbackGenerationRef.current++;
     transportRef.current?.stop();
     activePlaybackScopeRef.current = 'timeline';
     setIsPlaying(false);
@@ -1443,6 +1613,8 @@ export default function App() {
     loop?: boolean;
   }) => {
     if (!isPlaying || !transportRef.current) return;
+    const playbackGeneration = playbackGenerationRef.current;
+    const playbackSessionNonce = projectSessionNonce;
     const activeTracks = overrides?.tracks ?? tracks;
     const activeDurationSec = flicksToSeconds(computeTimelineDurationFlicks(activeTracks));
     const activeLoop = overrides?.loop ?? loopSelection;
@@ -1506,7 +1678,14 @@ export default function App() {
       playbackRate: overrides?.playbackRate ?? playbackRate,
       dspParams: overrides?.dspParams ?? ephemeralDsp,
       dspBypassFlags: overrides?.dspBypassFlags ?? dspBypassFlags,
-      onTick: (tSec) => setPlayheadSec(Math.min(activeDurationSec, tSec)),
+      onTick: (tSec) => {
+        if (
+          playbackGenerationRef.current === playbackGeneration &&
+          projectSessionNonce === playbackSessionNonce
+        ) {
+          setPlayheadSec(Math.min(activeDurationSec, tSec));
+        }
+      },
       onMeter: (peakDb, rmsDb) => setMeterDb({ peakDb, rmsDb }),
       onEnded: () => {
         setIsPlaying(false);
@@ -1518,6 +1697,7 @@ export default function App() {
   const handleTogglePlay = () => {
     if (!transportRef.current) return;
     if (transportRef.current.getIsPlaying()) {
+      playbackGenerationRef.current++;
       transportRef.current.stop();
       setIsPlaying(false);
       setPreviewingId(null);
@@ -1526,6 +1706,9 @@ export default function App() {
     }
 
     activePlaybackScopeRef.current = 'timeline';
+    playbackGenerationRef.current++;
+    const playbackGeneration = playbackGenerationRef.current;
+    const playbackSessionNonce = projectSessionNonce;
     const startSec = playheadSec >= totalDurationSec - 0.05 ? 0 : playheadSec;
     setIsPlaying(true);
     setPreviewingId(null);
@@ -1558,7 +1741,14 @@ export default function App() {
       playbackRate,
       dspParams: ephemeralDsp,
       dspBypassFlags,
-      onTick: (tSec) => setPlayheadSec(Math.min(totalDurationSec, tSec)),
+      onTick: (tSec) => {
+        if (
+          playbackGenerationRef.current === playbackGeneration &&
+          projectSessionNonce === playbackSessionNonce
+        ) {
+          setPlayheadSec(Math.min(totalDurationSec, tSec));
+        }
+      },
       onMeter: (peakDb, rmsDb) => setMeterDb({ peakDb, rmsDb }),
       onEnded: () => {
         setIsPlaying(false);
@@ -1578,6 +1768,9 @@ export default function App() {
     const continuePastPreviewEnd =
       Boolean(options?.isPreview) && !globalSettings.playback.stopAtPreviewEnd;
     activePlaybackScopeRef.current = continuePastPreviewEnd ? 'timeline' : 'selection';
+    playbackGenerationRef.current++;
+    const playbackGeneration = playbackGenerationRef.current;
+    const playbackSessionNonce = projectSessionNonce;
     setPlayheadSec(activeSel.startSec);
     setIsPlaying(true);
     if (!options?.isPreview) {
@@ -1612,7 +1805,14 @@ export default function App() {
       playbackRate,
       dspParams: ephemeralDsp,
       dspBypassFlags,
-      onTick: (tSec) => setPlayheadSec(Math.min(totalDurationSec, tSec)),
+      onTick: (tSec) => {
+        if (
+          playbackGenerationRef.current === playbackGeneration &&
+          projectSessionNonce === playbackSessionNonce
+        ) {
+          setPlayheadSec(Math.min(totalDurationSec, tSec));
+        }
+      },
       onMeter: (peakDb, rmsDb) => setMeterDb({ peakDb, rmsDb }),
       onEnded: () => {
         setIsPlaying(false);
@@ -1623,6 +1823,7 @@ export default function App() {
   };
 
   const handleSeekSec = (sec: number) => {
+    playbackGenerationRef.current++;
     const clamped = Math.max(0, Math.min(totalDurationSec, sec));
     setPlayheadSec(clamped);
     if (isPlaying && transportRef.current) {
@@ -1660,6 +1861,7 @@ export default function App() {
   };
 
   const clampPlaybackAndSelectionToTracks = (nextTracks: Track[]) => {
+    playbackGenerationRef.current++;
     const nextDurationSec = flicksToSeconds(computeTimelineDurationFlicks(nextTracks));
     setPlayheadSec((prev) => (prev > nextDurationSec ? Math.max(0, nextDurationSec) : prev));
     setSelection((prev) => clampSelectionRange(prev, nextDurationSec));
@@ -1891,6 +2093,314 @@ export default function App() {
     });
     if (!applied) return;
     setStatusNotice(`تغییر «${rec.relatedText}» به‌صورت غیرمخرب و همگام با متن اعمال شد.`);
+  };
+
+  const handleDeleteWord = async (tokenId: string): Promise<boolean> => {
+    const permission = interactionModeControllerRef.current.canPerform('WORD_DELETE', {
+      projectAvailable: Boolean(activeProjectId),
+      transcriptAvailable: tokens.length > 0,
+      operationInProgress: false,
+      hasUndo: historyRef.current.canUndo(),
+      hasRedo: historyRef.current.canRedo(),
+    });
+    if (!permission.allowed) {
+      setStatusNotice(`حذف واژه مجاز نیست: ${permission.reason}`);
+      return false;
+    }
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return false;
+    }
+    const service = wordDeletionServiceRef.current;
+    if (!service) {
+      setStatusNotice('تصمیم حذف واژه در این پروژه هنوز آماده نشده است.');
+      return false;
+    }
+    const beforeSnapshot = service.createSnapshot(tokens);
+    const result = service.deleteTokens({
+      tokens,
+      tokenIds: [tokenId],
+      expectedRevision: service.getRevision(),
+    });
+    if (!result.ok) {
+      setStatusNotice(`حذف واژه انجام نشد: ${result.error.code}`);
+      return false;
+    }
+    const token = tokens.find((candidate) => candidate.id === tokenId);
+    if (!token) {
+      setStatusNotice('حذف واژه انجام نشد: شناسه واژه نامعتبر است.');
+      return false;
+    }
+    const baseTracks = wordDeletionBaseTracksRef.current ?? tracks;
+    const nextTracks = applySyncSafeCut(
+      baseTracks,
+      token.trackId,
+      token.range,
+      determineSyncSafeEditMode(
+        baseTracks,
+        token.trackId,
+        token.range,
+        tokens,
+        project.pcmSources,
+        project.sampleRate,
+      ).mode,
+    );
+    const nextDecisions = service.getDecisions();
+    const primaryAsset = Object.values(project.assets)[0];
+    if (!primaryAsset) {
+      setStatusNotice('حذف واژه انجام نشد: فایل منبع یافت نشد.');
+      return false;
+    }
+    const durable = await commitWordDeletionDurably({
+      operationType: 'WORD_DELETE',
+      tokenIds: [tokenId],
+      decisionId: nextDecisions.find(
+        (decision) => decision.originalTokenId === tokenId && decision.state === 'ACTIVE',
+      )?.decisionId ?? null,
+      snapshotId: result.snapshot.snapshotId,
+      snapshotDigest: result.snapshot.integrityDigest,
+      sourceAssetId: primaryAsset.id,
+      sourceAudioHash: primaryAsset.contentHash,
+      tracks: nextTracks,
+      nextTokens: tokens,
+      nextRecommendations: recommendations,
+      wordDeletionDecisions: nextDecisions,
+    });
+    if (!durable.ok) {
+      service.replaceDecisions(wordDeletionDecisions);
+      setStatusNotice(`حذف واژه پایدار نشد: ${durable.code}`);
+      return false;
+    }
+    previewRevisionCacheRef.current.invalidateSource(primaryAsset.contentHash);
+    setTracks(nextTracks);
+    syncWorkflowTranscript(tokens, `حذف واژه «${token.displayText}»`, {
+      targetTracks: nextTracks,
+    });
+    clampPlaybackAndSelectionToTracks(nextTracks);
+    setWordDeletionDecisions(nextDecisions);
+    setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
+    setWordDeletionSnapshotId(result.snapshot.snapshotId);
+    setWordDeletionSnapshot(result.snapshot);
+    setWordDeletionSnapshot(result.snapshot);
+    historyRef.current.commitTransaction({
+      coalescingKey: `word-delete:${tokenId}`,
+      type: 'sync-locked-ripple-cut',
+      description: `حذف واژه «${tokens.find((token) => token.id === tokenId)?.displayText ?? tokenId}»`,
+      beforeTracks: tracks,
+      afterTracks: nextTracks,
+      beforeTokens: cloneTokens(tokens),
+      afterTokens: cloneTokens(tokens),
+      beforeRecommendations: cloneRecommendations(recommendations),
+      afterRecommendations: cloneRecommendations(recommendations),
+      beforeWordDeletionSnapshotDigest: beforeSnapshot.integrityDigest,
+      afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
+      wordDeletionOperationId: result.snapshot.snapshotId,
+    });
+    persistDirtyCheckpointForCurrentState(nextTracks);
+    setHistoryTick((value) => value + 1);
+    setStatusNotice('واژه حذف شد و در متن باقی مانده است.');
+    return true;
+  };
+
+  const handleRestoreWord = async (tokenId: string): Promise<boolean> => {
+    const permission = interactionModeControllerRef.current.canPerform('WORD_RESTORE', {
+      projectAvailable: Boolean(activeProjectId),
+      transcriptAvailable: tokens.length > 0,
+      operationInProgress: false,
+      hasUndo: historyRef.current.canUndo(),
+      hasRedo: historyRef.current.canRedo(),
+      targetDeleted: wordDeletionDecisions.some(
+        (decision) =>
+          decision.originalTokenId === tokenId && decision.state === 'ACTIVE',
+      ),
+    });
+    if (!permission.allowed) {
+      setStatusNotice(`بازگردانی واژه مجاز نیست: ${permission.reason}`);
+      return false;
+    }
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return false;
+    }
+    const service = wordDeletionServiceRef.current;
+    if (!service) return false;
+    const beforeSnapshot = service.createSnapshot(tokens);
+    const result = service.restoreTokens({
+      tokens,
+      tokenIds: [tokenId],
+      expectedRevision: service.getRevision(),
+    });
+    if (!result.ok) {
+      setStatusNotice(`بازگرداندن واژه انجام نشد: ${result.error.code}`);
+      return false;
+    }
+    let restoredTracks = cloneTracks(wordDeletionBaseTracksRef.current ?? tracks);
+    for (const decision of service.getDecisions()) {
+      if (decision.state !== 'ACTIVE') continue;
+      restoredTracks = applySyncSafeCut(
+        restoredTracks,
+        decision.trackId,
+        decision.sourceRange,
+        determineSyncSafeEditMode(
+          restoredTracks,
+          decision.trackId,
+          decision.sourceRange,
+          tokens,
+          project.pcmSources,
+          project.sampleRate,
+        ).mode,
+      );
+    }
+    const primaryAsset = Object.values(project.assets)[0];
+    if (!primaryAsset) {
+      setStatusNotice('بازگردانی واژه انجام نشد: فایل منبع یافت نشد.');
+      return false;
+    }
+    const nextDecisions = service.getDecisions();
+    const durable = await commitWordDeletionDurably({
+      operationType: 'WORD_RESTORE',
+      tokenIds: [tokenId],
+      decisionId: nextDecisions.find(
+        (decision) => decision.originalTokenId === tokenId,
+      )?.decisionId ?? null,
+      snapshotId: result.snapshot.snapshotId,
+      snapshotDigest: result.snapshot.integrityDigest,
+      sourceAssetId: primaryAsset.id,
+      sourceAudioHash: primaryAsset.contentHash,
+      tracks: restoredTracks,
+      nextTokens: tokens,
+      nextRecommendations: recommendations,
+      wordDeletionDecisions: nextDecisions,
+    });
+    if (!durable.ok) {
+      service.replaceDecisions(wordDeletionDecisions);
+      setStatusNotice(`بازگردانی واژه پایدار نشد: ${durable.code}`);
+      return false;
+    }
+    previewRevisionCacheRef.current.invalidateSource(primaryAsset.contentHash);
+    setTracks(cloneTracks(restoredTracks));
+    syncWorkflowTranscript(tokens, `بازگرداندن واژه «${tokens.find((token) => token.id === tokenId)?.displayText ?? tokenId}»`, {
+      targetTracks: restoredTracks,
+    });
+    clampPlaybackAndSelectionToTracks(restoredTracks);
+    setWordDeletionDecisions(service.getDecisions());
+    setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
+    setWordDeletionSnapshotId(result.snapshot.snapshotId);
+    setWordDeletionSnapshot(result.snapshot);
+    historyRef.current.commitTransaction({
+      coalescingKey: `word-restore:${tokenId}`,
+      type: 'restore-clip',
+      description: `بازگرداندن واژه «${tokens.find((token) => token.id === tokenId)?.displayText ?? tokenId}»`,
+      beforeTracks: tracks,
+      afterTracks: restoredTracks,
+      beforeTokens: cloneTokens(tokens),
+      afterTokens: cloneTokens(tokens),
+      beforeRecommendations: cloneRecommendations(recommendations),
+      afterRecommendations: cloneRecommendations(recommendations),
+      beforeWordDeletionSnapshotDigest: beforeSnapshot.integrityDigest,
+      afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
+      wordDeletionOperationId: result.snapshot.snapshotId,
+    });
+    persistDirtyCheckpointForCurrentState(restoredTracks);
+    setHistoryTick((value) => value + 1);
+    setStatusNotice('واژه بازگردانده شد.');
+    return true;
+  };
+
+  const handleDeleteSelectedWords = async (tokenIds: readonly string[]): Promise<boolean> => {
+    const permission = interactionModeControllerRef.current.canPerform('BATCH_DELETE', {
+      projectAvailable: Boolean(activeProjectId),
+      transcriptAvailable: tokens.length > 0,
+      operationInProgress: isImportingAudioRef.current,
+      hasUndo: historyRef.current.canUndo(),
+      hasRedo: historyRef.current.canRedo(),
+    });
+    if (!permission.allowed) {
+      setStatusNotice(`حذف دسته‌ای مجاز نیست: ${permission.reason}`);
+      return false;
+    }
+    const service = wordDeletionServiceRef.current;
+    if (!service || tokenIds.length === 0) return false;
+
+    const beforeSnapshot = service.createSnapshot(tokens);
+    const result = service.deleteTokens({
+      tokens,
+      tokenIds,
+      expectedRevision: service.getRevision(),
+    });
+    if (!result.ok) {
+      setStatusNotice(`حذف دسته‌ای انجام نشد: ${result.error.code}`);
+      return false;
+    }
+
+    let nextTracks = cloneTracks(wordDeletionBaseTracksRef.current ?? tracks);
+    for (const decision of service.getDecisions()) {
+      if (decision.state !== 'ACTIVE') continue;
+      nextTracks = applySyncSafeCut(
+        nextTracks,
+        decision.trackId,
+        decision.sourceRange,
+        determineSyncSafeEditMode(
+          nextTracks,
+          decision.trackId,
+          decision.sourceRange,
+          tokens,
+          project.pcmSources,
+          project.sampleRate,
+        ).mode,
+      );
+    }
+    const primaryAsset = Object.values(project.assets)[0];
+    if (!primaryAsset) {
+      setStatusNotice('حذف دسته‌ای انجام نشد: فایل منبع یافت نشد.');
+      return false;
+    }
+    const nextDecisions = service.getDecisions();
+    const durable = await commitWordDeletionDurably({
+      operationType: 'BATCH_DELETE',
+      tokenIds,
+      decisionId: null,
+      snapshotId: result.snapshot.snapshotId,
+      snapshotDigest: result.snapshot.integrityDigest,
+      sourceAssetId: primaryAsset.id,
+      sourceAudioHash: primaryAsset.contentHash,
+      tracks: nextTracks,
+      nextTokens: tokens,
+      nextRecommendations: recommendations,
+      wordDeletionDecisions: nextDecisions,
+    });
+    if (!durable.ok) {
+      service.replaceDecisions(wordDeletionDecisions);
+      setStatusNotice(`حذف دسته‌ای پایدار نشد: ${durable.code}`);
+      return false;
+    }
+    previewRevisionCacheRef.current.invalidateSource(primaryAsset.contentHash);
+    setTracks(nextTracks);
+    setWordDeletionDecisions(nextDecisions);
+    setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
+    setWordDeletionSnapshotId(result.snapshot.snapshotId);
+    syncWorkflowTranscript(tokens, `حذف دسته‌ای ${tokenIds.length} واژه`, {
+      targetTracks: nextTracks,
+    });
+    historyRef.current.commitTransaction({
+      coalescingKey: `word-delete-batch:${tokenIds.join(',')}`,
+      type: 'sync-locked-ripple-cut',
+      description: `حذف دسته‌ای ${tokenIds.length} واژه`,
+      beforeTracks: tracks,
+      afterTracks: nextTracks,
+      beforeTokens: cloneTokens(tokens),
+      afterTokens: cloneTokens(tokens),
+      beforeRecommendations: cloneRecommendations(recommendations),
+      afterRecommendations: cloneRecommendations(recommendations),
+      beforeWordDeletionSnapshotDigest: beforeSnapshot.integrityDigest,
+      afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
+      wordDeletionOperationId: result.snapshot.snapshotId,
+    });
+    persistDirtyCheckpointForCurrentState(nextTracks);
+    clampPlaybackAndSelectionToTracks(nextTracks);
+    setHistoryTick((value) => value + 1);
+    setStatusNotice(`${tokenIds.length} واژه به‌صورت دسته‌ای حذف شدند.`);
+    return true;
   };
 
   const handleCutSelectedWords = (
@@ -3842,6 +4352,15 @@ export default function App() {
     }
     const tx = historyRef.current.undo();
     if (!tx) return;
+    if (tx.wordDeletionOperationId) {
+      const undoResult = wordDeletionServiceRef.current?.undo(tokens);
+      if (undoResult?.ok) {
+        setWordDeletionDecisions(wordDeletionServiceRef.current?.getDecisions() ?? []);
+        setWordDeletionSnapshotDigest(undoResult.snapshot.integrityDigest);
+        setWordDeletionSnapshotId(undoResult.snapshot.snapshotId);
+        setWordDeletionSnapshot(undoResult.snapshot);
+      }
+    }
     transportRef.current?.stop();
     setIsPlaying(false);
     const restoredTracks = cloneTracks(tx.beforeTracks);
@@ -3890,6 +4409,15 @@ export default function App() {
     }
     const tx = historyRef.current.redo();
     if (!tx) return;
+    if (tx.wordDeletionOperationId) {
+      const redoResult = wordDeletionServiceRef.current?.redo(tokens);
+      if (redoResult?.ok) {
+        setWordDeletionDecisions(wordDeletionServiceRef.current?.getDecisions() ?? []);
+        setWordDeletionSnapshotDigest(redoResult.snapshot.integrityDigest);
+        setWordDeletionSnapshotId(redoResult.snapshot.snapshotId);
+        setWordDeletionSnapshot(redoResult.snapshot);
+      }
+    }
     transportRef.current?.stop();
     setIsPlaying(false);
     const restoredTracks = cloneTracks(tx.afterTracks);
@@ -4176,6 +4704,9 @@ export default function App() {
       historyRef.current = new TimelineHistoryManager();
       setProject(loaded);
       advanceProjectSession();
+      interactionModeControllerRef.current.reset({ projectId: activeProjectId });
+      setWordDeletionMode('NAVIGATION');
+      setWordDeletionDecisions([]);
       setTracks(cloneTracks(loaded.tracks));
       setTokens(cloneTokens(loaded.tokens));
       setRecommendations(cloneRecommendations(loaded.recommendations));
@@ -4514,7 +5045,7 @@ export default function App() {
       setStatusNotice('بافر صوتی برای تحلیل رویدادها و EDL در دسترس نیست.');
       return;
     }
-    const { targetTrack: primaryTrack, pcm } = resolved;
+    const { targetTrack: primaryTrack, primaryAssetId, asset: primaryAsset, pcm } = resolved;
 
     const res = await workflowRef.current!.analyzeSpeechEventsAndBuildEdl({
       trackId: primaryTrack.id,
@@ -4570,7 +5101,7 @@ export default function App() {
       setStatusNotice('بافر صوتی برای رندر و خروجی نهایی در دسترس نیست.');
       return;
     }
-    const { targetTrack: primaryTrack, pcm } = resolved;
+    const { targetTrack: primaryTrack, primaryAssetId, asset: primaryAsset, pcm } = resolved;
     const ctrl = workflowRef.current!;
 
     if (!ctrl.getState().edlSnapshot) {
@@ -4582,10 +5113,36 @@ export default function App() {
       });
     }
 
+    const edlSnapshot = ctrl.getState().edlSnapshot;
+    if (wordDeletionSnapshot && edlSnapshot) {
+      const source = createPlanarArrayPcmSource({
+        sourceAudioId: primaryAssetId,
+        sourceAudioHash: primaryAsset.contentHash,
+        sampleRate: (project.sampleRate as SampleRate) || 48000,
+        channels: [pcm],
+      });
+      const contract = buildCanonicalRenderContract({
+        projectId: activeProjectId,
+        source,
+        edl: edlSnapshot,
+        snapshot: wordDeletionSnapshot,
+        committedEditRevision: activeEditRevisionRef.current,
+        acousticQualityRevision: wordDeletionSnapshot.qualityAssessmentRevision,
+        config,
+        activeRevision: activeEditRevisionRef.current,
+      });
+      if (!contract.ok) {
+        setStatusNotice(`خروجی نهایی مسدود شد: ${contract.message}`);
+        return;
+      }
+    }
+
     await ctrl.startRender({
       pcmChannels: [pcm],
       config,
       resumeCheckpoint: resumeFromCheckpoint ? workflowState.recoverableCheckpoint : null,
+      wordDeletionSnapshotId: wordDeletionSnapshotId ?? undefined,
+      wordDeletionSnapshotDigest: wordDeletionSnapshotDigest ?? undefined,
     });
   };
 
@@ -5114,6 +5671,14 @@ export default function App() {
                 }}
                 transcriptProps={{
                   tokens,
+                  wordInteractionMode: wordDeletionMode,
+                  deletedWordTokenIds: wordDeletionDecisions
+                    .filter((decision) => decision.state === 'ACTIVE')
+                    .map((decision) => decision.originalTokenId),
+                  onToggleWordInteractionMode: handleWordInteractionModeChange,
+                  onDeleteWord: handleDeleteWord,
+                  onRestoreWord: handleRestoreWord,
+                  onDeleteSelectedWords: handleDeleteSelectedWords,
                   tracks,
                   pcmSources: project.pcmSources,
                   sampleRate: project.sampleRate,

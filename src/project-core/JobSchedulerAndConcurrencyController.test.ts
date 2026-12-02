@@ -211,3 +211,57 @@ test('JobScheduler supports RENDER snapshot isolation and cancellable jobs', asy
   const cancelOutcome = await cancelJobPromise;
   assert.equal(cancelOutcome.status, 'CANCELLED');
 });
+
+test('JobScheduler rejects excess active jobs and reports bounded queue stats', async () => {
+  const controller = new JobSchedulerAndConcurrencyController({
+    maxActiveJobs: 1,
+    maxMutationQueueDepth: 1,
+  });
+  const project = makeProjectDoc(1);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+
+  const first = controller.scheduleAndExecuteJob({
+    descriptor: {
+      jobId: 'first-active',
+      titleFa: 'کار اول',
+      accessKind: 'READ',
+      idempotent: true,
+      deterministic: true,
+      resumable: false,
+      retryable: false,
+      cancellable: true,
+      checkpointable: false,
+    },
+    getCurrentProjectState: () => project,
+    async executeFn() {
+      await gate;
+      return 1;
+    },
+  });
+
+  const statsWhileActive = controller.getQueueStats();
+  assert.equal(statsWhileActive.activeJobs, 1);
+
+  const rejected = await controller.scheduleAndExecuteJob({
+    descriptor: {
+      jobId: 'second-active',
+      titleFa: 'کار دوم',
+      accessKind: 'READ',
+      idempotent: true,
+      deterministic: true,
+      resumable: false,
+      retryable: false,
+      cancellable: true,
+      checkpointable: false,
+    },
+    getCurrentProjectState: () => project,
+    async executeFn() {
+      return 2;
+    },
+  });
+  assert.equal(rejected.status, 'CANCELLED');
+  release();
+  assert.equal((await first).status, 'COMPLETED');
+  assert.equal(controller.getQueueStats().activeJobs, 0);
+});

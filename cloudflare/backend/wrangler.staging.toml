@@ -37,3 +37,11 @@ namespace_id = "20261129014"
   [ratelimits.simple]
   limit = 20
   period = 60
+
+# Secret bindings are provisioned with `wrangler secret put`; values must never
+# be added to this file:
+# - ED25519_PRIVATE_KEY_PEM
+# - ED25519_PUBLIC_KEY_PEM
+# - ED25519_KEY_ID
+# - ED25519_KEY_VERSION
+# Optional ACCESS_TOKEN_TTL_SECONDS is a variable, not a secret.

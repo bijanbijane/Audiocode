@@ -13,6 +13,7 @@ import {
   ImmutableRenderPlan,
   RenderCheckpoint,
 } from './AudioRenderTypes';
+import type { AdaptiveBoundaryResolution } from './AdaptiveBoundaryResolver';
 
 export interface AssemblyChunkCallbackPayload {
   readonly planarChannels: Float32Array[];
@@ -24,6 +25,7 @@ export interface AssemblyChunkCallbackPayload {
 
 export interface SegmentAssemblyOptions {
   readonly plan: ImmutableRenderPlan;
+  readonly acousticResolutions?: Readonly<Record<string, AdaptiveBoundaryResolution>>;
   readonly reader: AudioSourceReader;
   readonly memoryBudgetManager?: MemoryBudgetManager;
   readonly baseChunkSizeSamples?: number;
@@ -110,6 +112,20 @@ export class AudioSegmentAssembler {
     for (const tr of plan.transitions) {
       const leftIdx = tr.leftSegmentIndex;
       const rightIdx = tr.rightSegmentIndex;
+      const acousticResolution =
+        options.acousticResolutions?.[tr.removedProposalId];
+      if (acousticResolution?.quality === 'FAILED') {
+        return {
+          status: 'CANCELLED',
+          boundaryChecks,
+          crossfadeResults,
+          lastCompletedSegmentIndex: 0,
+          nextSegmentSampleOffset: 0,
+          totalEmittedOutputSamples: 0,
+          peakReservedBytes: budget.getSnapshot().accountedBytes,
+          reason: 'ACOUSTIC_BOUNDARY_FAILED',
+        };
+      }
       const leftSeg = plan.retainedSegments[leftIdx];
       const rightSeg = plan.retainedSegments[rightIdx];
       if (!leftSeg || !rightSeg) continue;
@@ -190,7 +206,14 @@ export class AudioSegmentAssembler {
       const effRightStart = effectiveStarts[rightIdx];
       const effLeftLen = effLeftEnd - effectiveStarts[leftIdx];
       const effRightLen = effectiveEnds[rightIdx] - effRightStart;
-      const requestedHalfFade = Math.floor(tr.requestedCrossfadeSamples / 2);
+      const acousticRequestedHalfFade =
+        acousticResolution && acousticResolution.crossfadeSamples > 0
+          ? Math.floor(acousticResolution.crossfadeSamples / 2)
+          : Math.floor(tr.requestedCrossfadeSamples / 2);
+      const requestedHalfFade = Math.max(
+        0,
+        Math.min(acousticRequestedHalfFade, 2400),
+      );
       const maxSafeHalfFade = Math.min(
         requestedHalfFade,
         Math.floor(effLeftLen / 3),

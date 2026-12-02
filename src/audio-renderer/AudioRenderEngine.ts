@@ -32,6 +32,19 @@ import {
   RenderValidationReport,
 } from './AudioRenderTypes';
 
+function stableRenderConfigKey(config: AudioRenderRequest['config']): string {
+  return deterministicHexHash(
+    JSON.stringify(
+      Object.keys(config)
+        .sort()
+        .reduce<Record<string, unknown>>((out, key) => {
+          out[key] = (config as unknown as Record<string, unknown>)[key];
+          return out;
+        }, {}),
+    ),
+  );
+}
+
 export interface AudioRenderEngineOptions {
   readonly memoryBudgetManager?: MemoryBudgetManager;
   readonly checkpointStore?: RenderCheckpointStore;
@@ -101,10 +114,50 @@ export class AudioRenderEngine {
   ): Promise<AudioRenderResult> {
     const startWallMs = Date.now();
     const nowMs = request.nowMs ?? startWallMs;
+    if (
+      (request.wordDeletionSnapshotId !== undefined &&
+        !/^wds_[a-f0-9]{64}$/.test(request.wordDeletionSnapshotId)) ||
+      (request.wordDeletionSnapshotDigest !== undefined &&
+        !/^sha256:[a-f0-9]{64}$/.test(request.wordDeletionSnapshotDigest) &&
+        !/^[a-f0-9]{64}$/.test(request.wordDeletionSnapshotDigest))
+    ) {
+      const preValidation: RenderValidationReport = {
+        phase: 'PRE_RENDER',
+        passed: false,
+        errorCount: 1,
+        warningCount: 0,
+        failures: [{
+          code: 'STALE_EDL_OR_TRANSCRIPT',
+          severity: 'ERROR',
+          message: 'Word-deletion snapshot identity or digest is malformed.',
+          actionableFix: 'Capture a fresh validated immutable snapshot before rendering.',
+        }],
+      };
+      return this.makeFailedResult({
+        renderId: request.renderId ?? 'rnd_invalid_snapshot',
+        state: 'FAILED_VALIDATION',
+        plan: null,
+        preValidation,
+        sourceDurationSec: request.source.totalSamples / request.source.sampleRate,
+        startWallMs,
+        peakReservedBytes: this.budget.getSnapshot().accountedBytes,
+        failureReason: 'INVALID_WORD_DELETION_SNAPSHOT',
+      });
+    }
     const renderId =
       request.renderId ??
       `rnd_${deterministicHexHash(
-        `${request.edl.edlId}:${request.edl.edlVersion}:${request.source.sourceAudioHash}:${request.config.encoding}:${nowMs}`,
+        [
+          request.edl.edlId,
+          request.edl.edlVersion,
+          request.source.sourceAudioId,
+          request.source.sourceAudioHash,
+          request.expectedTranscriptVersion,
+          request.wordDeletionSnapshotId ?? 'no-snapshot',
+          request.wordDeletionSnapshotDigest ?? 'no-digest',
+          request.acousticResolutionId ?? 'no-acoustic-resolution',
+          stableRenderConfigKey(request.config),
+        ].join(':'),
       )}`;
 
     const sourceLockKey = request.source.sourceAudioId;

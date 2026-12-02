@@ -165,6 +165,10 @@ export interface SmartEditPreviewRequest {
   readonly crossfadeMs?: number;
   readonly encoding?: 'pcm16' | 'pcm24';
   readonly abortSignal?: AbortSignal;
+  readonly snapshotId?: string;
+  readonly snapshotDigest?: string;
+  readonly timelineRevision?: number;
+  readonly committedEditRevision?: number;
 }
 
 export interface SmartEditPreviewResult {
@@ -180,6 +184,9 @@ export interface SmartEditPreviewResult {
   readonly windowEndSample: number;
   readonly appliedProposalIds: readonly string[];
   readonly failureReason?: string;
+  readonly snapshotId?: string;
+  readonly snapshotDigest?: string;
+  readonly stale?: boolean;
 }
 
 export interface AudioSourceIdentity {

@@ -329,6 +329,9 @@ export interface AudioRenderResult {
   readonly sourceImmutableVerified: true;
   readonly edlImmutableVerified: true;
   readonly appliedProposalIds: readonly string[];
+  readonly wordDeletionSnapshotId?: string;
+  readonly wordDeletionSnapshotDigest?: string;
+  readonly acousticResolutionId?: string;
   readonly failureReason?: string;
 }
 
@@ -343,6 +346,9 @@ export interface AudioRenderRequest {
   readonly projectDocument?: ProjectDocument;
   /** Optional explicit subset of approved proposal IDs to render */
   readonly proposalIds?: readonly string[];
+  readonly wordDeletionSnapshotId?: string;
+  readonly wordDeletionSnapshotDigest?: string;
+  readonly acousticResolutionId?: string;
   readonly abortSignal?: AbortSignal;
   /** Optional hook returning true when the user requests a clean pause between chunks */
   readonly shouldPauseUser?: () => boolean;

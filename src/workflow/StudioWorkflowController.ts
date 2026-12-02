@@ -1012,6 +1012,9 @@ export class StudioWorkflowController {
     readonly source?: ChunkedPcmSource;
     readonly config: AudioRenderConfig;
     readonly resumeCheckpoint?: RenderCheckpoint | null;
+    readonly wordDeletionSnapshotId?: string;
+    readonly wordDeletionSnapshotDigest?: string;
+    readonly acousticResolutionId?: string;
     readonly nowMs?: number;
   }): Promise<AudioRenderResult | null> {
     if (this.disposed) {
@@ -1080,6 +1083,9 @@ export class StudioWorkflowController {
       expectedTranscriptVersion: activeTr,
       expectedEdlVersion: edl.edlVersion,
       config: params.config,
+      wordDeletionSnapshotId: params.wordDeletionSnapshotId,
+      wordDeletionSnapshotDigest: params.wordDeletionSnapshotDigest,
+      acousticResolutionId: params.acousticResolutionId,
       abortSignal: abortCtrl.signal,
       shouldPauseUser: () => this.pauseRenderRequested,
       nowMs: params.nowMs,

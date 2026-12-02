@@ -25,11 +25,17 @@ import {
   validateProjectName,
 } from './projectLibraryLogic';
 import type { PersianWordToken, SmartRecommendation, Track } from '../contracts/v1_2';
+import type {
+  DurableEditJournalEntry,
+  DurableEditCheckpoint,
+} from '../project-core/DurableEditDecisionJournal';
 
 const DB_NAME = 'avapardaz_project_hub_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PROJECTS = 'projects';
 const STORE_AUDIO_BLOBS = 'audioBlobs';
+const STORE_EDIT_JOURNAL = 'editDecisionJournal';
+const STORE_EDIT_CHECKPOINTS = 'editDecisionCheckpoints';
 
 interface PersistedAudioBlobRecord extends PersistedAudioBlobMeta {
   blob: Blob;
@@ -158,6 +164,12 @@ class ProjectLibraryRepository {
           if (!db.objectStoreNames.contains(STORE_AUDIO_BLOBS)) {
             db.createObjectStore(STORE_AUDIO_BLOBS, { keyPath: 'blobId' });
           }
+          if (!db.objectStoreNames.contains(STORE_EDIT_JOURNAL)) {
+            db.createObjectStore(STORE_EDIT_JOURNAL, { keyPath: 'transactionId' });
+          }
+          if (!db.objectStoreNames.contains(STORE_EDIT_CHECKPOINTS)) {
+            db.createObjectStore(STORE_EDIT_CHECKPOINTS, { keyPath: 'projectId' });
+          }
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => resolve(null);
@@ -173,6 +185,178 @@ class ProjectLibraryRepository {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error ?? new Error('IDB request failed'));
     });
+  }
+
+  private readonly memJournal = new Map<string, DurableEditJournalEntry>();
+  private readonly memCheckpoints = new Map<string, DurableEditCheckpoint>();
+
+  public async commitDurableEdit(params: {
+    readonly projectId: string;
+    readonly sourceAssetId: string;
+    readonly sourceAudioHash: string;
+    readonly entry: DurableEditJournalEntry;
+    readonly updatedProjectPatch: {
+      tracks: Track[];
+      tokens: PersianWordToken[];
+      recommendations: SmartRecommendation[];
+      wordDeletionDecisions?: PersistedProjectRecord['wordDeletionDecisions'];
+      projectPreferences?: ProjectPreferencesRecord;
+    };
+  }): Promise<{ readonly ok: true; readonly duplicate: boolean } | {
+    readonly ok: false;
+    readonly code: 'STALE_REVISION' | 'DUPLICATE_TRANSACTION' | 'CROSS_PROJECT' | 'CROSS_SOURCE' | 'STORAGE_FAILED';
+    readonly message: string;
+  }> {
+    if (params.entry.projectId !== params.projectId) {
+      return { ok: false, code: 'CROSS_PROJECT', message: 'Journal project mismatch.' };
+    }
+    if (
+      params.entry.sourceAssetId !== params.sourceAssetId ||
+      params.entry.sourceAudioHash !== params.sourceAudioHash
+    ) {
+      return { ok: false, code: 'CROSS_SOURCE', message: 'Journal source mismatch.' };
+    }
+
+    try {
+      const db = await this.openDb();
+      if (db) {
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction([STORE_PROJECTS, STORE_EDIT_JOURNAL], 'readwrite');
+          const projectStore = tx.objectStore(STORE_PROJECTS);
+          const journalStore = tx.objectStore(STORE_EDIT_JOURNAL);
+          let duplicate = false;
+
+          const projectReq = projectStore.get(params.projectId);
+          projectReq.onsuccess = () => {
+            const existing = projectReq.result as PersistedProjectRecord | undefined;
+            if (!isPersistedProjectRecordValid(existing)) {
+              resolve({ ok: false, code: 'STORAGE_FAILED', message: 'Project record unavailable.' });
+              return;
+            }
+            const existingRevision = existing.editRevision ?? 0;
+            if (params.entry.previousRevision !== existingRevision) {
+              resolve({ ok: false, code: 'STALE_REVISION', message: 'Project revision conflict.' });
+              return;
+            }
+
+            const duplicateReq = journalStore.get(params.entry.transactionId);
+            duplicateReq.onsuccess = () => {
+              if (duplicateReq.result) {
+                duplicate = true;
+                resolve({ ok: true, duplicate: true });
+                return;
+              }
+              const updated: PersistedProjectRecord = {
+                ...existing,
+                tracks: structuredClone(params.updatedProjectPatch.tracks),
+                tokens: structuredClone(params.updatedProjectPatch.tokens),
+                recommendations: structuredClone(params.updatedProjectPatch.recommendations),
+                trackCount: params.updatedProjectPatch.tracks.length,
+                wordCount: params.updatedProjectPatch.tokens.length,
+                wordDeletionDecisions: params.updatedProjectPatch.wordDeletionDecisions
+                  ? structuredClone(params.updatedProjectPatch.wordDeletionDecisions)
+                  : existing.wordDeletionDecisions,
+                projectPreferences: params.updatedProjectPatch.projectPreferences
+                  ? structuredClone(params.updatedProjectPatch.projectPreferences)
+                  : existing.projectPreferences,
+                editRevision: params.entry.newRevision,
+                latestEditTransactionId: params.entry.transactionId,
+                updatedAtMs: params.entry.createdAtMs,
+              };
+              projectStore.put(updated);
+              journalStore.put(structuredClone(params.entry));
+            };
+            duplicateReq.onerror = () => reject(duplicateReq.error);
+          };
+          projectReq.onerror = () => reject(projectReq.error);
+          tx.oncomplete = () => {
+            if (!duplicate) resolve({ ok: true, duplicate: false });
+          };
+          tx.onerror = () => reject(tx.error ?? new Error('Journal transaction failed.'));
+          tx.onabort = () => reject(tx.error ?? new Error('Journal transaction aborted.'));
+        });
+      }
+
+      const existing = this.memProjects.get(params.projectId);
+      if (!existing || !isPersistedProjectRecordValid(existing)) {
+        return { ok: false, code: 'STORAGE_FAILED', message: 'Project record unavailable.' };
+      }
+      const existingRevision = existing.editRevision ?? 0;
+      if (params.entry.previousRevision !== existingRevision) {
+        return { ok: false, code: 'STALE_REVISION', message: 'Project revision conflict.' };
+      }
+      if (this.memJournal.has(params.entry.transactionId)) {
+        return { ok: true, duplicate: true };
+      }
+      const updated: PersistedProjectRecord = {
+        ...existing,
+        tracks: structuredClone(params.updatedProjectPatch.tracks),
+        tokens: structuredClone(params.updatedProjectPatch.tokens),
+        recommendations: structuredClone(params.updatedProjectPatch.recommendations),
+        trackCount: params.updatedProjectPatch.tracks.length,
+        wordCount: params.updatedProjectPatch.tokens.length,
+        wordDeletionDecisions: params.updatedProjectPatch.wordDeletionDecisions
+          ? structuredClone(params.updatedProjectPatch.wordDeletionDecisions)
+          : existing.wordDeletionDecisions,
+        projectPreferences: params.updatedProjectPatch.projectPreferences
+          ? structuredClone(params.updatedProjectPatch.projectPreferences)
+          : existing.projectPreferences,
+        editRevision: params.entry.newRevision,
+        latestEditTransactionId: params.entry.transactionId,
+        updatedAtMs: params.entry.createdAtMs,
+      };
+      this.memProjects.set(params.projectId, updated);
+      this.memJournal.set(params.entry.transactionId, structuredClone(params.entry));
+      return { ok: true, duplicate: false };
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'STORAGE_FAILED',
+        message: err instanceof Error ? err.message : 'Journal persistence failed.',
+      };
+    }
+  }
+
+  public async getDurableEditJournal(projectId: string): Promise<DurableEditJournalEntry[]> {
+    const db = await this.openDb();
+    if (db) {
+      const tx = db.transaction(STORE_EDIT_JOURNAL, 'readonly');
+      const all = await this.idbReq(tx.objectStore(STORE_EDIT_JOURNAL).getAll()) as DurableEditJournalEntry[];
+      return all
+        .filter((entry) => entry.projectId === projectId)
+        .sort((a, b) => a.newRevision - b.newRevision);
+    }
+    return [...this.memJournal.values()]
+      .filter((entry) => entry.projectId === projectId)
+      .sort((a, b) => a.newRevision - b.newRevision);
+  }
+
+  public async saveDurableEditCheckpoint(checkpoint: DurableEditCheckpoint): Promise<void> {
+    const db = await this.openDb();
+    if (db) {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_EDIT_CHECKPOINTS, 'readwrite');
+        const store = tx.objectStore(STORE_EDIT_CHECKPOINTS);
+        store.put(structuredClone(checkpoint));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+      return;
+    }
+    this.memCheckpoints.set(checkpoint.projectId, checkpoint);
+  }
+
+  public async getDurableEditCheckpoint(projectId: string): Promise<DurableEditCheckpoint | null> {
+    const db = await this.openDb();
+    if (db) {
+      const tx = db.transaction(STORE_EDIT_CHECKPOINTS, 'readonly');
+      const result = await this.idbReq(tx.objectStore(STORE_EDIT_CHECKPOINTS).get(projectId)) as
+        | DurableEditCheckpoint
+        | undefined;
+      return result ?? null;
+    }
+    return this.memCheckpoints.get(projectId) ?? null;
   }
 
   public async listProjects(): Promise<{
@@ -274,6 +458,7 @@ class ProjectLibraryRepository {
     tokens: PersianWordToken[];
     recommendations: SmartRecommendation[];
     waveformPreviewPeaks: number[] | null;
+    wordDeletionDecisions?: PersistedProjectRecord['wordDeletionDecisions'];
   }): Promise<PersistedProjectRecord> {
     const nameCheck = validateProjectName(params.name);
     if (!nameCheck.valid) {
@@ -317,6 +502,9 @@ class ProjectLibraryRepository {
       tracks: structuredClone(params.tracks),
       tokens: structuredClone(params.tokens),
       recommendations: structuredClone(params.recommendations),
+      wordDeletionDecisions: params.wordDeletionDecisions
+        ? structuredClone(params.wordDeletionDecisions)
+        : undefined,
       projectPreferences: {
         zoomLevel: 1,
         selectedTrackId: params.tracks[0]?.id ?? null,
@@ -390,6 +578,7 @@ class ProjectLibraryRepository {
       durationSec?: number;
       hasExported?: boolean;
       projectPreferences?: ProjectPreferencesRecord;
+      wordDeletionDecisions?: PersistedProjectRecord['wordDeletionDecisions'];
     },
   ): Promise<PersistedProjectRecord | null> {
     try {
@@ -431,6 +620,9 @@ class ProjectLibraryRepository {
               projectPreferences: patch.projectPreferences
                 ? structuredClone(patch.projectPreferences)
                 : existing.projectPreferences,
+              wordDeletionDecisions: patch.wordDeletionDecisions
+                ? structuredClone(patch.wordDeletionDecisions)
+                : existing.wordDeletionDecisions,
             };
             store.put(updated);
           };

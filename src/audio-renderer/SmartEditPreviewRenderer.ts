@@ -150,6 +150,8 @@ export class SmartEditPreviewRenderer implements PrecisionAudioRenderer {
     readonly config?: Partial<AudioRenderConfig>;
     readonly proposalIds?: readonly string[];
     readonly abortSignal?: AbortSignal;
+    readonly wordDeletionSnapshotId?: string;
+    readonly wordDeletionSnapshotDigest?: string;
     readonly onProgress?: (progress: {
       readonly percent: number | null;
       readonly operation: string;
@@ -167,6 +169,8 @@ export class SmartEditPreviewRenderer implements PrecisionAudioRenderer {
       expectedTranscriptVersion: params.edl.transcriptVersion,
       expectedEdlVersion: params.edl.edlVersion,
       config: mergedConfig,
+      wordDeletionSnapshotId: params.wordDeletionSnapshotId,
+      wordDeletionSnapshotDigest: params.wordDeletionSnapshotDigest,
       proposalIds: params.proposalIds,
       abortSignal: params.abortSignal,
       onProgress: params.onProgress
@@ -229,6 +233,8 @@ export class SmartEditPreviewRenderer implements PrecisionAudioRenderer {
         },
         proposalIds: approvedIds,
         abortSignal: request.abortSignal,
+        wordDeletionSnapshotId: request.snapshotId,
+        wordDeletionSnapshotDigest: request.snapshotDigest,
       });
 
       if (!fullRender.ok || !fullRender.outputArtifact || !fullRender.output) {
@@ -255,6 +261,25 @@ export class SmartEditPreviewRenderer implements PrecisionAudioRenderer {
         const wavBytes = await readRenderArtifactToUint8Array(fullRender.outputArtifact, {
           abortSignal: request.abortSignal,
         });
+        if (request.abortSignal?.aborted) {
+          return {
+            ok: false,
+            mode: 'FULL',
+            proposalId: null,
+            sampleRate: fullRender.output.sampleRate,
+            channelCount: fullRender.output.channelCount,
+            durationSec: 0,
+            totalSamples: 0,
+            wavBytes: new Uint8Array(0),
+            windowStartSample: 0,
+            windowEndSample: source.totalSamples,
+            appliedProposalIds: [],
+            failureReason: 'PREVIEW_CANCELLED',
+            snapshotId: request.snapshotId,
+            snapshotDigest: request.snapshotDigest,
+            stale: true,
+          };
+        }
         return {
           ok: true,
           mode: 'FULL',
@@ -267,6 +292,9 @@ export class SmartEditPreviewRenderer implements PrecisionAudioRenderer {
           windowStartSample: 0,
           windowEndSample: source.totalSamples,
           appliedProposalIds: fullRender.appliedProposalIds,
+          snapshotId: request.snapshotId,
+          snapshotDigest: request.snapshotDigest,
+          stale: request.abortSignal?.aborted === true,
         };
       } catch (err) {
         const reason =

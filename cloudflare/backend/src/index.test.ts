@@ -128,6 +128,40 @@ test('authentication fails closed when rate limiter is missing', async () => {
   const withoutLimiter = { ...env, AUTH_RATE_LIMITER: undefined } as unknown as Env;
   assert.equal((await worker.fetch(post('/api/v1/auth/login', { email: 'x@example.com', password: 'StrongPassword2026!' }), withoutLimiter)).status, 503);
 });
+
+test('public route table preserves verified methods and public prefix', async () => {
+  const { env } = harness();
+  const get = (path: string) => worker.fetch(new Request('https://worker.test' + path), env);
+
+  assert.equal((await get('/healthz')).status, 200);
+  assert.equal((await get('/platform-api/api/v1/crypto/public-key')).status, 200);
+  assert.equal((await get('/platform-api/api/v1/auth/me')).status, 401);
+  assert.equal((await worker.fetch(post('/platform-api/api/v1/auth/register', {
+    email: 'route-register@example.com', password: 'StrongPassword2026!',
+  }), env)).status, 201);
+  assert.equal((await worker.fetch(post('/platform-api/api/v1/auth/login', {
+    email: 'route-register@example.com', password: 'StrongPassword2026!',
+  }), env)).status, 200);
+});
+
+test('incorrect platform paths and methods return 404', async () => {
+  const { env } = harness();
+  const incorrectPaths = [
+    '/platform-api/api/v1/auth/sign-up',
+    '/platform-api/api/v1/auth/signin',
+    '/platform-api/api/v1/crypto/publicKeys',
+    '/platform-api/api/v1/usage/event',
+    '/platform-api/api/v1/errors/reports',
+    '/platform-api/api/v1/license',
+  ];
+  for (const path of incorrectPaths) {
+    const response = await worker.fetch(new Request('https://worker.test' + path), env);
+    assert.equal(response.status, 404, path);
+  }
+
+  assert.equal((await worker.fetch(new Request('https://worker.test/api/v1/auth/register'), env)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://worker.test/api/v1/auth/login'), env)).status, 404);
+});
 test('public key discovery rejects mismatched signing keys', async () => {
   const { env } = harness();
   const other = crypto.generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();

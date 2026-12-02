@@ -58,6 +58,8 @@ import {
   searchTranscriptTokens,
   selectContiguousTokenRange,
   shouldBreakTranscriptParagraph,
+  reconcileSelectedTokenIds,
+  findTrackAwareTokensInTimeRange,
   type InterWordGap,
 } from '../utils/transcriptSync';
 import type { WaveformSelectionState } from './AuditionTransportBar';
@@ -84,6 +86,12 @@ export interface AsrInlineFeedbackState {
 
 interface TranscriptPanelProps {
   tokens: PersianWordToken[];
+  wordInteractionMode?: 'NAVIGATION' | 'EDIT';
+  deletedWordTokenIds?: readonly string[];
+  onToggleWordInteractionMode?: (mode: 'NAVIGATION' | 'EDIT') => void;
+  onDeleteWord?: (tokenId: string) => boolean | void | Promise<boolean | void>;
+  onRestoreWord?: (tokenId: string) => boolean | void | Promise<boolean | void>;
+  onDeleteSelectedWords?: (tokenIds: readonly string[]) => boolean | void | Promise<boolean | void>;
   tracks: Track[];
   pcmSources?: Record<string, Float32Array>;
   sampleRate?: number;
@@ -155,6 +163,7 @@ interface MemoWordProps {
   isRtl: boolean;
   isSelected: boolean;
   isInTimelineSelection: boolean;
+  isDeleted: boolean;
   isSearchHit: boolean;
   isCurrentSearchMatch: boolean;
   onWordClick: (tok: PersianWordToken, idx: number, e: React.MouseEvent<HTMLButtonElement>) => void;
@@ -174,6 +183,7 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
     isRtl,
     isSelected,
     isInTimelineSelection,
+    isDeleted,
     isSearchHit,
     isCurrentSearchMatch,
     onWordClick,
@@ -196,7 +206,9 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
         onKeyDown={(e) => onWordKeyDown(tok, index, e)}
         title={`${tok.speakerName || 'گوینده'} · ${startSec.toFixed(2)}s${hasConfidence ? ` · ${(tok.confidence * 100).toFixed(0)}%` : ''}`}
         className={`group relative inline-flex items-baseline gap-1 px-1.5 pt-0.5 pb-1 rounded-md leading-snug transition-colors cursor-pointer ${
-          isSelected
+          isDeleted
+            ? 'text-[var(--avp-danger)] line-through decoration-2 decoration-[var(--avp-danger)] bg-[var(--avp-danger-soft)]/60'
+            : isSelected
             ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] font-semibold'
             : isCurrentSearchMatch
               ? 'bg-[var(--avp-warning)] text-[var(--avp-text)] font-semibold ring-2 ring-[var(--avp-warning)]'
@@ -398,6 +410,12 @@ TranscriptGapItem.displayName = 'TranscriptGapItem';
 
 export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   tokens,
+  wordInteractionMode = 'NAVIGATION',
+  deletedWordTokenIds = [],
+  onToggleWordInteractionMode,
+  onDeleteWord,
+  onRestoreWord,
+  onDeleteSelectedWords,
   tracks,
   pcmSources,
   sampleRate,
@@ -452,6 +470,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   const [layer, setLayer] = useState<TranscriptLayer>('display');
   const [selectedTokenIds, setSelectedTokenIds] = useState<string[]>([]);
   const [anchorTokenIndex, setAnchorTokenIndex] = useState<number | null>(null);
+  const [anchorTokenId, setAnchorTokenId] = useState<string | null>(null);
   const [editingTokenId, setEditingTokenId] = useState<string | null>(null);
   const [editingTextValue, setEditingTextValue] = useState<string>('');
   const [showAdvancedTools, setShowAdvancedTools] = useState<boolean>(false);
@@ -495,6 +514,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     setCustomScriptText(nextTrackText);
     setSelectedTokenIds([]);
     setAnchorTokenIndex(null);
+    setAnchorTokenId(null);
     setEditingTokenId(null);
     setForcedAlignError(null);
     setWindowPage(0);
@@ -505,6 +525,29 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       setForcedAlignTrackId(tracks[0].id);
     }
   }, [tracks, forcedAlignTrackId]);
+
+  useEffect(() => {
+    const handleModeShortcut = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('input, textarea, select, [contenteditable="true"]'))
+      ) {
+        return;
+      }
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        onToggleWordInteractionMode?.('NAVIGATION');
+      } else if (event.key.toLowerCase() === 'e') {
+        event.preventDefault();
+        onToggleWordInteractionMode?.('EDIT');
+      }
+    };
+    window.addEventListener('keydown', handleModeShortcut);
+    return () => window.removeEventListener('keydown', handleModeShortcut);
+  }, [onToggleWordInteractionMode]);
 
   const playheadFlicks = secondsToFlicks(playheadSec);
 
@@ -569,19 +612,42 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   // Clean up any stale selected IDs if tokens changed after a cut or Undo
   const activeSelectedIds = useMemo(() => {
     if (selectedTokenIds.length === 0) return [];
-    const validSet = new Set(tokens.map((t) => t.id));
-    return selectedTokenIds.filter((id) => validSet.has(id));
+    return [...reconcileSelectedTokenIds(selectedTokenIds, tokens)];
   }, [tokens, selectedTokenIds]);
 
   const selectedIdSet = useMemo(() => new Set(activeSelectedIds), [activeSelectedIds]);
 
+  useEffect(() => {
+    if (selectedTokenIds.length === 0) return;
+    const reconciled = reconcileSelectedTokenIds(selectedTokenIds, tokens);
+    if (
+      reconciled.length !== selectedTokenIds.length ||
+      reconciled.some((id, index) => id !== selectedTokenIds[index])
+    ) {
+      setSelectedTokenIds([...reconciled]);
+      if (reconciled.length === 0) {
+        onSyncTimelineSelection?.(null);
+      }
+    }
+  }, [tokens, selectedTokenIds, onSyncTimelineSelection]);
+
+  useEffect(() => {
+    if (!anchorTokenId) {
+      setAnchorTokenIndex(null);
+      return;
+    }
+    const index = tokens.findIndex((token) => token.id === anchorTokenId);
+    setAnchorTokenIndex(index >= 0 ? index : null);
+  }, [tokens, anchorTokenId]);
+
   // Reverse sync: highlight tokens inside current Timeline selection
   const timelineSelectedTokenIdSet = useMemo(() => {
     if (!timelineSelection) return new Set<string>();
-    const matched = findTokensInTimeRange(
+    const matched = findTrackAwareTokensInTimeRange(
       tokens,
       timelineSelection.startSec,
       timelineSelection.endSec,
+      timelineSelection.trackId,
     );
     return new Set(matched.map((t) => t.id));
   }, [tokens, timelineSelection]);
@@ -742,6 +808,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       }
 
       setAnchorTokenIndex(globalIndex);
+      setAnchorTokenId(tok.id);
+      setAnchorTokenId(tok.id);
       if (e.ctrlKey || e.metaKey) {
         const validSet = new Set(tokens.map((t) => t.id));
         const validPrev = activeSelectedIds.filter((id) => validSet.has(id));
@@ -788,6 +856,16 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
   const handleWordKeyDown = useCallback(
     (tok: PersianWordToken, globalIndex: number, e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (e.nativeEvent.isComposing) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && wordInteractionMode === 'EDIT') {
+        e.preventDefault();
+        if (deletedWordTokenIds.includes(tok.id)) {
+          onRestoreWord?.(tok.id);
+        } else {
+          onDeleteSelectedWords?.([tok.id]);
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         setSelectedTokenIds([]);
         setEditingTokenId(null);
@@ -1180,6 +1258,31 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0 w-full sm:w-auto">
           <div
             role="group"
+            aria-label={isFa ? 'حالت تعامل واژه' : 'Word interaction mode'}
+            className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-h-[44px] sm:min-h-[28px] sm:h-[28px] p-[2px]"
+          >
+            {(['NAVIGATION', 'EDIT'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`btn-word-mode-${mode.toLowerCase()}`}
+                onClick={() => onToggleWordInteractionMode?.(mode)}
+                aria-pressed={wordInteractionMode === mode}
+                title={
+                  mode === 'NAVIGATION'
+                    ? (isFa ? 'حالت ناوبری — میان‌بر N' : 'Navigation mode — N shortcut')
+                    : (isFa ? 'حالت ویرایش — میان‌بر E' : 'Edit mode — E shortcut')
+                }
+                className="avp-segmented-item flex-1 sm:flex-initial min-h-[44px] sm:min-h-[24px] px-2"
+              >
+                {mode === 'NAVIGATION'
+                  ? (isFa ? 'ناوبری' : 'Navigation')
+                  : (isFa ? 'ویرایش' : 'Edit')}
+              </button>
+            ))}
+          </div>
+          <div
+            role="group"
             aria-label={isFa ? 'لایه متن' : 'Transcript layer'}
             className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-h-[44px] sm:min-h-[28px] sm:h-[28px] p-[2px]"
           >
@@ -1213,6 +1316,31 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
             <span className="hidden 2xl:inline">{isFa ? 'مکث‌ها' : 'Pauses'}</span>
           </button>
+
+          {wordInteractionMode === 'EDIT' && (
+            <>
+              <button
+                type="button"
+                data-testid="btn-delete-selected-words"
+                disabled={activeSelectedIds.length === 0}
+                onClick={() => onDeleteSelectedWords?.(activeSelectedIds)}
+                title={isFa ? 'حذف واژه‌های انتخاب‌شده — Delete' : 'Delete selected words — Delete'}
+                className="inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border border-[var(--avp-danger)]/35 bg-[var(--avp-danger-soft)] text-[var(--avp-danger)] text-[11px] font-medium disabled:opacity-40"
+              >
+                {isFa ? 'حذف انتخاب‌شده' : 'Delete selected'}
+              </button>
+              {activeSelectedIds.length === 1 && deletedWordTokenIds.includes(activeSelectedIds[0]) && (
+                <button
+                  type="button"
+                  data-testid="btn-restore-selected-word"
+                  onClick={() => onRestoreWord?.(activeSelectedIds[0])}
+                  className="inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border border-[var(--avp-accent)]/35 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] text-[11px] font-medium"
+                >
+                  {isFa ? 'بازگردانی' : 'Restore'}
+                </button>
+              )}
+            </>
+          )}
 
           <button
             type="button"
@@ -2208,6 +2336,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                             isRtl={isTurnRtl}
                             isSelected={selectedIdSet.has(tok.id)}
                             isInTimelineSelection={timelineSelectedTokenIdSet.has(tok.id)}
+                            isDeleted={deletedWordTokenIds.includes(tok.id)}
                             isSearchHit={searchMatchedTokenIdSet.has(tok.id)}
                             isCurrentSearchMatch={currentSearchMatchId === tok.id}
                             onWordClick={handleWordClick}

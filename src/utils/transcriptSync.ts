@@ -415,6 +415,32 @@ export function findTokensInTimeRange(
   return matched;
 }
 
+export function reconcileSelectedTokenIds(
+  previousIds: readonly string[],
+  tokens: readonly PersianWordToken[],
+): readonly string[] {
+  const validIds = new Set(tokens.map((token) => token.id));
+  const seen = new Set<string>();
+  return Object.freeze(
+    previousIds.filter((id) => {
+      if (!validIds.has(id) || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    }),
+  );
+}
+
+export function findTrackAwareTokensInTimeRange(
+  tokens: readonly PersianWordToken[],
+  startSec: number,
+  endSec: number,
+  trackId: string | undefined,
+): readonly PersianWordToken[] {
+  const matches = findTokensInTimeRange(tokens, startSec, endSec);
+  if (!trackId) return matches;
+  return matches.filter((token) => token.trackId === trackId);
+}
+
 export interface TranscriptSearchResult {
   readonly query: string;
   readonly matchedTokenIds: readonly string[];

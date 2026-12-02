@@ -33,6 +33,9 @@ function deepFreeze<T>(obj: T): Readonly<T> {
  */
 export class JobSchedulerAndConcurrencyController {
   private mutationQueueTail: Promise<void> = Promise.resolve();
+  private queuedMutationCount = 0;
+  private readonly maxActiveJobs: number;
+  private readonly maxMutationQueueDepth: number;
   private runningJobs = new Map<
     string,
     {
@@ -42,8 +45,37 @@ export class JobSchedulerAndConcurrencyController {
     }
   >();
 
+  constructor(options?: { maxActiveJobs?: number; maxMutationQueueDepth?: number }) {
+    this.maxActiveJobs = Math.max(
+      1,
+      Math.min(64, Math.trunc(Number.isFinite(options?.maxActiveJobs) ? options!.maxActiveJobs! : 8)),
+    );
+    this.maxMutationQueueDepth = Math.max(
+      1,
+      Math.min(128, Math.trunc(
+        Number.isFinite(options?.maxMutationQueueDepth)
+          ? options!.maxMutationQueueDepth!
+          : 16,
+      )),
+    );
+  }
+
   public getActiveJobIds(): string[] {
     return Array.from(this.runningJobs.keys());
+  }
+
+  public getQueueStats(): {
+    readonly activeJobs: number;
+    readonly queuedMutations: number;
+    readonly maxActiveJobs: number;
+    readonly maxMutationQueueDepth: number;
+  } {
+    return {
+      activeJobs: this.runningJobs.size,
+      queuedMutations: this.queuedMutationCount,
+      maxActiveJobs: this.maxActiveJobs,
+      maxMutationQueueDepth: this.maxMutationQueueDepth,
+    };
   }
 
   public async scheduleAndExecuteJob<TResult>(params: {
@@ -62,9 +94,19 @@ export class JobSchedulerAndConcurrencyController {
     result?: TResult;
   }> {
     const { descriptor, getCurrentProjectState } = params;
+    if (this.runningJobs.size >= this.maxActiveJobs) {
+      return { status: 'CANCELLED' };
+    }
+    if (
+      descriptor.accessKind === 'MUTATION' &&
+      this.queuedMutationCount >= this.maxMutationQueueDepth
+    ) {
+      return { status: 'CANCELLED' };
+    }
 
     let releaseMutationMutex: (() => void) | null = null;
     if (descriptor.accessKind === 'MUTATION') {
+      this.queuedMutationCount++;
       const prevTail = this.mutationQueueTail;
       let resolveNext!: () => void;
       this.mutationQueueTail = new Promise<void>((resolve) => {
@@ -119,6 +161,7 @@ export class JobSchedulerAndConcurrencyController {
     } finally {
       this.runningJobs.delete(descriptor.jobId);
       if (releaseMutationMutex) {
+        this.queuedMutationCount = Math.max(0, this.queuedMutationCount - 1);
         releaseMutationMutex();
       }
     }
@@ -128,7 +171,6 @@ export class JobSchedulerAndConcurrencyController {
     const entry = this.runningJobs.get(jobId);
     if (!entry || !entry.descriptor.cancellable) return false;
     entry.abortController.abort();
-    this.runningJobs.delete(jobId);
     return true;
   }
 }

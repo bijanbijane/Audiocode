@@ -201,6 +201,10 @@ export interface EditTransaction {
   afterEqResponseCurveDb?: { freqHz: number; gainDb: number }[] | null;
   affectedRecommendationId?: string;
   commitStatus: 'committed' | 'reverted';
+  /** Optional semantic word-deletion snapshot boundary. Audio PCM remains owned by existing fields. */
+  beforeWordDeletionSnapshotDigest?: string;
+  afterWordDeletionSnapshotDigest?: string;
+  wordDeletionOperationId?: string;
 }
 
 export interface EphemeralDspParams {

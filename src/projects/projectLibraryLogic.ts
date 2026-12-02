@@ -61,6 +61,9 @@ export interface PersistedProjectRecord extends PersistedProjectSummary {
   readonly tokens: PersianWordToken[];
   readonly recommendations: SmartRecommendation[];
   readonly projectPreferences?: ProjectPreferencesRecord;
+  readonly wordDeletionDecisions?: readonly import('../engine/word-deletion/WordDeletionTypes').WordDeletionDecision[];
+  readonly editRevision?: number;
+  readonly latestEditTransactionId?: string;
 }
 
 export interface PersistedAudioBlobMeta {
@@ -237,6 +240,9 @@ export function buildDuplicatedProjectRecord(
     tracks: structuredClone(source.tracks),
     tokens: structuredClone(source.tokens),
     recommendations: structuredClone(source.recommendations),
+    wordDeletionDecisions: source.wordDeletionDecisions
+      ? structuredClone(source.wordDeletionDecisions)
+      : undefined,
     projectPreferences: source.projectPreferences
       ? structuredClone(source.projectPreferences)
       : undefined,
@@ -266,6 +272,20 @@ export function isPersistedProjectRecordValid(raw: unknown): raw is PersistedPro
     Array.isArray(r.tracks) &&
     Array.isArray(r.tokens) &&
     Array.isArray(r.recommendations)
+    &&
+    (r.wordDeletionDecisions === undefined ||
+      (Array.isArray(r.wordDeletionDecisions) &&
+        r.wordDeletionDecisions.every(
+          (decision) =>
+            decision &&
+            typeof decision === 'object' &&
+            typeof (decision as { projectId?: unknown }).projectId === 'string' &&
+            typeof (decision as { sourceAssetId?: unknown }).sourceAssetId === 'string' &&
+            typeof (decision as { originalTokenId?: unknown }).originalTokenId === 'string' &&
+            ['ACTIVE', 'RESTORED', 'SUPERSEDED'].includes(
+              (decision as { state?: unknown }).state as string,
+            ),
+        )))
   );
 }
 
