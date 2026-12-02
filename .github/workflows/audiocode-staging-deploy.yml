@@ -17,7 +17,7 @@ concurrency:
 jobs:
   staging-read-only-smoke:
     if: github.event_name == 'pull_request'
-    name: Read-only smoke against existing Staging services
+    name: Staging integration smoke with temporary synthetic account
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -55,6 +55,89 @@ jobs:
           // The Worker endpoint calls signingKeys(), which derives the public key
           // from the private key and timing-safely compares both configured keys.
           console.log(`PASS: Ed25519 key-pair self-consistency; keyId=${value.keyId}; version=${value.keyVersion}; key bytes not logged`);
+          NODE
+
+      - name: Verify registration, login, JWT signature, and authenticated account route
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import crypto from 'node:crypto';
+
+          const base = 'https://audiocode-backend-staging.bijanbijane-1.workers.dev';
+          const runId = process.env.GITHUB_RUN_ID;
+          const attempt = process.env.GITHUB_RUN_ATTEMPT;
+          const email = `staging-smoke-${runId}-${attempt}@example.invalid`;
+          const password = crypto.randomBytes(32).toString('base64url');
+          console.log(`STAGING_SMOKE_EMAIL=${email}`);
+
+          const publicKeyResponse = await fetch(`${base}/api/v1/crypto/public-key`);
+          if (!publicKeyResponse.ok) throw new Error('STAGING_PUBLIC_KEY_ENDPOINT_FAILED');
+          const keyInfo = await publicKeyResponse.json();
+          if (keyInfo.algorithm !== 'Ed25519' || !keyInfo.keyId
+            || !Number.isSafeInteger(keyInfo.keyVersion) || keyInfo.keyVersion < 1) {
+            throw new Error('STAGING_SIGNING_METADATA_INVALID');
+          }
+          const publicKey = crypto.createPublicKey({
+            key: Buffer.from(keyInfo.publicKeySpkiBase64, 'base64'),
+            format: 'der',
+            type: 'spki',
+          });
+
+          function verifyJwt(token, expectedEmail) {
+            const parts = token.split('.');
+            if (parts.length !== 3) throw new Error('JWT_SHAPE_INVALID');
+            const [headerPart, payloadPart, signaturePart] = parts;
+            const header = JSON.parse(Buffer.from(headerPart, 'base64url').toString('utf8'));
+            const claims = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8'));
+            const signature = Buffer.from(signaturePart, 'base64url');
+            if (header.alg !== 'EdDSA' || header.typ !== 'JWT' || signature.length !== 64
+              || !crypto.verify(null, Buffer.from(`${headerPart}.${payloadPart}`), publicKey, signature)) {
+              throw new Error('JWT_SIGNATURE_INVALID');
+            }
+            const now = Math.floor(Date.now() / 1000);
+            if (claims.email !== expectedEmail || typeof claims.sub !== 'string'
+              || !claims.sub || !Number.isSafeInteger(claims.exp) || claims.exp <= now
+              || !Number.isSafeInteger(claims.iat) || claims.iat > now) {
+              throw new Error('JWT_CLAIMS_INVALID');
+            }
+            return claims;
+          }
+
+          const registration = await fetch(`${base}/api/v1/auth/register`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ email, password }),
+          });
+          if (registration.status !== 201) {
+            const body = await registration.json().catch(() => ({}));
+            throw new Error(`STAGING_REGISTER_FAILED_${registration.status}_${body.error ?? 'UNKNOWN'}`);
+          }
+          const registered = await registration.json();
+          const registeredClaims = verifyJwt(registered.accessToken, email);
+          if (registered.userId !== registeredClaims.sub) throw new Error('REGISTER_USER_ID_MISMATCH');
+
+          const authenticated = await fetch(`${base}/api/v1/auth/me`, {
+            headers: { authorization: `Bearer ${registered.accessToken}` },
+          });
+          if (!authenticated.ok) throw new Error(`STAGING_AUTH_ME_FAILED_${authenticated.status}`);
+          const identity = await authenticated.json();
+          if (identity.userId !== registered.userId || identity.email !== email || identity.status !== 'ACTIVE') {
+            throw new Error('STAGING_AUTH_ME_IDENTITY_MISMATCH');
+          }
+
+          const login = await fetch(`${base}/api/v1/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ email, password }),
+          });
+          if (!login.ok) throw new Error(`STAGING_LOGIN_FAILED_${login.status}`);
+          const loggedIn = await login.json();
+          const loginClaims = verifyJwt(loggedIn.accessToken, email);
+          if (loginClaims.sub !== registered.userId) throw new Error('LOGIN_USER_ID_MISMATCH');
+
+          console.log('PASS: registration, login, Ed25519 JWT signature verification, and authenticated /auth/me');
+          console.log('PASS: no credentials or JWTs were written to logs');
           NODE
 
       - name: Verify unauthenticated account requests remain protected
