@@ -1,6 +1,6 @@
 # AudioCode Cloudflare Frontend Worker
 
-Status: source and Wrangler configuration prepared; not created or deployed.
+Status: source and Wrangler configuration prepared. `audiocode-frontend-staging` exists as a bootstrap Worker with the Backend Service Binding, but Static Assets are not deployed and ordinary website paths return HTTP 503.
 
 ## Responsibilities
 
@@ -52,3 +52,8 @@ For least-privilege GitHub Actions deployment, the intended token is an account-
 This workflow uses Wrangler directly from GitHub Actions; it does not use Cloudflare Workers Builds or the shared `my-app build token`. Never reuse that shared token or expose any token value in source, logs, or chat. This branch does not create the Worker, create a token, change GitHub secrets, or deploy anything.
 
 The pre-deploy and post-deploy smoke checks are read-only: they verify `GET /healthz` reaches the staging D1 and `GET /api/v1/auth/me` rejects a missing bearer with HTTP 401. They do not submit a valid registration payload or create a probe user, including after signing material is provisioned.
+
+
+## Live Staging verification — 2026-12-03
+
+The existing Frontend bootstrap Worker has a working `BACKEND` Service Binding: `/healthz`, `/platform-api/api/v1/crypto/public-key`, and the proxied unauthenticated `/auth/me` guard have all passed live runtime checks. The root website request still returns HTTP 503 because the active Worker has no `ASSETS` binding and no uploaded Static Assets. The source Worker in this directory requires both `ASSETS` and `BACKEND`; the Wrangler configuration points to the generated `dist-cloudflare/` directory. No Production route or domain is configured. See `../STAGING.md` for the exact deployment permission blocker.
