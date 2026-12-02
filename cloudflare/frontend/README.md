@@ -68,8 +68,12 @@ through the Cloudflare dashboard using a deployment API token with the
 `Editor` role scoped only to the existing `audiocode-frontend-staging`
 Worker. Per-Worker Editor can deploy this existing Worker but cannot create or
 delete Workers. Do not grant account-wide Worker edit, R2, KV, zone-route, or
-Production access. Do not reuse the unrelated `my-app build token`. Authorize
-the Cloudflare GitHub App for only `bijanbijane/Audiocode`.
+Production access. Do not reuse the unrelated `my-app build token`.
+
+The Cloudflare GitHub App can already read repository
+`bijanbijane/Audiocode` (repository ID `1460497848`); the read-only
+configuration-autofill endpoint succeeded for `main`. No additional GitHub
+App authorization is currently required.
 
 Once the dedicated Build Token exists, its UUID can be read through the current
 Cloudflare connection and I can create the Worker Build configuration via the
