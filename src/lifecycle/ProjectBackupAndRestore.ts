@@ -20,6 +20,11 @@ export interface BackupIncludedFileEntry {
 
 export interface ProjectBackupPackage {
   readonly backupFormatVersion: '1.0.0';
+  readonly archiveFormatId?: 'AVAPARDAZ_PROJECT_BACKUP';
+  readonly revision?: number | null;
+  readonly journalSequenceBoundary?: number | null;
+  readonly checkpointId?: string | null;
+  readonly completenessStatus?: 'COMPLETE' | 'METADATA_ONLY';
   readonly mode: ProjectBackupMode;
   readonly appVersion: string;
   readonly projectSchemaVersion: number;
@@ -52,6 +57,7 @@ export interface BackupRestoreResult {
   readonly migratedFromVersion: number | null;
   readonly duplicateProjectDetected: boolean;
   readonly embeddedAssetsCount: number;
+  readonly embeddedAssets?: Readonly<Record<string, Uint8Array>>;
   readonly error?: string;
 }
 
@@ -137,6 +143,23 @@ export class ProjectBackupAndRestore {
       };
     }
 
+    if (
+      params.mode === 'COMPLETE_PACKAGE' &&
+      (!params.selectedAudioAssets ||
+        Object.keys(params.selectedAudioAssets).length === 0)
+    ) {
+      return {
+        ok: false,
+        cancelled: false,
+        fileName: null,
+        estimatedBytes,
+        actualBytes: 0,
+        packageJson: null,
+        backup: null,
+        error: 'COMPLETE_PACKAGE requires at least one verified source asset.',
+      };
+    }
+
     const projectBytes = new TextEncoder().encode(JSON.stringify(params.project));
     const projectSha = await computeSha256Hex(projectBytes);
 
@@ -180,12 +203,27 @@ export class ProjectBackupAndRestore {
 
     const bodyWithoutChecksum = {
       backupFormatVersion: '1.0.0' as const,
+      archiveFormatId: 'AVAPARDAZ_PROJECT_BACKUP' as const,
       mode: params.mode,
       appVersion: AVAPARDAZ_VERSION_CONTRACT.appVersion,
       projectSchemaVersion: params.project.schemaVersion,
       createdAtMs: nowMs,
       projectId: params.project.projectId,
       projectName: params.project.projectName,
+      revision:
+        typeof (params.project as Record<string, unknown>).projectRevision === 'number'
+          ? (params.project as Record<string, unknown>).projectRevision as number
+          : null,
+      journalSequenceBoundary:
+        typeof (params.project as Record<string, unknown>).journalSequenceBoundary === 'number'
+          ? (params.project as Record<string, unknown>).journalSequenceBoundary as number
+          : null,
+      checkpointId:
+        typeof (params.project as Record<string, unknown>).checkpointId === 'string'
+          ? (params.project as Record<string, unknown>).checkpointId as string
+          : null,
+      completenessStatus:
+        params.mode === 'COMPLETE_PACKAGE' ? 'COMPLETE' as const : 'METADATA_ONLY' as const,
       manifestEntries,
       project: params.project,
       ...(embeddedAudioBase64 ? { embeddedAudioBase64 } : {}),
@@ -270,6 +308,22 @@ export class ProjectBackupAndRestore {
       };
     }
 
+    if (
+        parsed.archiveFormatId !== undefined &&
+        parsed.archiveFormatId !== 'AVAPARDAZ_PROJECT_BACKUP'
+    ) {
+        return {
+          ok: false,
+          cancelled: false,
+          restoredProject: null,
+          rollbackSnapshot: null,
+          migratedFromVersion: null,
+          duplicateProjectDetected: false,
+          embeddedAssetsCount: 0,
+          error: 'Unsupported backup archive format identifier.',
+        };
+    }
+
     // Verify package-level SHA-256 checksum
     const { packageChecksumSha256, ...bodyWithoutChecksum } = parsed;
     const expectedPkgHash = await computeSha256Hex(
@@ -290,7 +344,30 @@ export class ProjectBackupAndRestore {
 
     // Verify per-file embedded asset checksums & presence
     const entries = parsed.manifestEntries as BackupIncludedFileEntry[];
+    const archivePaths = new Set<string>();
+    for (const entry of entries) {
+      if (
+        typeof entry.fileName !== 'string' ||
+        entry.fileName.includes('/') ||
+        entry.fileName.includes('\\') ||
+        entry.fileName === '..' ||
+        archivePaths.has(entry.fileName)
+      ) {
+        return {
+          ok: false,
+          cancelled: false,
+          restoredProject: null,
+          rollbackSnapshot: null,
+          migratedFromVersion: null,
+          duplicateProjectDetected: false,
+          embeddedAssetsCount: 0,
+          error: 'Invalid, duplicate, or unsafe backup archive path.',
+        };
+      }
+      archivePaths.add(entry.fileName);
+    }
     const embeddedMap = (parsed.embeddedAudioBase64 ?? {}) as Record<string, string>;
+    const embeddedAssets: Record<string, Uint8Array> = {};
     let embeddedAssetsCount = 0;
 
     for (const entry of entries) {
@@ -334,6 +411,7 @@ export class ProjectBackupAndRestore {
             error: `Embedded asset "${entry.fileName}" failed SHA-256 integrity check.`,
           };
         }
+        embeddedAssets[entry.fileName] = bytes;
         embeddedAssetsCount++;
       }
     }
@@ -364,6 +442,7 @@ export class ProjectBackupAndRestore {
         migratedFromVersion: null,
         duplicateProjectDetected: duplicateDetected,
         embeddedAssetsCount,
+        embeddedAssets,
         error: migration.error ?? 'Schema compatibility check failed.',
       };
     }

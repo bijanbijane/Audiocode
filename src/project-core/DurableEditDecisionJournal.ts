@@ -3,6 +3,13 @@ import { deterministicHexHash } from '../ai-engine/edit-decision/EditProvenance'
 export const DURABLE_EDIT_JOURNAL_SCHEMA_VERSION = '1.0.0' as const;
 
 export type DurableEditOperationType =
+  | 'PROJECT_CREATE'
+  | 'PROJECT_UPDATE'
+  | 'SOURCE_IMPORT'
+  | 'SOURCE_REPLACE'
+  | 'PROJECT_RENAME'
+  | 'PROJECT_DUPLICATE'
+  | 'PROJECT_DELETE'
   | 'WORD_DELETE'
   | 'WORD_RESTORE'
   | 'BATCH_DELETE'
@@ -30,6 +37,12 @@ export interface DurableEditJournalEntry {
   readonly createdAtMs: number;
   readonly provenance: 'USER' | 'RECOVERY' | 'SYSTEM';
   readonly validationStatus: 'VALID';
+  readonly commitId?: string;
+  readonly projectSequence?: number;
+  readonly operationState?: 'PENDING' | 'COMMITTED' | 'FAILED' | 'RECOVERY_REQUIRED';
+  readonly parentOperationId?: string | null;
+  readonly completedAtMs?: number | null;
+  readonly integrityDigest?: string;
 }
 
 export type DurableJournalCommitResult =
@@ -58,6 +71,12 @@ export interface DurableEditCheckpoint {
   readonly snapshotDigest: string | null;
   readonly createdAtMs: number;
   readonly integrityDigest: string;
+  readonly checkpointSchemaVersion?: '1.0.0';
+  readonly coveredJournalSequence?: number;
+  readonly correspondingCommitId?: string;
+  readonly parentCheckpointId?: string | null;
+  readonly lifecycleState?: 'PENDING' | 'VALID' | 'FAILED';
+  readonly snapshot?: Readonly<Record<string, unknown>>;
 }
 
 export function validateDurableJournalEntry(value: unknown): value is DurableEditJournalEntry {
@@ -81,8 +100,87 @@ export function validateDurableJournalEntry(value: unknown): value is DurableEdi
     /^[a-f0-9]{64}$/.test(e.payloadDigest) &&
     typeof e.createdAtMs === 'number' &&
     Number.isFinite(e.createdAtMs) &&
-    e.validationStatus === 'VALID'
+    e.validationStatus === 'VALID' &&
+    (e.commitId === undefined || (typeof e.commitId === 'string' && e.commitId.length > 0)) &&
+    (e.projectSequence === undefined ||
+      (Number.isSafeInteger(e.projectSequence) && (e.projectSequence as number) >= 1)) &&
+    (e.operationState === undefined ||
+      ['PENDING', 'COMMITTED', 'FAILED', 'RECOVERY_REQUIRED'].includes(e.operationState)) &&
+    (e.integrityDigest === undefined ||
+      /^[a-f0-9]{64}$/.test(e.integrityDigest))
   );
+}
+
+export function validateDurableJournalSequence(entries: readonly DurableEditJournalEntry[]): {
+  valid: boolean;
+  missingSequences: readonly number[];
+  duplicateSequences: readonly number[];
+  missingRevisionReferences: readonly string[];
+} {
+  const sequenced = entries
+    .filter((entry) => Number.isSafeInteger(entry.projectSequence))
+    .sort((a, b) => (a.projectSequence as number) - (b.projectSequence as number));
+  const seenSequences = new Map<number, number>();
+  const duplicateSequences: number[] = [];
+  for (const entry of sequenced) {
+    const sequence = entry.projectSequence as number;
+    const count = (seenSequences.get(sequence) ?? 0) + 1;
+    seenSequences.set(sequence, count);
+    if (count === 2) duplicateSequences.push(sequence);
+  }
+
+  const missingSequences: number[] = [];
+  if (sequenced.length > 0) {
+    const min = sequenced[0].projectSequence as number;
+    const max = sequenced[sequenced.length - 1].projectSequence as number;
+    for (let sequence = min; sequence <= max; sequence++) {
+      if (!seenSequences.has(sequence)) missingSequences.push(sequence);
+    }
+  }
+
+  const missingRevisionReferences: string[] = [];
+  for (const entry of entries) {
+    if (!validateDurableJournalEntry(entry)) {
+      missingRevisionReferences.push(
+        typeof (entry as Partial<DurableEditJournalEntry>).transactionId === 'string'
+          ? (entry as Partial<DurableEditJournalEntry>).transactionId as string
+          : '<unknown>',
+      );
+      continue;
+    }
+    if (entry.projectSequence !== undefined && entry.projectSequence !== entry.newRevision) {
+      missingRevisionReferences.push(entry.transactionId);
+    }
+  }
+  return {
+    valid:
+      duplicateSequences.length === 0 &&
+      missingSequences.length === 0 &&
+      missingRevisionReferences.length === 0,
+    missingSequences,
+    duplicateSequences,
+    missingRevisionReferences,
+  };
+}
+
+export function buildDurableJournalIntegrityDigest(
+  entry: DurableEditJournalEntry,
+): string {
+  const fields = {
+    schemaVersion: entry.schemaVersion,
+    transactionId: entry.transactionId,
+    commitId: entry.commitId ?? entry.transactionId,
+    projectId: entry.projectId,
+    sourceAssetId: entry.sourceAssetId,
+    sourceAudioHash: entry.sourceAudioHash,
+    operationType: entry.operationType,
+    operationState: entry.operationState ?? 'COMMITTED',
+    projectSequence: entry.projectSequence ?? entry.newRevision,
+    previousRevision: entry.previousRevision,
+    newRevision: entry.newRevision,
+    payloadDigest: entry.payloadDigest,
+  };
+  return deterministicHexHash(JSON.stringify(fields));
 }
 
 export class DurableEditDecisionJournal {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DurableEditDecisionJournal,
+  validateDurableJournalSequence,
   validateDurableJournalEntry,
 } from './DurableEditDecisionJournal';
 
@@ -148,4 +149,38 @@ test('checkpoint captures latest revision and transaction identity', () => {
   assert.equal(checkpoint.revision, 1);
   assert.equal(checkpoint.lastTransactionId, 'tx-1');
   assert.ok(checkpoint.integrityDigest.length === 64);
+});
+
+test('Journal sequence validation detects missing and duplicate sequences', () => {
+  const first = {
+    schemaVersion: '1.0.0' as const,
+    transactionId: 'tx-seq-1',
+    projectId: 'project-1',
+    sourceAssetId: 'asset-1',
+    sourceAudioHash: 'sha256:asset',
+    operationType: 'WORD_DELETE' as const,
+    decisionId: null,
+    tokenIds: [],
+    previousRevision: 0,
+    newRevision: 1,
+    projectSequence: 1,
+    operationState: 'COMMITTED' as const,
+    snapshotId: null,
+    snapshotDigest: null,
+    payloadDigest: 'a'.repeat(64),
+    createdAtMs: 100,
+    provenance: 'USER' as const,
+    validationStatus: 'VALID' as const,
+  };
+  const missing = { ...first, transactionId: 'tx-seq-3', projectSequence: 3, newRevision: 3 };
+  const result = validateDurableJournalSequence([first, missing]);
+  assert.equal(result.valid, false);
+  assert.deepEqual(result.missingSequences, [2]);
+  const duplicate = [
+    first,
+    { ...first, transactionId: 'tx-seq-duplicate', projectSequence: 1, newRevision: 1 },
+  ];
+  const duplicateResult = validateDurableJournalSequence(duplicate);
+  assert.equal(duplicateResult.valid, false);
+  assert.deepEqual(duplicateResult.duplicateSequences, [1]);
 });

@@ -122,6 +122,7 @@ import {
 } from './runtime/CrashRecoveryAndSessionLock';
 import type { ProjectDocument, TimelineTrack } from './contracts/project-schema.contract';
 import type { AssetIdentityRecord } from './project-core/ProjectLifecycleAndMigrationEngine';
+import { AutosaveCoordinator, type AutosaveState } from './runtime/AutosaveCoordinator';
 import { AudioSecurityGuard } from './security/AudioSecurityGuard';
 import {
   detectRuntimeCapabilities,
@@ -492,6 +493,13 @@ export default function App() {
   const activePlaybackScopeRef = useRef<'timeline' | 'selection'>('timeline');
   const playbackGenerationRef = useRef(0);
   const historyRef = useRef<TimelineHistoryManager>(new TimelineHistoryManager());
+  const autosaveCoordinatorRef = useRef<AutosaveCoordinator<{
+    readonly name: string;
+    readonly tracks: Track[];
+    readonly tokens: PersianWordToken[];
+    readonly recommendations: SmartRecommendation[];
+    readonly projectPreferences: Record<string, unknown>;
+  }> | null>(null);
   const interactionModeControllerRef = useRef(new InteractionModeController());
   const [wordDeletionMode, setWordDeletionMode] = useState<'NAVIGATION' | 'EDIT'>(
     () => interactionModeControllerRef.current.getMode(),
@@ -1191,8 +1199,25 @@ export default function App() {
       const requestSequence = ++projectOpenSequenceRef.current;
       try {
         setStatusNotice('در حال بارگذاری پروژه از حافظه محلی...');
+        const recovery = await projectLibraryStore.executeProjectRecovery(projectId);
+        if (recovery.manualInterventionRequired) {
+          setStatusNotice(
+            `پروژه برای ایمنی از باز شدن مسدود شد: بازیابی نیازمند اقدام دستی است (${recovery.failureCode ?? 'UNKNOWN'}).`,
+          );
+          return;
+        }
         const loadedRec = await projectLibraryStore.getProjectWithAudio(projectId);
         if (requestSequence !== projectOpenSequenceRef.current) return;
+
+        if (activePersistedProjectId) {
+          const persistedHistory = await projectLibraryStore.getProjectHistory(projectId);
+          if (persistedHistory) {
+            historyRef.current.restoreHistory(
+              persistedHistory.undo,
+              persistedHistory.redo,
+            );
+          }
+        }
 
         const imported = await importAudioProject(loadedRec.audioFile, {
           broker: brokerRef.current,
@@ -1516,6 +1541,40 @@ export default function App() {
   // Debounced autosave to IndexedDB for persisted projects
   const autosaveTimerRef = useRef<number | null>(null);
   useEffect(() => {
+    if (!autosaveCoordinatorRef.current) {
+      autosaveCoordinatorRef.current = new AutosaveCoordinator<{
+        readonly name: string;
+        readonly tracks: Track[];
+        readonly tokens: PersianWordToken[];
+        readonly recommendations: SmartRecommendation[];
+        readonly projectPreferences: Record<string, unknown>;
+      }>(
+        async (mutation) =>
+          projectLibraryStore
+            .saveProjectEdits(mutation.projectId, {
+              name: mutation.value.name,
+              tracks: mutation.value.tracks,
+              tokens: mutation.value.tokens,
+              recommendations: mutation.value.recommendations,
+              durationSec: flicksToSeconds(
+                computeTimelineDurationFlicks(mutation.value.tracks),
+              ),
+              projectPreferences: mutation.value.projectPreferences as never,
+              expectedRevision: mutation.expectedRevision,
+            })
+            .then((saved) => saved !== null),
+        (state) => {
+          if (state === 'SAVING') setProjectSaveStatus('saving');
+          else if (state === 'SAVED') setProjectSaveStatus('saved');
+          else if (state === 'CLEAN') setProjectSaveStatus('saved');
+          else setProjectSaveStatus('error');
+        },
+        { debounceMs: 650, maxDelayMs: 5000, maxRetries: 2 },
+      );
+    }
+  }, []);
+
+  useEffect(() => {
     if (
       !activePersistedProjectId ||
       appView !== 'studio' ||
@@ -1528,35 +1587,32 @@ export default function App() {
       return;
     }
     setProjectSaveStatus('saving');
-    if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
-    autosaveTimerRef.current = window.setTimeout(() => {
-      void projectLibraryStore
-        .saveProjectEdits(activePersistedProjectId, {
-          name: project.projectName,
-          tracks,
-          tokens,
-          recommendations,
-          durationSec: flicksToSeconds(computeTimelineDurationFlicks(tracks)),
-          projectPreferences: {
-            zoomLevel: zoom,
-            selectedTrackId: tracks[0]?.id ?? null,
-            markers: customMarkers.map((m) => ({
-              id: m.id,
-              label: m.label,
-              timeSec: m.startSec,
-              kind: 'general' as const,
-              createdAtMs: Date.now(),
-            })),
-          },
-          wordDeletionDecisions,
-        })
-        .then(() => {
-          setProjectSaveStatus('saved');
-        })
-        .catch(() => {
-          setProjectSaveStatus('error');
-        });
-    }, 650);
+    try {
+      autosaveCoordinatorRef.current?.schedule({
+      projectId: activePersistedProjectId,
+      expectedRevision: activeEditRevisionRef.current,
+      changeId: `${activePersistedProjectId}:${activeEditRevisionRef.current}:${Date.now()}`,
+      value: {
+        name: project.projectName,
+        tracks,
+        tokens,
+        recommendations,
+        projectPreferences: {
+          zoomLevel: zoom,
+          selectedTrackId: tracks[0]?.id ?? null,
+          markers: customMarkers.map((m) => ({
+            id: m.id,
+            label: m.label,
+            timeSec: m.startSec,
+            kind: 'general' as const,
+            createdAtMs: Date.now(),
+          })),
+        },
+      },
+      });
+    } catch {
+      setProjectSaveStatus('error');
+    }
 
     return () => {
       if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
@@ -4345,6 +4401,20 @@ export default function App() {
     );
   };
 
+  const persistTimelineHistory = () => {
+    if (!activePersistedProjectId) return;
+    void projectLibraryStore.saveProjectHistory(activePersistedProjectId, {
+      schemaVersion: '1.0.0',
+      projectId: activePersistedProjectId,
+      revision: activeEditRevisionRef.current,
+      undo: historyRef.current.getUndoStack(),
+      redo: historyRef.current.getRedoStack(),
+      updatedAtMs: Date.now(),
+    }).catch(() => {
+      setStatusNotice('تاریخچهٔ Undo/Redo به‌طور موقت ذخیره نشد؛ وضعیت فعلی پروژه حفظ می‌شود.');
+    });
+  };
+
   const handleUndo = () => {
     if (isReadOnlyLocked) {
       setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
@@ -4399,6 +4469,7 @@ export default function App() {
     persistDirtyCheckpointForCurrentState(restoredTracks);
     clampPlaybackAndSelectionToTracks(restoredTracks);
     setHistoryTick((v) => v + 1);
+    persistTimelineHistory();
     setStatusNotice(`تراکنش «${tx.description}» بازگردانی شد (Undo).`);
   };
 
@@ -4456,6 +4527,7 @@ export default function App() {
     persistDirtyCheckpointForCurrentState(restoredTracks);
     clampPlaybackAndSelectionToTracks(restoredTracks);
     setHistoryTick((v) => v + 1);
+    persistTimelineHistory();
     setStatusNotice(`تراکنش «${tx.description}» دوباره اعمال شد (Redo).`);
   };
 
@@ -5945,6 +6017,7 @@ export default function App() {
         }}
         lifecycleProps={{
           isOpen: lifecycleModalOpen,
+          activeProjectId: activePersistedProjectId,
           initialTab: lifecycleInitialTab,
           onClose: () => setLifecycleModalOpen(false),
           workflowState,

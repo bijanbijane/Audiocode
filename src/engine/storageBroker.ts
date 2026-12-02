@@ -17,6 +17,7 @@ import {
   StorageQuotaExceededError,
   WorkerPersistenceBackend,
 } from './workerStorageCore';
+import { detectStorageCapabilities } from '../runtime/StorageFoundation';
 
 /**
  * Storage I/O Broker Client, Capability Probe, Seek Indexer, and Streaming WAV Exporter (v1.2)
@@ -30,10 +31,10 @@ export function detectRuntimeCapabilities(): RuntimeCapabilities {
   const audioWorkletSupported =
     typeof AudioWorkletNode !== 'undefined' || typeof AudioContext !== 'undefined';
   const webGpuSupported = typeof navigator !== 'undefined' && 'gpu' in navigator;
+  const foundation = detectStorageCapabilities();
   const opfsSupported =
-    typeof navigator !== 'undefined' &&
-    Boolean(navigator.storage) &&
-    'getDirectory' in navigator.storage;
+    foundation.opfs === 'SUPPORTED_OPERATIONAL' ||
+    foundation.opfs === 'SUPPORTED_UNVERIFIED';
   const hardwareConcurrency =
     typeof navigator !== 'undefined' && navigator.hardwareConcurrency
       ? navigator.hardwareConcurrency
@@ -71,9 +72,35 @@ export async function requestPersistentStorage(): Promise<{
     let persisted: boolean | null = null;
     if (typeof navigator.storage.persisted === 'function') {
       persisted = await navigator.storage.persisted();
-      if (!persisted && typeof navigator.storage.persist === 'function') {
-        persisted = await navigator.storage.persist();
-      }
+    }
+    let quotaUsedBytes: number | null = null;
+    let quotaTotalBytes: number | null = null;
+    if (typeof navigator.storage.estimate === 'function') {
+      const est = await navigator.storage.estimate();
+      quotaUsedBytes = est.usage ?? null;
+      quotaTotalBytes = est.quota ?? null;
+    }
+    return { persisted, quotaUsedBytes, quotaTotalBytes };
+  } catch {
+    return { persisted: null, quotaUsedBytes: null, quotaTotalBytes: null };
+  }
+}
+
+export async function requestPersistentStoragePermission(): Promise<{
+  persisted: boolean | null;
+  quotaUsedBytes: number | null;
+  quotaTotalBytes: number | null;
+}> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage) {
+      return { persisted: null, quotaUsedBytes: null, quotaTotalBytes: null };
+    }
+    let persisted: boolean | null = null;
+    if (typeof navigator.storage.persisted === 'function') {
+      persisted = await navigator.storage.persisted();
+    }
+    if (persisted === false && typeof navigator.storage.persist === 'function') {
+      persisted = await navigator.storage.persist();
     }
     let quotaUsedBytes: number | null = null;
     let quotaTotalBytes: number | null = null;

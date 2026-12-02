@@ -64,6 +64,9 @@ export interface PersistedProjectRecord extends PersistedProjectSummary {
   readonly wordDeletionDecisions?: readonly import('../engine/word-deletion/WordDeletionTypes').WordDeletionDecision[];
   readonly editRevision?: number;
   readonly latestEditTransactionId?: string;
+  readonly sourceSha256?: string;
+  readonly sourceIntegrityState?: 'VERIFIED' | 'UNVERIFIED_LEGACY';
+  readonly latestJournalSequence?: number;
 }
 
 export interface PersistedAudioBlobMeta {
@@ -273,6 +276,11 @@ export function isPersistedProjectRecordValid(raw: unknown): raw is PersistedPro
     Array.isArray(r.tokens) &&
     Array.isArray(r.recommendations)
     &&
+    (r.sourceIntegrityState === undefined ||
+      r.sourceIntegrityState === 'UNVERIFIED_LEGACY' ||
+      (r.sourceIntegrityState === 'VERIFIED' &&
+        typeof r.sourceSha256 === 'string' &&
+        /^[a-f0-9]{64}$/.test(r.sourceSha256))) &&
     (r.wordDeletionDecisions === undefined ||
       (Array.isArray(r.wordDeletionDecisions) &&
         r.wordDeletionDecisions.every(

@@ -912,6 +912,22 @@ export class TimelineHistoryManager {
     return [...this.undoStack].reverse();
   }
 
+  getUndoStack(): EditTransaction[] {
+    return this.undoStack.map((tx) => structuredClone(tx));
+  }
+
+  getRedoStack(): EditTransaction[] {
+    return this.redoStack.map((tx) => structuredClone(tx));
+  }
+
+  restoreHistory(
+    undo: readonly EditTransaction[],
+    redo: readonly EditTransaction[],
+  ): void {
+    this.undoStack = undo.map((tx) => structuredClone(tx)).slice(-this.maxDepth);
+    this.redoStack = redo.map((tx) => structuredClone(tx)).slice(-this.maxDepth);
+  }
+
   canUndo(): boolean {
     return this.undoStack.length > 0;
   }

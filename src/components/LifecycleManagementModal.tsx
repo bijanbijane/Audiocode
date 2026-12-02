@@ -34,6 +34,7 @@ import {
   StorageBreakdownReport,
 } from '../lifecycle';
 import { sha256Blob } from '../utils/StreamingSha256';
+import { projectLibraryStore } from '../projects/projectLibraryStore';
 import {
   createDefaultSubsystemHealthRegistry,
   getSharedDiagnosticLogger,
@@ -59,6 +60,7 @@ export type LifecycleModalTab =
 
 interface LifecycleManagementModalProps {
   isOpen: boolean;
+  activeProjectId?: string | null;
   initialTab?: LifecycleModalTab;
   onClose: () => void;
   workflowState: StudioWorkflowState;
@@ -70,6 +72,7 @@ interface LifecycleManagementModalProps {
 
 export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> = ({
   isOpen,
+  activeProjectId = null,
   initialTab = 'health',
   onClose,
   workflowState,
@@ -86,6 +89,7 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
   const [storageReport, setStorageReport] = useState<StorageBreakdownReport | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [backupMode, setBackupMode] = useState<'METADATA_ONLY' | 'COMPLETE_PACKAGE'>('METADATA_ONLY');
+  const [restoreCandidateId, setRestoreCandidateId] = useState<string | null>(null);
   const [diagJsonPreview, setDiagJsonPreview] = useState<string>('');
   const [isInstallingModel, setIsInstallingModel] = useState(false);
   const [installProgressPct, setInstallProgressPct] = useState<number | null>(null);
@@ -449,6 +453,78 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
     }
   };
 
+  const handleSelectRestoreFile = async (file: File | null) => {
+    if (!file) return;
+    setRestoreCandidateId(null);
+    if (file.size <= 0) {
+      setStatusMessage(isFa ? 'فایل پشتیبان خالی است.' : 'Backup file is empty.');
+      return;
+    }
+    if (file.size > 80 * 1024 * 1024) {
+      setStatusMessage(isFa ? 'فایل پشتیبان از حد مجاز 80 مگابایت بزرگ‌تر است.' : 'Backup file exceeds the 80 MB restore limit.');
+      return;
+    }
+    try {
+      setStatusMessage(isFa ? 'در حال اعتبارسنجی بسته پشتیبان...' : 'Validating backup package...');
+      const backupJson = await file.text();
+      const existing = await projectLibraryStore.listProjects();
+      const validated = await ProjectBackupAndRestore.restoreBackup({
+        backupJson,
+        existingProjectIds: existing.projects.map((project) => project.id),
+        allowOverwriteExisting: false,
+      });
+      if (!validated.ok || !validated.restoredProject) {
+        setStatusMessage(validated.error ?? (isFa ? 'بسته پشتیبان معتبر نیست.' : 'Backup is invalid.'));
+        return;
+      }
+      if (!validated.embeddedAssets || Object.keys(validated.embeddedAssets).length === 0) {
+        setStatusMessage(
+          isFa
+            ? 'پشتیبان فقط فراداده است؛ بازیابی ایمن فایل‌های صوتی اصلی توسط این جریان پشتیبانی نمی‌شود.'
+            : 'This is metadata-only. Safe source-asset restoration is not available in this flow.',
+        );
+        return;
+      }
+      const candidate = await projectLibraryStore.prepareRestoreCandidate({
+        restoreAttemptId: `restore_${Date.now().toString(36)}`,
+        restoredProject: structuredClone(validated.restoredProject) as unknown as Record<string, unknown>,
+        sourceAssets: validated.embeddedAssets,
+      });
+      setRestoreCandidateId(candidate.candidateId);
+      setStatusMessage(
+        isFa
+          ? 'بسته معتبر شد و کاندید بازیابی ایزوله آماده است؛ تأیید نهایی لازم است.'
+          : 'Backup validated and isolated restore candidate prepared; final confirmation required.',
+      );
+    } catch (error) {
+      setStatusMessage(
+        error instanceof Error
+          ? error.message
+          : (isFa ? 'خطا در بازخوانی بسته پشتیبان.' : 'Failed to read backup package.'),
+      );
+    }
+  };
+
+  const handleConfirmRestoreCandidate = async () => {
+    if (!restoreCandidateId) return;
+    try {
+      setStatusMessage(isFa ? 'در حال ارتقای ایمن کاندید بازیابی...' : 'Promoting restore candidate safely...');
+      const promoted = await projectLibraryStore.promoteRestoreCandidateAsNewProject(restoreCandidateId);
+      setRestoreCandidateId(null);
+      setStatusMessage(
+        isFa
+          ? `بازیابی کامل و تأیید شد؛ پروژهٔ جدید "${promoted.project.name}" ایجاد شد.`
+          : `Restore completed and verified; restored project "${promoted.project.name}" was created.`,
+      );
+    } catch (error) {
+      setStatusMessage(
+        error instanceof Error
+          ? error.message
+          : (isFa ? 'ارتقای بازیابی ناموفق بود.' : 'Restore promotion failed.'),
+      );
+    }
+  };
+
   const handleExportProjectBackup = async () => {
     try {
       const nowMs = Date.now();
@@ -475,6 +551,14 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
       const res = await ProjectBackupAndRestore.createBackup({
         project: envelope,
         mode: backupMode,
+        selectedAudioAssets:
+          backupMode === 'COMPLETE_PACKAGE' && activeProjectId
+            ? await (async () => {
+                const loaded = await projectLibraryStore.getProjectWithAudio(activeProjectId);
+                const bytes = new Uint8Array(await loaded.audioFile.arrayBuffer());
+                return { [loaded.record.sourceFileName]: bytes };
+              })()
+            : undefined,
       });
       if (!res.ok || !res.packageJson || !res.fileName) {
         setStatusMessage(
@@ -493,8 +577,8 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
       setStatusMessage(
         isFa
-          ? `بسته پشتیبان (${backupMode}) با کد اصالت SHA-256 آماده و ذخیره شد.`
-          : `Project backup (${backupMode}) packaged with SHA-256 manifest.`,
+          ? `بسته پشتیبان (${backupMode}) نهایی شد؛ آغاز دانلود انجام شد، محل ذخیرهٔ نهایی توسط مرورگر تأیید نمی‌شود.`
+          : `Project backup (${backupMode}) finalized; download initiated, but final browser destination retention is not verifiable.`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -980,6 +1064,26 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
                 <Download className="w-3.5 h-3.5" />
                 <span>{isFa ? 'ساخت و دانلود بسته پشتیبان محلی' : 'Create & Download Local Backup'}</span>
               </button>
+              <div className="border-t border-[var(--avp-border)] pt-3 space-y-2">
+                <label className="block text-xs text-[var(--avp-text-secondary)]">
+                  {isFa ? 'انتخاب بسته پشتیبان کامل برای بازیابی به‌عنوان پروژه جدید' : 'Select a complete backup to restore as a new project'}
+                </label>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(event) => void handleSelectRestoreFile(event.target.files?.[0] ?? null)}
+                  className="block w-full text-xs"
+                />
+                {restoreCandidateId && (
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmRestoreCandidate()}
+                    className="avp-btn avp-btn-primary"
+                  >
+                    {isFa ? 'تأیید نهایی و ایجاد پروژه بازیابی‌شده' : 'Confirm & Create Restored Project'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
