@@ -179,3 +179,63 @@ This section supersedes any earlier statement that the Cloudflare connector has 
 - Current Frontend staging config in Git is `cloudflare/frontend/wrangler.staging.toml`: it declares `ASSETS` from `../../dist-cloudflare` and `BACKEND` to the staging backend. The live Worker does not yet match this intended config.
 - The Cloudflare API supports a three-stage direct Static Assets upload (manifest/session, multipart file-byte upload, then attach assets to a Worker version). The connector can form multipart requests, but this session has no access to the complete built `dist-cloudflare/` file tree or a current-main asset artifact; external fetches from the Cloudflare execution sandbox are blocked. Do not submit a partial manifest or deploy placeholder assets. Preferred route remains Cloudflare Workers Builds from the official repository once its required user-owned credential path is available.
 - No Worker, asset, secret, Build trigger, or Production resource was modified during this read-only re-audit.
+
+
+## Continuation evidence — 2026-12-03
+
+This section supersedes earlier assumptions where live Cloudflare state has since changed. All checks below are for the isolated Staging Workers and Staging D1 only.
+
+### Authoritative source
+
+- Current `main` HEAD observed during this continuation: `c312d0e7881937815284c2e119d9977ea45e0b72`.
+- The earlier investigation SHA `7e726a51e1c51ebdc171c22e51856dda379246d5` is no longer the current `main` head.
+- The current PR for the dependency fix and Staging runtime checks is PR #15. It is not merged.
+
+### Live Worker and D1 state
+
+- `audiocode-backend-staging`: active Worker version 9, version ID `328fd62a-2ccd-4132-89e7-0c0b801c7ab0`.
+- Backend version 9 was created by secret updates. The active Worker content is the full Backend API implementation, not the initial D1 bootstrap.
+- The Backend source file `cloudflare/backend/src/index.ts` has not changed since the source commit recorded on Backend version 4 (`6e71642b0eeb0087101175d08af0e656b276d00f`); current `main` retains that implementation.
+- Backend bindings include the Staging D1 database and four rate limiters. Five secret names are configured: `ED25519_PRIVATE_KEY_PEM`, `ED25519_PUBLIC_KEY_PEM`, `ED25519_KEY_ID`, `ED25519_KEY_VERSION`, and `ACCESS_TOKEN_TTL_SECONDS`. Secret values were not read or logged.
+- Staging D1 has migrations `0001_platform_core` and `0002_license_seat_index` applied.
+- After temporary authentication tests and cleanup, users, subscriptions, device seats, license leases, usage events, payment orders, and error reports all returned to zero rows.
+- No KV or Durable Object binding is required by the current Cloudflare Worker source/configuration. R2 remains excluded.
+
+### Backend and Service Binding runtime evidence
+
+GitHub Actions run [46971352451](https://github.com/bijanbijane/Audiocode/actions/runs/46971352451) completed successfully against the deployed Staging URLs:
+
+- Backend `/healthz`: HTTP success, `status=ok`, `database=connected`.
+- Backend `/api/v1/crypto/public-key`: Ed25519 public key metadata returned successfully.
+- Runtime signing-key guard derived the public key from the configured private key and timing-safely matched it against the configured public key.
+- Staging signing metadata reported key ID `audiocode-staging-2026-12`, version `1`.
+- Registration, login, JWT signature verification, and authenticated `/api/v1/auth/me` all passed using a temporary synthetic account. The account was deleted after the run; D1 was re-queried and returned to zero rows.
+- Unauthenticated `/api/v1/auth/me` returned HTTP 401.
+- Frontend `/healthz` reached Backend through the `BACKEND` Service Binding.
+- Frontend `/platform-api/api/v1/crypto/public-key` reached the Backend public-key endpoint.
+- Frontend `/platform-api/api/v1/auth/me` preserved the Backend HTTP 401 authentication guard.
+
+These checks establish that the configured Staging Ed25519 key pair is internally consistent and that Staging JWT issuance/verification works. They do **not** establish that this Staging public key matches the Desktop application's trusted Root key. The Staging key must not be treated as the Production trust root.
+
+### Frontend asset deployment blocker
+
+- `audiocode-frontend-staging`: active version 1, version ID `ad0a5978-4b69-4c87-9da3-615ee8c4dec6`.
+- The active Worker has the `BACKEND` Service Binding but no `ASSETS` binding and reports `has_assets=false`.
+- The deployed code is still the small bootstrap Worker: it proxies `/healthz` and `/platform-api/*`, and returns HTTP 503 for ordinary website paths.
+- The actual repository entry point `cloudflare/frontend/src/index.ts` requires both `ASSETS` and `BACKEND`; `cloudflare/frontend/wrangler.staging.toml` defines the generated `dist-cloudflare` asset directory.
+- Live HTTP check of `https://audiocode-frontend-staging.bijanbijane-1.workers.dev/` returned HTTP 503. JavaScript, CSS, SPA navigation, and browser bootstrap therefore remain unavailable.
+
+### Exact deployment authorization findings
+
+- `GET /user/tokens/permission_groups` returned Cloudflare HTTP 403, error 9109. The OAuth connection cannot access user-token management endpoints; Cloudflare requires a user API token with API Tokens Read or API Tokens Write for that endpoint. This 403 is **not** evidence that API Tokens Write is inherently required for Worker deployment.
+- No Cloudflare Workers Builds configuration exists for the Frontend Worker; the read endpoint returned 404. The account's existing `my-app build token` belongs to another application and must not be reused.
+- Cloudflare's Worker Assets Upload Session API accepts Workers Scripts Write; the current permission model expresses deployment access as Editor scoped to the individual existing Worker. See [Cloudflare Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/) and [Create Worker Assets Upload Session](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/assets/subresources/upload/methods/create/).
+- The Cloudflare Workers Builds API requires a user-owned API token with Workers Builds Configuration Edit and Workers Scripts Read. A dedicated build/deploy token must be scoped to the existing Staging Frontend Worker; no R2, KV, zone-route, or Production access is needed for this task.
+- The current Cloudflare connector is OAuth and cannot create/read user API tokens. No token was created, reused, exposed, or stored in GitHub.
+- GitHub Actions can build the Worker bundle, but the `actions/upload-artifact@v4` step fails with `Artifact storage quota has been hit`. In run 46971352339 the Backend bundle itself built successfully (28.0 KB); only artifact publication failed. Other release jobs have the same account-level quota failure. Existing artifacts were not deleted.
+
+### Current disposition
+
+- Backend Worker, Staging D1, Frontend-to-Backend Service Binding, Ed25519 key-pair self-consistency, registration/login/JWT verification, and API authorization: runtime verified.
+- Frontend static asset deployment and browser application: blocked by the absence of a dedicated authorized Workers Builds deployment path / Workers Scripts Write access and the lack of a transferable current build artifact.
+- Production Workers, DNS, secrets, and databases remain unchanged.
