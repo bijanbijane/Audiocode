@@ -1,28 +1,47 @@
 # AudioCode Cloudflare staging
 
-The staging environment is isolated from Production and uses explicit config files.
-Never deploy the default configs for staging: `cloudflare/backend/wrangler.toml`
+The Staging environment is isolated from Production and uses explicit config files.
+Never deploy the default configs for Staging: `cloudflare/backend/wrangler.toml`
 binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
-binds the Production backend Worker.
+binds the Production backend Worker. This summary is the current live state;
+dated snapshots below are historical unless explicitly superseded.
 
 ## Backend staging
 
 - Config: `cloudflare/backend/wrangler.staging.toml`
-- Worker: `audiocode-backend-staging`
-- D1: `audiocode-staging-db` (`bdfee758-d69a-4242-99bf-c27b283396b6`)
-- D1 migrations directory: `cloudflare/migrations`
-- Four rate-limit namespaces are isolated from the Production config.
-- Original Ed25519 signing secrets are intentionally not provisioned in staging.
-  Registration, login, public-key and protected authentication paths therefore
-  fail closed until the original trust material is recovered and verified.
+- Worker: `audiocode-backend-staging`; active version 9:
+  `328fd62a-2ccd-4132-89e7-0c0b801c7ab0`.
+- D1: `audiocode-staging-db`
+  (`bdfee758-d69a-4242-99bf-c27b283396b6`); migrations
+  `0001_platform_core` and `0002_license_seat_index` are applied.
+- Four Staging Rate Limiting bindings are present.
+- Five secret names are configured: `ED25519_PRIVATE_KEY_PEM`,
+  `ED25519_PUBLIC_KEY_PEM`, `ED25519_KEY_ID`,
+  `ED25519_KEY_VERSION`, and `ACCESS_TOKEN_TTL_SECONDS`.
+  Secret values were not read or logged.
+- Runtime checks passed for Backend health/D1, public-key discovery,
+  key-pair self-consistency, registration, login, JWT signature verification,
+  authenticated `/api/v1/auth/me`, and the unauthenticated 401 guard.
+- Staging signing metadata is key ID `audiocode-staging-2026-12`, version
+  `1`. This proves internal key-pair consistency, not compatibility with the
+  Desktop trusted Root key. Do not use the Staging key as a Production trust root.
+- After synthetic runtime tests and cleanup, all seven application-table
+  counts (users, subscriptions, device seats, license leases, usage events,
+  payment orders, and error reports) are zero.
 
 ## Frontend staging
 
 - Config: `cloudflare/frontend/wrangler.staging.toml`
-- Worker + Workers Static Assets, not Pages. The existing entrypoint uses the
-  `ASSETS` binding for the SPA and compressed WASM, and a `BACKEND` Service
-  Binding for `/platform-api/*`.
-- The staging Service Binding targets only `audiocode-backend-staging`.
+- Worker: `audiocode-frontend-staging`:
+  `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`.
+- Active version 1 is `ad0a5978-4b69-4c87-9da3-615ee8c4dec6`.
+- The live Worker has the `BACKEND` Service Binding to
+  `audiocode-backend-staging`, but no `ASSETS` binding or Static Assets.
+  The root path returns HTTP 503; HTML/JS/CSS application delivery and browser
+  startup are therefore not available.
+- The repository Worker source expects both `ASSETS` and `BACKEND`, and the
+  Staging Wrangler config points `ASSETS` at the generated
+  `dist-cloudflare/` directory. The live Worker does not yet match that config.
 
 ## Build and deploy
 
