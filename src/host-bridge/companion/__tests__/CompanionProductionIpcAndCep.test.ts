@@ -16,6 +16,7 @@ import express from 'express';
 import {
   COMPANION_IPC_ERROR_CODES,
   COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
 } from '../CompanionIpcBridge';
 import { isSupportedAuditionHostVersion } from '../../audition/AuditionHostAdapter';
 import {
@@ -25,6 +26,45 @@ import {
 import { CompanionAudioTransferManager } from '../CompanionAudioTransfer';
 import { LocalCompanionService } from '../LocalCompanionService';
 import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
+
+function makeSignedProductionHandshake(hostId: 'adobe-audition' | 'cli-test', overrides: Record<string, unknown> = {}) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const fingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const hostVersion = hostId === 'adobe-audition' ? '24.0' : 'web-1.0.0';
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId,
+    hostVersion,
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: hostId === 'adobe-audition' ? '2.0.0' : '',
+    expectedCepTranscriptSchemaVersion: hostId === 'adobe-audition' ? '1.0.0' : '',
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: hostId,
+    host_version: hostVersion,
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    ...(hostId === 'adobe-audition' ? {
+      expected_asr_contract_version: '2.0.0',
+      expected_cep_transcript_schema_version: '1.0.0',
+    } : {}),
+    public_key_spki: spki.toString('base64'),
+    signature: signature.toString('base64'),
+    handshake_nonce: nonce,
+    timestamp_ms: timestampMs,
+    ...overrides,
+  };
+}
 
 test('Audition host version compatibility rejects unknown and pre-24 hosts', () => {
   assert.equal(isSupportedAuditionHostVersion('23.9'), false);
@@ -271,28 +311,21 @@ test('AVP-P0-004 + AVP-P0-006: Hardened loopback HTTP Companion IPC enforces req
     assert.equal(evilOrigin.json.error, 'UNTRUSTED_ORIGIN_BLOCKED');
 
     // Audition handshake rejects missing ASR and CEP DTO versions independently of IPC.
-    const missingAsrVersion = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'adobe-audition',
-      host_version: '24.0',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      expected_cep_transcript_schema_version: '1.0.0',
-    });
+    const missingAsrVersion = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      makeSignedProductionHandshake('adobe-audition', { expected_asr_contract_version: undefined }),
+    );
     assert.equal(missingAsrVersion.status, 409);
     assert.ok(missingAsrVersion.json.incompatibility_reasons.some((reason: string) => reason.includes('ASR contract mismatch')));
 
-    const unsupportedAuditionVersion = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'adobe-audition',
-      host_version: '23.9',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      expected_asr_contract_version: '2.0.0',
-      expected_cep_transcript_schema_version: '1.0.0',
-    });
+    const unsupportedAuditionVersion = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      makeSignedProductionHandshake('adobe-audition', { host_version: '23.9' }),
+    );
     assert.equal(unsupportedAuditionVersion.status, 409);
     assert.ok(
       unsupportedAuditionVersion.json.incompatibility_reasons.some((reason: string) =>
@@ -300,44 +333,34 @@ test('AVP-P0-004 + AVP-P0-006: Hardened loopback HTTP Companion IPC enforces req
       ),
     );
 
-    const unsupportedCepSchema = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'adobe-audition',
-      host_version: '24.0',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      expected_asr_contract_version: '2.0.0',
-      expected_cep_transcript_schema_version: '9.0.0',
-    });
+    const unsupportedCepSchema = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      makeSignedProductionHandshake('adobe-audition', { expected_cep_transcript_schema_version: '9.0.0' }),
+    );
     assert.equal(unsupportedCepSchema.status, 409);
     assert.ok(unsupportedCepSchema.json.incompatibility_reasons.some((reason: string) => reason.includes('CEP transcript schema mismatch')));
 
     // Handshake succeeds only when IPC, canonical capability, ASR and CEP DTO versions agree.
-    const hs = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'adobe-audition',
-      host_version: '24.0',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      expected_asr_contract_version: '2.0.0',
-      expected_cep_transcript_schema_version: '1.0.0',
-    });
+    const hs = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      makeSignedProductionHandshake('adobe-audition'),
+    );
     assert.equal(hs.status, 200);
     assert.equal(hs.json.compatible, true);
     assert.equal(hs.json.asr_contract_version, '2.0.0');
     assert.equal(hs.json.cep_transcript_schema_version, '1.0.0');
 
     // Existing Web Companion / CLI clients remain compatible without CEP-only request fields.
-    const webHandshake = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'cli-test',
-      host_version: 'web-1.0.0',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-    });
+    const webHandshake = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      makeSignedProductionHandshake('cli-test'),
+    );
     assert.equal(webHandshake.status, 200);
     assert.equal(webHandshake.json.compatible, true);
 
@@ -506,10 +529,18 @@ test('AVP-P0-004 + AVP-P0-006: Hardened loopback HTTP Companion IPC enforces req
     const cepJsx = fs.readFileSync(path.resolve(process.cwd(), 'packages/audition-cep-plugin/jsx/auditionHost.jsx'), 'utf8');
     const webClient = fs.readFileSync(path.resolve(process.cwd(), 'src/host-bridge/companion/CompanionWebClient.ts'), 'utf8');
     assert.equal((webClient.match(/execution_mode: 'web-client'/g) || []).length, 2);
+    assert.equal(webClient.includes('client_instance_id'), false);
+    assert.equal(webClient.includes('generateKey'), true);
     assert.equal(cepApp.includes('SOURCE_CHANGED'), true);
     assert.equal(cepApp.includes('JOB_RECONNECT'), true);
     assert.equal(cepApp.includes('expected_asr_contract_version'), true);
     assert.equal(cepApp.includes('expected_cep_transcript_schema_version'), true);
+    assert.equal(cepApp.includes('indexedDB'), true);
+    assert.equal(/generateKey\([\s\S]*?\bfalse,\s*\[[^\]]*["']sign["'][^\]]*["']verify["'][^\]]*\]/.test(cepApp), true);
+    assert.equal(cepApp.includes('public_key_spki'), true);
+    assert.equal(cepApp.includes('handshake_nonce'), true);
+    assert.equal(cepApp.includes('signature.length !== 64'), true);
+    assert.equal(cepApp.includes('client_instance_id'), false);
     assert.equal(cepApp.includes('host_version: hostVersion'), true);
     assert.equal(cepApp.includes('evalScript("avpGetHostVersion()"'), true);
     assert.equal(cepApp.includes('host_version: "24.0"'), false);

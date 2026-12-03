@@ -64,7 +64,10 @@ import { SmartAudioEditJobManager } from '../workflow/SmartAudioEditJobManager';
 import { SmartAudioEditPipeline } from '../workflow/SmartAudioEditPipeline';
 import type { ShahabAsrEngine } from '../workflow/SmartAudioEditContracts';
 import { LocalCompanionService } from '../host-bridge/companion/LocalCompanionService';
-import { COMPANION_IPC_PROTOCOL_VERSION } from '../host-bridge/companion/CompanionIpcBridge';
+import {
+  COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
+} from '../host-bridge/companion/CompanionIpcBridge';
 import { CANONICAL_CONTRACT_VERSION } from '../processing-engine/capabilities/CanonicalCapabilityContracts';
 import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../asr-core/AsrContractVersion';
 import { CEP_TRANSCRIPT_SCHEMA_VERSION } from '../host-bridge/companion/CepTranscriptDto';

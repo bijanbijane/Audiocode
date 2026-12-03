@@ -27,9 +27,45 @@ import { float32ToPcm16Buffer } from '../../asr-core/CoreAudioIngestion';
 import {
   COMPANION_IPC_PROTOCOL_VERSION,
   CompanionIpcBridge,
+  buildCompanionHandshakeCanonicalMessage,
 } from '../../host-bridge/companion/CompanionIpcBridge';
 import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../../asr-core/AsrContractVersion';
 import { CEP_TRANSCRIPT_SCHEMA_VERSION } from '../../host-bridge/companion/CepTranscriptDto';
+
+function makeSignedBackendHandshake() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const fingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId: 'adobe-audition',
+    hostVersion: '24.2',
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: AVAPARDAZ_ASR_CONTRACT_VERSION,
+    expectedCepTranscriptSchemaVersion: CEP_TRANSCRIPT_SCHEMA_VERSION,
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'adobe-audition',
+    host_version: '24.2',
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+    expected_cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
+    public_key_spki: spki.toString('base64'),
+    signature: signature.toString('base64'),
+    handshake_nonce: nonce,
+    timestamp_ms: timestampMs,
+  };
+}
 
 async function startTestServer(remoteAddressOverride?: () => string | undefined) {
   const app = express();
@@ -490,14 +526,14 @@ test('AVP-ARCH-001 Backend v2: Companion IPC Loopback Security, Version Handshak
   // Direct non-loopback rejection check (Section 15.2)
   const bridge = new CompanionIpcBridge();
   const nonLoopback = bridge.handshake(
-    {
+    ({
       ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
       host_id: 'adobe-audition',
       host_version: '24.2',
       panel_version: '1.0.0',
       host_adapter_version: '1.0.0',
       expected_contract_version: CANONICAL_CONTRACT_VERSION,
-    },
+    }) as never,
     '198.51.100.42',
   );
   assert.equal(nonLoopback.statusCode, 403);
@@ -524,16 +560,7 @@ test('AVP-ARCH-001 Backend v2: Companion IPC Loopback Security, Version Handshak
     const okHandshake = await fetch(`${srv.baseUrl}/companion/handshake`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-        host_id: 'adobe-audition',
-        host_version: '24.2',
-        panel_version: '1.0.0',
-        host_adapter_version: '1.0.0',
-        expected_contract_version: CANONICAL_CONTRACT_VERSION,
-        expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
-        expected_cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
-      }),
+      body: JSON.stringify(makeSignedBackendHandshake()),
     });
     assert.equal(okHandshake.status, 200);
     const hs = (await okHandshake.json()) as {

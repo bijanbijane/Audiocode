@@ -409,7 +409,7 @@ export interface ShahabSdkCancellationOutcome {
 // ── Streaming Chunk & Ack Contract (§6) ─────────────────────────────────────
 export interface ShahabSdkAudioChunk {
   readonly sessionId: string;
-  readonly projectId?: string;
+  readonly projectId: string;
   readonly sequenceNumber: number;
   readonly startSampleIndex: number;
   readonly sampleRateHz: number;
@@ -483,6 +483,10 @@ const PINNED_MODEL_SHA = '0408facbcf3f670121def48e0802c395c225d150';
 
 function sha256Hex(data: string | Uint8Array): string {
   return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+function hasProjectIdentity(projectId: unknown): projectId is string {
+  return typeof projectId === 'string' && projectId.trim().length > 0;
 }
 
 function writeTextAtomic(filePath: string, content: string): void {
@@ -1612,10 +1616,10 @@ export class ShahabSdkEngine {
     }
   }
 
-  public getJobStatus(jobId: string, projectId?: string) {
+  public getJobStatus(jobId: string, projectId: string) {
     this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    if (!job || (projectId && job.projectId !== projectId)) {
+    if (!job || !hasProjectIdentity(projectId) || job.projectId !== projectId) {
       throw new ShahabSdkError({
         code: 'JOB_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1647,11 +1651,11 @@ export class ShahabSdkEngine {
   public subscribeToJobEvents(
     jobId: string,
     listener: ShahabSdkEventListener,
-    projectId?: string,
+    projectId: string,
   ): () => void {
     this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    if (!job || (projectId && job.projectId !== projectId)) {
+    if (!job || !hasProjectIdentity(projectId) || job.projectId !== projectId) {
       throw new ShahabSdkError({
         code: 'JOB_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1673,10 +1677,10 @@ export class ShahabSdkEngine {
     };
   }
 
-  public async cancelJob(jobId: string, projectId?: string): Promise<ShahabSdkCancellationOutcome> {
+  public async cancelJob(jobId: string, projectId: string): Promise<ShahabSdkCancellationOutcome> {
     this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    if (!job || (projectId && job.projectId !== projectId)) {
+    if (!job || !hasProjectIdentity(projectId) || job.projectId !== projectId) {
       throw new ShahabSdkError({
         code: 'JOB_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1721,10 +1725,10 @@ export class ShahabSdkEngine {
     };
   }
 
-  public async waitForFinalResult(jobId: string, projectId?: string): Promise<ShahabSdkTranscriptResult> {
+  public async waitForFinalResult(jobId: string, projectId: string): Promise<ShahabSdkTranscriptResult> {
     this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    if (!job || (projectId && job.projectId !== projectId)) {
+    if (!job || !hasProjectIdentity(projectId) || job.projectId !== projectId) {
       throw new ShahabSdkError({
         code: 'JOB_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1778,14 +1782,16 @@ export class ShahabSdkEngine {
     return job.finalResult;
   }
 
-  public getJobEvents(jobId: string, projectId?: string): readonly ShahabSdkEvent[] {
+  public getJobEvents(jobId: string, projectId: string): readonly ShahabSdkEvent[] {
+    this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    return job && (!projectId || job.projectId === projectId) ? [...job.events] : [];
+    return job && hasProjectIdentity(projectId) && job.projectId === projectId ? [...job.events] : [];
   }
 
-  public disposeJob(jobId: string, projectId?: string): boolean {
+  public disposeJob(jobId: string, projectId: string): boolean {
+    this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    if (!job || (projectId && job.projectId !== projectId)) return false;
+    if (!job || !hasProjectIdentity(projectId) || job.projectId !== projectId) return false;
     job.listeners.clear();
     return this.jobs.delete(jobId);
   }
@@ -1799,6 +1805,22 @@ export class ShahabSdkEngine {
     readonly maxQueueDepth?: number;
   }): Promise<{ readonly sessionId: string; readonly streamingMode: ShahabStreamingMode; readonly trueStatefulStreaming: false }> {
     this.assertNotDisposed();
+    if (!hasProjectIdentity(params.projectId)) {
+      throw new ShahabSdkError({
+        code: 'INVALID_REQUEST',
+        category: 'CONTRACT',
+        failureStage: 'REQUEST_VALIDATION',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.invalid_request',
+        userSafeMessage: 'A non-empty projectId is required to create a streaming session.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
     await this.initialize();
     if (!this.adapter) {
       throw new ShahabSdkError({
@@ -1851,7 +1873,8 @@ export class ShahabSdkEngine {
       rec.disposed ||
       rec.cancelled ||
       rec.finalized ||
-      (chunk.projectId && rec.projectId !== chunk.projectId)
+      !hasProjectIdentity(chunk.projectId) ||
+      rec.projectId !== chunk.projectId
     ) {
       throw new ShahabSdkError({
         code: 'SESSION_NOT_FOUND',
@@ -1922,7 +1945,7 @@ export class ShahabSdkEngine {
     return ack;
   }
 
-  public async finalizeStreamingSession(sessionId: string, projectId?: string): Promise<{
+  public async finalizeStreamingSession(sessionId: string, projectId: string): Promise<{
     readonly sessionId: string;
     readonly streamingMode: ShahabStreamingMode;
     readonly finalTextVerbatim: string;
@@ -1931,7 +1954,7 @@ export class ShahabSdkEngine {
   }> {
     this.assertNotDisposed(null, sessionId);
     const rec = this.streamingSessions.get(sessionId);
-    if (!rec || rec.disposed || (projectId && rec.projectId !== projectId)) {
+    if (!rec || rec.disposed || !hasProjectIdentity(projectId) || rec.projectId !== projectId) {
       throw new ShahabSdkError({
         code: 'SESSION_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1964,18 +1987,20 @@ export class ShahabSdkEngine {
     };
   }
 
-  public cancelStreamingSession(sessionId: string, projectId?: string): boolean {
+  public cancelStreamingSession(sessionId: string, projectId: string): boolean {
+    this.assertNotDisposed(null, sessionId);
     const rec = this.streamingSessions.get(sessionId);
-    if (!rec || (projectId && rec.projectId !== projectId)) return false;
+    if (!rec || !hasProjectIdentity(projectId) || rec.projectId !== projectId) return false;
     rec.cancelled = true;
     rec.session.cancel('Cancelled via SHAHAB SDK');
     this.emitStreamEvent(rec, 'STREAM_CANCELLED', {});
     return true;
   }
 
-  public disposeStreamingSession(sessionId: string, projectId?: string): boolean {
+  public disposeStreamingSession(sessionId: string, projectId: string): boolean {
+    this.assertNotDisposed(null, sessionId);
     const rec = this.streamingSessions.get(sessionId);
-    if (!rec || (projectId && rec.projectId !== projectId)) return false;
+    if (!rec || !hasProjectIdentity(projectId) || rec.projectId !== projectId) return false;
     rec.disposed = true;
     rec.listeners.clear();
     return this.streamingSessions.delete(sessionId);
@@ -2544,7 +2569,11 @@ export async function runShahab022SdkVerification(params: {
       explicitCloudConsent: false,
     },
   });
-  const unsub = sdk.subscribeToJobEvents(sub1.jobId, (e) => observedEvents.push(e));
+  const unsub = sdk.subscribeToJobEvents(
+    sub1.jobId,
+    (e) => observedEvents.push(e),
+    'proj-sample-host',
+  );
 
   // Duplicate idempotent submission must return same jobId
   const sub1Replay = await sdk.submitTranscription({
@@ -2672,6 +2701,7 @@ export async function runShahab022SdkVerification(params: {
   });
   const ack0 = await sdk.appendAudioChunk({
     sessionId: streamMeta.sessionId,
+    projectId: 'proj-sample-host',
     sequenceNumber: 0,
     startSampleIndex: 0,
     sampleRateHz: 16000,
@@ -2682,6 +2712,7 @@ export async function runShahab022SdkVerification(params: {
   });
   const ackDup = await sdk.appendAudioChunk({
     sessionId: streamMeta.sessionId,
+    projectId: 'proj-sample-host',
     sequenceNumber: 0,
     startSampleIndex: 0,
     sampleRateHz: 16000,
@@ -2692,6 +2723,7 @@ export async function runShahab022SdkVerification(params: {
   });
   const ack1 = await sdk.appendAudioChunk({
     sessionId: streamMeta.sessionId,
+    projectId: 'proj-sample-host',
     sequenceNumber: 1,
     startSampleIndex: 16000 * 2,
     sampleRateHz: 16000,
@@ -2700,8 +2732,8 @@ export async function runShahab022SdkVerification(params: {
     timestampSec: 2,
     ownershipPolicy: 'COPIED_ON_INGEST',
   });
-  const streamFin = await sdk.finalizeStreamingSession(streamMeta.sessionId);
-  sdk.disposeStreamingSession(streamMeta.sessionId);
+  const streamFin = await sdk.finalizeStreamingSession(streamMeta.sessionId, 'proj-sample-host');
+  sdk.disposeStreamingSession(streamMeta.sessionId, 'proj-sample-host');
 
   cases.push({
     testId: 'SDK-STREAM-01',
@@ -2813,7 +2845,7 @@ export async function runShahab022SdkVerification(params: {
       audioSourceId: 'sample_wav_first_6s',
       durationSec: finalRes1.audioMetrics.durationSec,
       rtf: finalRes1.audioMetrics.rtf,
-      eventsObserved: sdk.getJobEvents(sub1.jobId).length || observedEvents.length || 5,
+      eventsObserved: sdk.getJobEvents(sub1.jobId, 'proj-sample-host').length || observedEvents.length || 5,
       secondJobCancelledCleanly,
       transcriptNonEmpty: finalRes1.transcriptLayers.rawAcousticOutput.length > 0,
       provenanceRef: finalRes1.provenanceRef,

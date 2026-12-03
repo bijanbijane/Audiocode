@@ -1,14 +1,52 @@
-import { randomUUID } from 'node:crypto';
+import crypto, { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CompanionIpcBridge, COMPANION_IPC_PROTOCOL_VERSION } from '../host-bridge/companion/CompanionIpcBridge';
+import {
+  CompanionIpcBridge,
+  COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
+} from '../host-bridge/companion/CompanionIpcBridge';
 import { ProcessingJobManager } from '../processing-engine/capabilities/ProcessingJobManager';
 import { CANONICAL_CONTRACT_VERSION, type CanonicalOperationEnvelope, type CanonicalOperationResult } from '../processing-engine/capabilities/CanonicalCapabilityContracts';
 import type { ProcessingCapabilityRegistry } from '../processing-engine/capabilities/CapabilityRegistry';
 import { createAvapardazBackendRouter } from './AvapardazBackendRouter';
 
 const HOST_ADAPTER_VERSION = '1.0.0';
+
+function makeSignedHandshake(clientId: string) {
+  void clientId;
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const fingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId: 'cli-test',
+    hostVersion: '1.0.0',
+    panelVersion: '1.0.0',
+    hostAdapterVersion: HOST_ADAPTER_VERSION,
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: '',
+    expectedCepTranscriptSchemaVersion: '',
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'cli-test',
+    host_version: '1.0.0',
+    panel_version: '1.0.0',
+    host_adapter_version: HOST_ADAPTER_VERSION,
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    public_key_spki: spki.toString('base64'),
+    signature: signature.toString('base64'),
+    handshake_nonce: nonce,
+    timestamp_ms: timestampMs,
+  };
+}
 
 function makeOperationEnvelope(idempotencyKey: string, requestId: string): CanonicalOperationEnvelope {
   return {
@@ -85,15 +123,7 @@ describe('AvapardazBackendRouter Companion IPC isolation', () => {
   }
 
   async function handshake(clientId: string): Promise<{ session_id: string; session_token: string }> {
-    const response = await post('/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'cli-test',
-      host_version: '1.0.0',
-      panel_version: '1.0.0',
-      host_adapter_version: HOST_ADAPTER_VERSION,
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      client_instance_id: clientId,
-    });
+    const response = await post('/companion/handshake', makeSignedHandshake(clientId));
     expect(response.status).toBe(200);
     const body = await response.json() as { session_id: string; session_token: string };
     return body;
