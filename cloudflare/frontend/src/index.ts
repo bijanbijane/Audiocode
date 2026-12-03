@@ -55,11 +55,12 @@ async function serveCompressedWasm(request: Request, env: Env): Promise<Response
   }
 }
 
+function isPlatformApiPath(pathname: string): boolean {
+  return pathname === '/platform-api' || pathname.startsWith('/platform-api/');
+}
+
 function isBackendApiPath(pathname: string): boolean {
-  return pathname === '/api' ||
-    pathname.startsWith('/api/') ||
-    pathname === '/platform-api' ||
-    pathname.startsWith('/platform-api/');
+  return pathname === '/api' || pathname.startsWith('/api/') || isPlatformApiPath(pathname);
 }
 
 export default {
@@ -80,7 +81,7 @@ export default {
         // runtime APIs must reach the backend's JSON 404, never SPA HTML.
         return withSecurityHeaders(await env.BACKEND.fetch(request));
       } catch {
-        return json({ error: 'BACKEND_API_UNAVAILABLE' }, 502);
+        return json({ error: isPlatformApiPath(url.pathname) ? 'PLATFORM_BACKEND_UNAVAILABLE' : 'BACKEND_API_UNAVAILABLE' }, 502);
       }
     }
     try {
