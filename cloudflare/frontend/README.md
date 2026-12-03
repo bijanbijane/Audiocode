@@ -1,54 +1,169 @@
 # AudioCode Cloudflare Frontend Worker
 
-Status: source and Wrangler configuration prepared; not created or deployed.
+## Current Staging state — 2026-12-03
 
-## Responsibilities
+- Worker: `audiocode-frontend-staging`
+- URL: `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`
+- Active version: `967c1e59-b879-4a8f-a6ed-622babaa34e8` (100% traffic).
+- Deployment ID: `5104c063-fc5b-4089-b05e-c28742428dde`.
+- Both `ASSETS` and `BACKEND` bindings are active; the real Vite application
+  and ONNX Runtime browser assets are deployed.
+- Root and Studio routes return HTTP 200. Chromium smoke verification confirms
+  the Studio mounts its project title, transport deck, side dock, and canvas
+  with Persian RTL and light theme; no page/console errors or failed requests.
+- Direct `/api/v1/crypto/public-key` returns HTTP 200 through the Backend
+  binding; unauthenticated `/api/v1/auth/me` returns the expected HTTP 401.
+  Local-only `/api/shahab/runtime-status` returns a JSON 404 instead of the
+  SPA shell. `/platform-api/*` remains routed through the same Service Binding.
+- The repository Worker source in `src/index.ts` requires both `ASSETS` and
+  `BACKEND`. `wrangler.staging.toml` binds `ASSETS` to
+  `../../dist-cloudflare` and `BACKEND` to
+  `audiocode-backend-staging`.
 
-- Serve the existing Vite production build from the repository root `dist/` using Cloudflare Workers Static Assets.
-- Use SPA fallback for client-side routes.
-- Route same-origin `/platform-api/*` requests through the `BACKEND` service binding to `audiocode-backend`, preserving the public prefix. The backend Worker normalizes it.
-- Keep all audio processing, project files, model files and transcripts in the local browser/desktop runtime. This Worker only serves static application assets and forwards platform API requests.
+Production Workers, domains, DNS, and routes have not been changed.
 
-## Build and deployment prerequisites
+## Responsibilities and data boundary
 
-1. Build the Cloudflare-specific web bundle from the repository root with `npm run build:cloudflare`; Vite emits `dist-cloudflare/`, including the release manifest, self-hosted ONNX Runtime `.mjs` files, and gzip-compressed `.wasm.gz` runtime files. The ordinary `npm run build` remains unchanged and emits the uncompressed `dist/` output for non-Cloudflare targets.
-2. Create/deploy `audiocode-backend` first and provision its required D1, Rate Limiting and existing Ed25519 bindings/secrets.
-3. Deploy this Worker with the `BACKEND` service binding resolving to `audiocode-backend`.
-4. Configure the production custom domain/route only after explicit deployment approval.
+- Serve the Vite application shell and static runtime assets from
+  `dist-cloudflare/` using Workers Static Assets.
+- Route same-origin `/platform-api/*` and direct `/api/*` requests through the
+  `BACKEND` Service Binding, preserving each public path. Unknown/local-only
+  API routes must return backend JSON 404 responses, never the SPA HTML shell.
+- Apply the source-level COOP/COEP, content-type, frame, and referrer headers.
+  Live checks confirm these headers on the HTML shell, proxied API responses,
+  and Worker-served WASM. The root and `/index.html` paths run Worker-first;
+  `/api/*` is also Worker-first and routed to the backend. Other static assets
+  remain asset-first to avoid an invocation on every file.
+- Keep audio processing, project files, transcripts, and model weights local
+  to the browser/desktop runtime. No user content or model weights belong in
+  Cloudflare storage. R2 is out of scope.
 
-Wrangler resolves `assets.directory = "../../dist-cloudflare"` relative to this file. The Vite production build gzip-compresses every ONNX Runtime `.wasm` file to `.wasm.gz`; the Worker maps both `/ort/*.wasm` and Vite-hashed `/assets/ort-wasm-*.wasm` URLs to their compressed assets and returns `Content-Encoding: gzip`. This keeps each uploaded static asset below Cloudflare's 25 MiB per-file limit without changing the browser-facing WASM URL. The Vite production build now fails if known model-weight formats (ONNX, GGUF, GGML, safetensors, PyTorch, TFLite, CoreML, or model binaries under model/weights directories) appear in `dist/`. ONNX Runtime WASM/MJS runtime code is application code, not a model. No user uploads, audio, transcripts, projects, model weights, or application data are written to Cloudflare storage.
+## Build and deploy configuration
 
-## Security headers
+The isolated Staging build is validated from the repository root with:
 
-The Worker adds COOP `same-origin`, COEP `credentialless`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and a strict referrer policy. COOP/COEP preserve the cross-origin-isolation requirements used by the local WebAssembly/worker runtime.
+```sh
+bun install --frozen-lockfile
+npm run lint
+npm run build:cloudflare
+npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.staging.toml
+```
 
-## Validation
+The Cloudflare-specific build emits `dist-cloudflare/`, including self-hosted
+ONNX Runtime JavaScript and gzip-compressed `.wasm.gz` assets. The Worker
+restores the browser-facing `.wasm` URL and `Content-Encoding: gzip`. Model
+weights are excluded from the build output. The AVAPARDAZ CI dry-run is
+configured to use the explicit Staging Wrangler config; it does not deploy.
 
-The Node test suite covers service-binding proxy preservation, static asset fallback, health isolation and backend-unavailable behavior. It does not replace a Wrangler dry-run or a production browser smoke test. No Worker has been published.
+## Required deployment path — Cloudflare Workers Builds
 
-## Staging status — 2026-11-29
+A Workers Builds configuration and trigger exist for this Worker, but the
+selected token is the unrelated `my-app build token` and must not be reused.
+The trigger targets the PR branch; auto-build and previews are disabled and
+the build history is empty.
 
-Wrangler configuration now defines `audiocode-frontend-staging` and binds its `BACKEND` service to `audiocode-backend-staging`. The Cloudflare static asset build completed successfully in GitHub Actions, but the staging frontend has not been deployed. The deployment workflow reached the backend deploy step and stopped because the GitHub Actions `CLOUDFLARE_API_TOKEN` secret is empty. No live frontend-to-backend request has been verified.
+Cloudflare's documented REST API examples use a **user-owned** API token
+with Account-level `Workers Builds Configuration: Edit` and
+`Workers Scripts: Read` to manage Build configurations. The current ChatGPT
+Cloudflare connection already has Workers Builds write access: a validation-only
+POST with an empty body returned the expected `400 Invalid request body`, not
+an authorization error. The connector also verified repository access. Do not
+grant API Tokens Write to the ChatGPT connection.
 
-## Browser account/API flow
+The remaining requirement is a dedicated **user-owned Build API token** for
+the build system. Create it under My Profile > API Tokens with the
+`Individual Workers: Editor` role scoped only to the existing
+`audiocode-frontend-staging` Worker. This grants deploy/update access to that
+Worker only; it does not grant access to other Workers or allow creating or
+deleting Workers. Select that token in the Worker's Settings > Builds > API
+token section to create a dedicated Build Token UUID. Do not accept the broad
+default token permissions (R2, KV, all-zone Routes, account-wide Worker edit),
+and do not reuse the unrelated `my-app build token`.
 
-The Studio now mounts `PlatformAccountMenu` from `src/App.tsx`. It uses the existing same-origin `/platform-api/api/v1/*` client contract for registration, login, and authenticated `GET /api/v1/auth/me`. In the Cloudflare Workers topology, the frontend Worker routes `/platform-api/*` through its `BACKEND` Service Binding; this is server-to-server and does not expose the backend Worker hostname to browser JavaScript. The Vite separate-mode proxy targets the Fastify Platform API at `127.0.0.1:4000` for local development. Because both browser paths are same-origin, no cross-origin browser CORS exception is required.
+The Cloudflare GitHub App can already read repository
+`bijanbijane/Audiocode` (repository ID `1460497848`); the read-only
+configuration-autofill endpoint succeeded for `main`. No additional GitHub
+App authorization is currently required.
 
-The access token is stored in tab-scoped `sessionStorage`, checked against its JWT expiry, and cleared on 401/expiry. Sign-out is currently client-side only; the stateless JWT can remain valid until expiry (default one hour). This is not server-side token revocation.
+Once a dedicated user-owned API token exists and is selected in the Worker
+Build settings, its Build Token UUID can be read through the current Cloudflare
+connection and the existing configuration can be updated. No token secret
+needs to be shared in chat or stored in GitHub. The current OAuth connection
+cannot create or list user API tokens: `GET /user/tokens` returns HTTP 403
+because API Tokens Read/Write is not authorized.
 
-### Backend staging dependency status
+Use these settings when connecting the Worker:
 
-The target backend Worker is now deployed and its live D1 health/auth fail-closed smoke passed (GitHub Actions run `46293546534`, attempt 2). The frontend Worker itself remains undeployed: the staging workflow's frontend deploy step explicitly skipped because `CLOUDFLARE_API_TOKEN` is empty. The frontend Wrangler dry-run confirmed the 65-file static asset bundle and `BACKEND` Service Binding target, but there is no live frontend Worker URL or browser-to-backend request yet.
+| Setting | Value |
+|---|---|
+| Repository | `bijanbijane/Audiocode` |
+| GitHub account ID | `338238765` |
+| Repository ID | `1460497848` |
+| Worker tag | `7172b83f33b34cc6b9505fb1bddfe8c7` |
+| Branch | `main` |
+| Root directory | `/` |
+| Build command | `bun install --frozen-lockfile && npm run lint && npm run build:cloudflare` |
+| Deploy command | `npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml` |
+| Previews | Disabled |
 
+The deploy command targets the Worker name in the Staging Wrangler config; it
+does not target Production. Keep the credential in Cloudflare-managed
+configuration. Never put token values in chat, source files, GitHub repository
+secrets, browser code, workflow output, or reports.
 
-## Staging deployment workflow hardening — 2026-12-01
+The repository's manual `audiocode-staging-deploy.yml` workflow remains
+manual-only and fail-closed. It expects `CLOUDFLARE_API_TOKEN` in the GitHub
+Staging Environment, which is intentionally not populated because the
+authorized deployment path must not store the Cloudflare token in GitHub.
+Do not use this workflow to deploy until its credential boundary is explicitly
+reworked; Cloudflare Workers Builds is the intended path.
 
-The staging workflow now uses the explicit `cloudflare/frontend/wrangler.staging.toml` file for frontend dry-run and deployment. It packages the validated `dist-cloudflare/` assets and compiled staging backend bundle into the `audiocode-staging-deploy-bundle` GitHub Actions artifact (7-day retention) before the deployment-credential preflight.
+## Browser account and session flow
 
-The workflow fails closed if the GitHub Actions `staging` Environment does not provide `CLOUDFLARE_API_TOKEN`. It no longer exits successfully after silently skipping backend or frontend deployment. A missing credential produces a failed deployment job while retaining the validated artifact; no Worker deployment is attempted.
+The Studio mounts `PlatformAccountMenu` from `src/App.tsx`. It uses the
+same-origin `/platform-api/api/v1/*` contract for registration, login, and
+authenticated `GET /api/v1/auth/me`. In the Workers topology, the Frontend
+routes these requests through the `BACKEND` Service Binding; browser code
+does not need the Backend Worker hostname. Same-origin routing does not need
+a cross-origin CORS exception.
 
-For least-privilege GitHub Actions deployment, the intended token is an account-owned Cloudflare API token with the `Individual Workers Editor` permission (Workers `Editor` at Individual Workers scope) limited to `audiocode-backend-staging` and `audiocode-frontend-staging`. Cloudflare does not allow an individual-Worker role to create a Worker that does not exist yet; initial creation requires product-level Workers `Admin`. Therefore, create the empty `audiocode-frontend-staging` Worker once in the Cloudflare dashboard (without adding a custom domain or route), then create the narrowly scoped token and save it only as the GitHub Actions Environment secret `CLOUDFLARE_API_TOKEN` under `staging`.
+The access token is stored in tab-scoped `sessionStorage`, checked against
+its JWT expiry, and cleared on 401/expiry. Sign-out is client-side only; the
+stateless JWT can remain valid until expiry (default one hour). This is not
+server-side token revocation. The live Studio startup and browser rendering
+were verified; registration/login and authenticated account flows still need
+their separate signing-key and synthetic-account acceptance tests.
 
-This workflow uses Wrangler directly from GitHub Actions; it does not use Cloudflare Workers Builds or the shared `my-app build token`. Never reuse that shared token or expose any token value in source, logs, or chat. This branch does not create the Worker, create a token, change GitHub secrets, or deploy anything.
+## Related backend capability limits
 
-The pre-deploy and post-deploy smoke checks are read-only: they verify `GET /healthz` reaches the staging D1 and `GET /api/v1/auth/me` rejects a missing bearer with HTTP 401. They do not submit a valid registration payload or create a probe user, including after signing material is provisioned.
+The Cloudflare Backend Worker currently implements health, public-key
+discovery, registration/login, offline-license lease issuance, usage events,
+and sanitized error reporting. Model catalog/manifest delivery, subscription
+purchase, payment checkout/webhooks, and provider-specific payment integration
+are not implemented in this Worker. See `../backend/README.md` and
+`../STAGING.md` for current Staging evidence and remaining gates.
+
+## Security and validation
+
+The Node tests cover service-binding proxy preservation, static asset fallback,
+health isolation, and backend-unavailable behavior. CI builds
+`dist-cloudflare/` and performs Wrangler dry-runs against the explicit Staging
+configs. These checks do not replace live browser validation.
+
+Live Staging smoke verification has already confirmed the application shell,
+Studio startup, and browser isolation. Remaining browser/runtime acceptance
+work should verify from the public URL that:
+
+1. `/` returns the actual SPA HTML, not the bootstrap response.
+2. All referenced JavaScript, CSS, workers, and compressed WASM assets load
+   without 4xx/5xx or browser console errors.
+3. SPA deep links return the application shell.
+4. `/platform-api/*` routes through the Service Binding and preserves backend
+   auth/error status codes.
+5. Security headers are present on HTML, Worker-served WASM, and proxied API
+   responses. Other static assets are currently served asset-first.
+6. Registration/login/session/account flows work in a real browser and D1
+   contains only explicitly created synthetic test rows, removed after testing.
+
+No Production route, DNS record, Worker, secret, or database is part of this
+Staging task.

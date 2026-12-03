@@ -7,9 +7,9 @@ processing pipeline remains local to the user's device.
 
 - Production D1: `audiocode-db` exists (ID `44565b91-1f85-4e6c-8e58-227dc82ced47`); only `0001_platform_core` is recorded as applied.
 - Staging D1: `audiocode-staging-db` exists (ID `bdfee758-d69a-4242-99bf-c27b283396b6`); `0001_platform_core` and `0002_license_seat_index` are applied.
-- Backend Worker: `audiocode-backend-staging` is deployed with the Staging D1 and four Staging rate-limit bindings. Its original Ed25519 signing secrets are absent, so registration/login fail closed. No Production AudioCode Backend Worker was present in the current Worker inventory.
-- Frontend Worker: `audiocode-frontend-staging` exists, but its active version is a bootstrap only. It has a `BACKEND` Service Binding and no `ASSETS` binding or Static Assets. Ordinary application paths return 503 from the deployed bootstrap. No Production AudioCode Frontend Worker was present in the current Worker inventory.
-- The browser-to-Worker-to-D1 end-to-end path is not complete or verified.
+- Backend Worker: `audiocode-backend-staging` is deployed with Staging D1 and four Staging rate-limit bindings. Five Staging signing/auth secret names are configured. Runtime health, D1, registration, login, JWT signature verification, and authenticated `/auth/me` have passed. The Staging key pair is internally consistent; Desktop Trust Root parity and Production key readiness remain unverified. No Production AudioCode Backend Worker is deployed.
+- Frontend Worker: `audiocode-frontend-staging` exists and has a `BACKEND` Service Binding. The binding and `/platform-api/*` route are runtime-verified, but the active Worker still has no `ASSETS` binding or Static Assets; ordinary website paths return HTTP 503. No Production AudioCode Frontend Worker is deployed.
+- Backend authentication and Frontend-to-Backend API routing are runtime-verified; the complete browser website remains unavailable until Frontend Static Assets are deployed.
 
 See [STAGING.md](STAGING.md) for the live resource IDs, deployment versions, exact blockers, and acceptance gates. Production D1 and Workers have not been modified during this Staging continuation.
 
@@ -87,14 +87,14 @@ fail-closed until refund/dispute policy is approved.
 
 A Worker-compatible backend source foundation now lives in `cloudflare/backend/`. It implements D1-backed registration/login, public-key discovery, authenticated offline-license lease issuance with atomic device-seat enforcement, allowlisted usage-event ingestion, and sanitized error reporting. It preserves the legacy scrypt password-hash format, EdDSA JWT shape, and offline-license envelope.
 
-The Backend Worker is not deployed or connected to production traffic. Authentication and protected routes fail closed until the declared Rate Limiting binding and the existing production Ed25519 key pair, key identifier, and key version are provisioned and verified. Payment checkout/webhooks and model catalog/manifests remain unimplemented because no payment provider or model-delivery contract has been approved. The browser `PlatformApiClient` now exposes explicit methods for usage events and sanitized error reports; application-level event call sites are not yet wired. See `cloudflare/backend/README.md` for exact gates and limitations.
+The Backend Worker is deployed only to isolated Staging. Staging authentication and protected routes are enabled with a Staging-specific Ed25519 key pair whose internal consistency and JWT issuance/verification have been runtime-verified. This does not establish compatibility with the Desktop application's trusted Root key or readiness of the original Production signing key. Payment checkout/webhooks and model catalog/manifests remain unimplemented because no payment provider or model-delivery contract has been approved. The browser `PlatformApiClient` now exposes explicit methods for usage events and sanitized error reports; application-level event call sites are not yet wired. See `cloudflare/backend/README.md` for exact gates and limitations.
 
 
 ## Frontend Worker source foundation
 
 Added `cloudflare/frontend/` as a static-assets Worker for the existing Vite `dist-cloudflare/` output. It routes same-origin `/platform-api/*` traffic through a Cloudflare service binding to `audiocode-backend`, preserves the browser API prefix, and applies COOP/COEP and baseline security headers.
 
-The Worker is not deployed. The Vite build must exist before publication, and the backend service must be deployed and have its required D1, Rate Limiting, and existing Ed25519 trust-root configuration first. See `cloudflare/frontend/README.md`.
+The Frontend Worker source is deployed only as a bootstrap in Staging; the repository's Static Assets Worker build is not yet deployed. The Vite build must exist before publication, and the backend service must be deployed and have its required D1, Rate Limiting, and Staging signing configuration first. See `cloudflare/frontend/README.md`.
 
 
 ### Local-only model build guard
@@ -189,3 +189,8 @@ The earlier bootstrap Worker deployment (`6ba71d51e2864d4abca68c3b67b60546`) has
 - Created a repository connection for this official repository only: `ca8a59ed-a956-48a4-9221-b63aca7e8518` (`github`, repo ID `1460497848`, owner ID `338238765`). No build trigger or build configuration was created.
 - The Workers Builds API requires a dedicated build token and its associated Cloudflare API token ID. The connected Cloudflare identity did not expose a token ID/secret, and GitHub Actions `CLOUDFLARE_API_TOKEN` is empty. No existing build token belonging to another application was reused; no broad account-level API token was created.
 - Therefore native Workers Builds cannot yet deploy the frontend without a dedicated, least-privilege deployment credential. The repository connection is present but inactive; no automatic builds are configured.
+
+
+## Live Staging verification — 2026-12-03
+
+See [STAGING.md](STAGING.md) for exact Worker version IDs, D1 state, runtime evidence, token permission requirements, and the remaining Frontend deployment blocker. The previous 2026-12-01 snapshot is historical; current Backend signing and API smoke checks now pass, while Frontend static asset serving remains HTTP 503.
