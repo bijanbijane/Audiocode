@@ -4,15 +4,17 @@
 
 - Worker: `audiocode-frontend-staging`
 - URL: `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`
-- Active version: `3cdfd04f-ab82-466c-8f81-988052f0d1be` (100% traffic).
-- Deployment ID: `456518f7-eb57-4a38-a30d-e907e53ecf3d`.
+- Active version: `688e8501-3d68-4347-8c27-da6ab54bbe6a` (100% traffic).
+- Deployment ID: `ee6422c3-12fb-459e-af38-b09e5dcf8f27`.
 - Both `ASSETS` and `BACKEND` bindings are active; the real Vite application
   and ONNX Runtime browser assets are deployed.
 - Root and Studio routes return HTTP 200. Chromium smoke verification confirms
   the Studio mounts its project title, transport deck, side dock, and canvas
   with Persian RTL and light theme; no page/console errors or failed requests.
-- The unauthenticated `/platform-api/api/v1/auth/me` guard still returns the
-  expected HTTP 401 through the Service Binding.
+- Direct `/api/v1/crypto/public-key` returns HTTP 200 through the Backend
+  binding; unauthenticated `/api/v1/auth/me` returns the expected HTTP 401.
+  Local-only `/api/shahab/runtime-status` returns a JSON 404 instead of the
+  SPA shell. `/platform-api/*` remains routed through the same Service Binding.
 - The repository Worker source in `src/index.ts` requires both `ASSETS` and
   `BACKEND`. `wrangler.staging.toml` binds `ASSETS` to
   `../../dist-cloudflare` and `BACKEND` to
@@ -24,12 +26,14 @@ Production Workers, domains, DNS, and routes have not been changed.
 
 - Serve the Vite application shell and static runtime assets from
   `dist-cloudflare/` using Workers Static Assets.
-- Route same-origin `/platform-api/*` requests through the `BACKEND` Service
-  Binding, preserving the public prefix.
+- Route same-origin `/platform-api/*` and direct `/api/*` requests through the
+  `BACKEND` Service Binding, preserving each public path. Unknown/local-only
+  API routes must return backend JSON 404 responses, never the SPA HTML shell.
 - Apply the source-level COOP/COEP, content-type, frame, and referrer headers.
   Live checks confirm these headers on the HTML shell, proxied API responses,
   and Worker-served WASM. The root and `/index.html` paths run Worker-first;
-  other static assets remain asset-first to avoid an invocation on every file.
+  `/api/*` is also Worker-first and routed to the backend. Other static assets
+  remain asset-first to avoid an invocation on every file.
 - Keep audio processing, project files, transcripts, and model weights local
   to the browser/desktop runtime. No user content or model weights belong in
   Cloudflare storage. R2 is out of scope.

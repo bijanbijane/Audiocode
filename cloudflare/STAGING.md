@@ -34,8 +34,8 @@ dated snapshots below are historical unless explicitly superseded.
 - Config: `cloudflare/frontend/wrangler.staging.toml`
 - Worker: `audiocode-frontend-staging`:
   `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`.
-- Active version: `3cdfd04f-ab82-466c-8f81-988052f0d1be` (100% traffic);
-  deployment ID: `456518f7-eb57-4a38-a30d-e907e53ecf3d`.
+- Active version: `688e8501-3d68-4347-8c27-da6ab54bbe6a` (100% traffic);
+  deployment ID: `ee6422c3-12fb-459e-af38-b09e5dcf8f27`.
 - Both `ASSETS` and `BACKEND` bindings are active. The Static Assets
   manifest contains the built Vite application and ONNX Runtime browser assets.
 - Live root and `/?view=studio` return HTTP 200. A real Chromium smoke test
@@ -47,8 +47,10 @@ dated snapshots below are historical unless explicitly superseded.
   the expected HTTP 401 through the Frontend `BACKEND` Service Binding.
 - HTML navigations, proxied API responses, and Worker-served WASM responses
   carry the configured COOP/COEP, frame, MIME-sniffing, and referrer headers.
-  `run_worker_first` explicitly includes `/` and `/index.html` so the
-  application shell passes through the Worker; other static files remain
+  `run_worker_first` explicitly includes `/`, `/index.html`, and `/api/*`.
+  The application shell passes through the Worker for security headers; all
+  direct API calls are routed to the Backend Worker so unknown/local-only APIs
+  return JSON 404 rather than the SPA shell. Other static files remain
   asset-first to avoid unnecessary Worker invocations.
 
 ## Build and deploy
@@ -293,9 +295,10 @@ These checks establish that the configured Staging Ed25519 key pair is internall
 - Deployment was performed manually using the authorized local Wrangler
   OAuth session. The merge candidate was not pushed to the PR branch at the
   time of this note.
-- The subsequent targeted routing correction added `/` and `/index.html`
-  to `assets.run_worker_first`, ensuring HTML responses receive the security
-  headers implemented by `cloudflare/frontend/src/index.ts`. This avoids
+- Targeted routing corrections added `/` and `/index.html` to
+  `assets.run_worker_first`, ensuring HTML responses receive the security
+  headers implemented by `cloudflare/frontend/src/index.ts`, and `/api/*` so
+  API requests never fall through to the SPA HTML response. This avoids
   routing every JS/CSS/image request through the Worker.
 - After the correction, root returned HTTP 200 with
   `Cross-Origin-Opener-Policy: same-origin`,
@@ -313,5 +316,11 @@ These checks establish that the configured Staging Ed25519 key pair is internall
   receives HTTP 403 for `GET /user/tokens` because it lacks API Tokens
   Read/Write. No unrelated token was reused and no token secret was created
   or exposed. Manual Wrangler deployment remains the verified Staging path.
-- No D1 writes, Production changes, DNS changes, routes, or secret changes
-  were made during this deployment.
+- Direct `/api/v1/crypto/public-key` now returns HTTP 200 from the Backend
+  Worker; unauthenticated `/api/v1/auth/me` returns the expected 401; local-only
+  `/api/shahab/runtime-status` returns JSON 404 instead of SPA HTML. Background
+  SHAHAB probes no longer overwrite active Studio action notices; the
+  transcript status remains explicitly “Local ASR Not Installed” when the
+  local companion is absent.
+- No D1 writes, Production changes, DNS changes, or secret changes were made
+  during this deployment.
