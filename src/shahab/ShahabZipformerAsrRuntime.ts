@@ -385,7 +385,9 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
           missingFiles.push(name);
           parts.push(`${name}:empty`);
         } else {
-          parts.push(`${name}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+          parts.push(
+            `${name}:${st.size}:${Math.trunc(st.mtimeMs)}:${Math.trunc(st.ctimeMs)}:${st.ino}`,
+          );
         }
       } catch {
         missingFiles.push(name);

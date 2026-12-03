@@ -931,7 +931,9 @@ export class SHAHABFrozenModelAdapter implements LocalAsrRuntimeAdapter {
           missingFiles.push(name);
           sigParts.push(`${name}:empty`);
         } else {
-          sigParts.push(`${name}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+          sigParts.push(
+            `${name}:${st.size}:${Math.trunc(st.mtimeMs)}:${Math.trunc(st.ctimeMs)}:${st.ino}`,
+          );
         }
       } catch {
         missingFiles.push(name);

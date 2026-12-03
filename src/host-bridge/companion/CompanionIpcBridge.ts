@@ -2,7 +2,7 @@
  * AVAPARDAZ — NATIVE PROCESSING COMPANION VERSIONED IPC SECURITY BRIDGE
  *
  * Compliant with AVP-ARCH-001 (Version 4.0) Sections 8.3, 8.5 & 15.2:
- * - Explicit versioned IPC protocol (`IPC_PROTOCOL_VERSION = '1.0.0'`)
+ * - Explicit versioned IPC protocol (`IPC_PROTOCOL_VERSION = '2.0.0'`)
  * - Component compatibility handshake (`panel_version`, `host_adapter_version`, `contract_version`)
  * - Loopback-only access control (`127.0.0.1` / `::1`) — rejects non-loopback callers
  * - Short-lived HMAC-SHA256 session tokens + nonce replay protection
@@ -18,9 +18,11 @@ import {
 } from '../audition/AuditionHostAdapter';
 import { CEP_TRANSCRIPT_SCHEMA_VERSION } from './CepTranscriptDto';
 
-export const COMPANION_IPC_PROTOCOL_VERSION = '1.0.0' as const;
+export const COMPANION_IPC_PROTOCOL_VERSION = '2.0.0' as const;
 export const MIN_SUPPORTED_PANEL_MAJOR = 1 as const;
 export const MIN_SUPPORTED_HOST_ADAPTER_MAJOR = 1 as const;
+export const COMPANION_HANDSHAKE_CLOCK_SKEW_MS = 60_000;
+export const COMPANION_HANDSHAKE_DOMAIN = 'audiocode-companion-handshake-v2';
 
 export interface CompanionHandshakeRequest {
   readonly ipc_protocol_version: string;
@@ -31,8 +33,10 @@ export interface CompanionHandshakeRequest {
   readonly expected_contract_version: string;
   readonly expected_asr_contract_version?: string;
   readonly expected_cep_transcript_schema_version?: string;
-  /** Stable, random client capability used only to reattach this installation across IPC sessions. */
-  readonly client_instance_id?: string;
+  readonly public_key_spki: string;
+  readonly signature: string;
+  readonly handshake_nonce: string;
+  readonly timestamp_ms: number;
 }
 
 export interface CompanionHandshakeResponse {
@@ -104,6 +108,134 @@ function parseMajorVersion(semver: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+export function decodeCanonicalBase64(value: unknown): Buffer | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length % 4 === 1) return null;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value)) return null;
+  const decoded = Buffer.from(value, 'base64');
+  if (decoded.length === 0) return null;
+  if (decoded.toString('base64') !== value) return null;
+  return decoded;
+}
+
+export function decodeHandshakeNonce(value: unknown): Buffer | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 43) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const paddingLength = (4 - (value.length % 4)) % 4;
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(paddingLength);
+  const decoded = Buffer.from(base64, 'base64');
+  if (decoded.length !== 32) return null;
+  if (decoded.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '') !== value) return null;
+  return decoded;
+}
+
+export function buildCompanionHandshakeCanonicalMessage(params: {
+  readonly hostId: string;
+  readonly hostVersion: string;
+  readonly panelVersion: string;
+  readonly hostAdapterVersion: string;
+  readonly expectedContractVersion: string;
+  readonly expectedAsrContractVersion: string;
+  readonly expectedCepTranscriptSchemaVersion: string;
+  readonly handshakeNonce: string;
+  readonly timestampMs: number;
+  readonly publicKeySpkiFingerprint: string;
+}): Buffer {
+  const fields: readonly unknown[] = [
+    COMPANION_HANDSHAKE_DOMAIN,
+    COMPANION_IPC_PROTOCOL_VERSION,
+    params.hostId,
+    params.hostVersion,
+    params.panelVersion,
+    params.hostAdapterVersion,
+    params.expectedContractVersion,
+    params.expectedAsrContractVersion,
+    params.expectedCepTranscriptSchemaVersion,
+    params.handshakeNonce,
+    params.timestampMs,
+    params.publicKeySpkiFingerprint,
+  ];
+  return Buffer.from(JSON.stringify(fields), 'utf8');
+}
+
+export function verifyCompanionHandshakeSignature(params: {
+  readonly publicKeySpki: unknown;
+  readonly signature: unknown;
+  readonly hostId: string;
+  readonly hostVersion: string;
+  readonly panelVersion: string;
+  readonly hostAdapterVersion: string;
+  readonly expectedContractVersion: string;
+  readonly expectedAsrContractVersion: string;
+  readonly expectedCepTranscriptSchemaVersion: string;
+  readonly handshakeNonce: unknown;
+  readonly timestampMs: unknown;
+}): { readonly ok: true; readonly fingerprint: string; readonly ownerId: string } |
+  { readonly ok: false; readonly code: string; readonly message: string } {
+  const spki = decodeCanonicalBase64(params.publicKeySpki);
+  if (!spki) return { ok: false, code: 'IPC_INVALID_PUBLIC_KEY', message: 'public_key_spki must be canonical base64-encoded SPKI DER.' };
+
+  let key: crypto.KeyObject;
+  try {
+    key = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  } catch {
+    return { ok: false, code: 'IPC_INVALID_PUBLIC_KEY', message: 'public_key_spki is not a valid SPKI public key.' };
+  }
+  const details = key.asymmetricKeyDetails;
+  if (key.asymmetricKeyType !== 'ec' || details?.namedCurve !== 'prime256v1') {
+    return { ok: false, code: 'IPC_UNSUPPORTED_PUBLIC_KEY', message: 'Only P-256 (prime256v1) ECDSA public keys are accepted.' };
+  }
+  let canonicalSpki: Buffer;
+  try {
+    canonicalSpki = key.export({ format: 'der', type: 'spki' }) as Buffer;
+  } catch {
+    return { ok: false, code: 'IPC_INVALID_PUBLIC_KEY', message: 'Unable to re-export public key as canonical SPKI DER.' };
+  }
+  if (!canonicalSpki.equals(spki)) {
+    return { ok: false, code: 'IPC_INVALID_PUBLIC_KEY', message: 'Submitted SPKI DER is not canonical.' };
+  }
+
+  if (typeof params.timestampMs !== 'number' || !Number.isFinite(params.timestampMs)) {
+    return { ok: false, code: 'IPC_INVALID_HANDSHAKE_TIMESTAMP', message: 'timestamp_ms must be a finite Unix timestamp.' };
+  }
+  if (Math.abs(Date.now() - params.timestampMs) > COMPANION_HANDSHAKE_CLOCK_SKEW_MS) {
+    return { ok: false, code: 'IPC_TIMESTAMP_OUT_OF_WINDOW', message: 'Handshake timestamp is outside the permitted 60-second window.' };
+  }
+  const nonce = decodeHandshakeNonce(params.handshakeNonce);
+  if (!nonce) return { ok: false, code: 'IPC_INVALID_HANDSHAKE_NONCE', message: 'handshake_nonce must be canonical base64url encoding of 32 bytes.' };
+  const signature = decodeCanonicalBase64(params.signature);
+  if (!signature || signature.length !== 64) {
+    return { ok: false, code: 'IPC_INVALID_HANDSHAKE_SIGNATURE', message: 'signature must be exactly 64 bytes in IEEE-P1363 encoding.' };
+  }
+
+  const fingerprint = crypto.createHash('sha256').update(canonicalSpki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId: params.hostId,
+    hostVersion: params.hostVersion,
+    panelVersion: params.panelVersion,
+    hostAdapterVersion: params.hostAdapterVersion,
+    expectedContractVersion: params.expectedContractVersion,
+    expectedAsrContractVersion: params.expectedAsrContractVersion,
+    expectedCepTranscriptSchemaVersion: params.expectedCepTranscriptSchemaVersion,
+    handshakeNonce: params.handshakeNonce as string,
+    timestampMs: params.timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  let valid = false;
+  try {
+    valid = crypto.verify('sha256', canonical, { key, dsaEncoding: 'ieee-p1363' }, signature);
+  } catch {
+    valid = false;
+  }
+  if (!valid) {
+    return { ok: false, code: 'IPC_INVALID_HANDSHAKE_SIGNATURE', message: 'ECDSA P-256 handshake signature verification failed.' };
+  }
+  return {
+    ok: true,
+    fingerprint,
+    ownerId: `host:${params.hostId}:p256:${fingerprint}`,
+  };
+}
+
 export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null): boolean {
   if (!remoteAddress) return false;
   const normalized = remoteAddress.trim().toLowerCase();
@@ -131,12 +263,22 @@ export class CompanionIpcBridge {
   private readonly sessions = new Map<string, ActiveCompanionSession>();
   private readonly sessionTtlMs: number;
   private readonly maxSessions: number;
+  private readonly handshakeReplayEntries = new Map<string, number>();
+  private readonly handshakeReplayTtlMs: number;
+  private readonly handshakeReplayCapacity: number;
 
-  constructor(options?: { readonly sessionTtlMs?: number; readonly maxSessions?: number }) {
+  constructor(options?: {
+    readonly sessionTtlMs?: number;
+    readonly maxSessions?: number;
+    readonly handshakeReplayTtlMs?: number;
+    readonly handshakeReplayCapacity?: number;
+  }) {
     // Ephemeral runtime secret — never stored in distributed plugin bundles (Section 15.3)
     this.processSecret = crypto.randomBytes(32);
     this.sessionTtlMs = Math.max(30_000, options?.sessionTtlMs ?? 30 * 60 * 1000);
     this.maxSessions = Math.max(16, Math.min(5000, options?.maxSessions ?? 1000));
+    this.handshakeReplayTtlMs = Math.max(60_000, options?.handshakeReplayTtlMs ?? 5 * 60 * 1000);
+    this.handshakeReplayCapacity = Math.max(16, Math.min(10_000, options?.handshakeReplayCapacity ?? 2000));
   }
 
   private sweepExpiredSessions(nowMs = Date.now()): void {
@@ -150,6 +292,18 @@ export class CompanionIpcBridge {
       if (!oldest) break;
       this.sessions.delete(oldest);
     }
+  }
+
+  private acceptHandshakeReplay(fingerprint: string, nonce: Buffer, nowMs: number): boolean {
+    for (const [key, expiresAtMs] of this.handshakeReplayEntries.entries()) {
+      if (expiresAtMs <= nowMs) this.handshakeReplayEntries.delete(key);
+    }
+    const nonceText = nonce.toString('base64');
+    const key = `${fingerprint}:${nonceText}`;
+    if (this.handshakeReplayEntries.has(key)) return false;
+    if (this.handshakeReplayEntries.size >= this.handshakeReplayCapacity) return false;
+    this.handshakeReplayEntries.set(key, nowMs + this.handshakeReplayTtlMs);
+    return true;
   }
 
   public handshake(
@@ -193,12 +347,6 @@ export class CompanionIpcBridge {
     }
 
     const reasons: string[] = [];
-    if (
-      req.client_instance_id !== undefined &&
-      (typeof req.client_instance_id !== 'string' || !/^[a-f0-9]{64}$/i.test(req.client_instance_id))
-    ) {
-      reasons.push('Invalid client_instance_id: expected 64 hexadecimal characters.');
-    }
     if (!['adobe-audition', 'premiere-pro', 'davinci-resolve', 'cli-test'].includes(req.host_id)) {
       reasons.push(`Unsupported host_id "${String(req.host_id)}".`);
     }
@@ -255,6 +403,54 @@ export class CompanionIpcBridge {
       };
     }
 
+    const verified = verifyCompanionHandshakeSignature({
+      publicKeySpki: req.public_key_spki,
+      signature: req.signature,
+      hostId: req.host_id,
+      hostVersion: req.host_version,
+      panelVersion: req.panel_version,
+      hostAdapterVersion: req.host_adapter_version,
+      expectedContractVersion: req.expected_contract_version,
+      expectedAsrContractVersion: req.expected_asr_contract_version ?? '',
+      expectedCepTranscriptSchemaVersion: req.expected_cep_transcript_schema_version ?? '',
+      handshakeNonce: req.handshake_nonce,
+      timestampMs: req.timestamp_ms,
+    });
+    if (!verified.ok) {
+      return {
+        statusCode: 401,
+        body: Object.freeze({
+          compatible: false,
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+          companion_contract_version: CANONICAL_CONTRACT_VERSION,
+          asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+          cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
+          session_id: null,
+          session_token: null,
+          expires_at: null,
+          incompatibility_reasons: Object.freeze([`${verified.code}: ${verified.message}`]),
+        }),
+      };
+    }
+
+    const nonce = decodeHandshakeNonce(req.handshake_nonce);
+    if (!nonce || !this.acceptHandshakeReplay(verified.fingerprint, nonce, Date.now())) {
+      return {
+        statusCode: 409,
+        body: Object.freeze({
+          compatible: false,
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+          companion_contract_version: CANONICAL_CONTRACT_VERSION,
+          asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+          cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
+          session_id: null,
+          session_token: null,
+          expires_at: null,
+          incompatibility_reasons: Object.freeze(['IPC_HANDSHAKE_REPLAY_OR_CACHE_FULL: Handshake nonce is replayed or the replay cache cannot safely accept a new entry.']),
+        }),
+      };
+    }
+
     const nowMs = Date.now();
     this.sweepExpiredSessions(nowMs);
     const sessionId = `ipc_${crypto.randomBytes(6).toString('hex')}`;
@@ -263,9 +459,7 @@ export class CompanionIpcBridge {
 
     this.sessions.set(sessionId, {
       sessionId,
-      ownerId: req.client_instance_id
-        ? `client:${req.host_id}:${req.client_instance_id.toLowerCase()}`
-        : `session:${sessionId}`,
+      ownerId: verified.ownerId,
       hostId: req.host_id,
       expiresAtMs,
       seenNonces: new Map<string, number>(),

@@ -43,10 +43,48 @@ import {
   buildStreamingWavHeader,
   parseWavHeaderFromInitialBytes,
 } from '../CompanionAudioTransfer';
-import { COMPANION_IPC_PROTOCOL_VERSION } from '../CompanionIpcBridge';
+import {
+  COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
+} from '../CompanionIpcBridge';
 import { LocalCompanionService } from '../LocalCompanionService';
 import type { LocalNeuralTranscriptionResult } from '../../../asr-core/LocalSherpaNeuralEngine';
 import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
+
+function makeSignedHandshake() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const fingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId: 'adobe-audition',
+    hostVersion: '24.0',
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: '2.0.0',
+    expectedCepTranscriptSchemaVersion: '1.0.0',
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'adobe-audition',
+    host_version: '24.0',
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    expected_asr_contract_version: '2.0.0',
+    expected_cep_transcript_schema_version: '1.0.0',
+    public_key_spki: spki.toString('base64'),
+    signature: signature.toString('base64'),
+    handshake_nonce: nonce,
+    timestamp_ms: timestampMs,
+  };
+}
 
 export interface Phase1BBenchmarkRow {
   readonly label: '10-minute' | '30-minute' | '60-minute';
@@ -665,16 +703,7 @@ test('Scenario 16: Real drain backpressure verification, RF64 (>4 GiB) header bu
       const hsResp = await fetch(`${baseUrl}/handshake`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-          host_id: 'adobe-audition',
-          host_version: '24.0',
-          panel_version: '1.0.0',
-          host_adapter_version: '1.0.0',
-          expected_contract_version: CANONICAL_CONTRACT_VERSION,
-          expected_asr_contract_version: '2.0.0',
-          expected_cep_transcript_schema_version: '1.0.0',
-        }),
+        body: JSON.stringify(makeSignedHandshake()),
       });
       const hsData = (await hsResp.json()) as {
         compatible: boolean;

@@ -13,7 +13,11 @@
  *   3. Authenticated Handshake & IPC Probe (`POST {endpoint}/handshake` + `POST {endpoint}/ipc`)
  */
 
-import type { CompanionHealthResponse } from './CompanionWebClient';
+import {
+  CompanionWebCryptographicIdentity,
+  COMPANION_WEB_IPC_PROTOCOL_VERSION,
+  type CompanionHealthResponse,
+} from './CompanionWebClient';
 
 export const DEFAULT_COMPANION_ENDPOINT = '/api/v2/companion';
 export const STANDALONE_COMPANION_ENDPOINT = 'http://127.0.0.1:47291/api/v2/companion';
@@ -404,17 +408,28 @@ export async function runCompanionConnectionDiagnostic(options: {
     // Stage 3: POST {baseUrl}/handshake + POST {baseUrl}/ipc (CAPABILITY_LIST)
     const ipcStart = nowMs();
     try {
+      const identity = new CompanionWebCryptographicIdentity();
+      const handshakeIdentity = await identity.signHandshake({
+        hostId: 'cli-test',
+        hostVersion: 'web-diagnostic-1.0.0',
+        panelVersion: '1.0.0',
+        hostAdapterVersion: '1.0.0',
+        expectedContractVersion: '2.0.0',
+        expectedAsrContractVersion: '',
+        expectedCepTranscriptSchemaVersion: '',
+      });
       const hsResp = await fetchFn(`${baseUrl}/handshake`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: timeoutController.signal,
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_WEB_IPC_PROTOCOL_VERSION,
           host_id: 'cli-test',
           host_version: 'web-diagnostic-1.0.0',
           panel_version: '1.0.0',
           host_adapter_version: '1.0.0',
           expected_contract_version: '2.0.0',
+          ...handshakeIdentity,
         }),
       });
       const parsedHs = await safeParseJsonBody<{
@@ -475,7 +490,7 @@ export async function runCompanionConnectionDiagnostic(options: {
         },
         signal: timeoutController.signal,
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_WEB_IPC_PROTOCOL_VERSION,
           session_id: parsedHs.data.session_id,
           nonce: createProbeNonce(),
           timestamp_ms: Date.now(),

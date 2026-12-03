@@ -4,15 +4,64 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import express from 'express';
 import { LocalCompanionService } from '../LocalCompanionService';
-import { COMPANION_IPC_PROTOCOL_VERSION } from '../CompanionIpcBridge';
+import {
+  COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
+} from '../CompanionIpcBridge';
 import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
 import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../../../asr-core/AsrContractVersion';
 import type {
   LocalNeuralTranscriptionResult,
   LocalSherpaNeuralEngine,
 } from '../../../asr-core/LocalSherpaNeuralEngine';
+
+const signedHandshakeKeyPairs = new Map<string, crypto.KeyPairKeyObjectResult>();
+
+function makeSignedHandshake(hostId: 'adobe-audition' | 'cli-test', hostVersion: string, identityKey?: string) {
+  const cacheKey = `${hostId}:${identityKey ?? 'ephemeral'}`;
+  let pair = signedHandshakeKeyPairs.get(cacheKey);
+  if (!pair) {
+    pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    signedHandshakeKeyPairs.set(cacheKey, pair);
+  }
+  const { privateKey, publicKey } = pair;
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const fingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId,
+    hostVersion,
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: hostId === 'adobe-audition' ? AVAPARDAZ_ASR_CONTRACT_VERSION : '',
+    expectedCepTranscriptSchemaVersion: hostId === 'adobe-audition' ? '1.0.0' : '',
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: hostId,
+    host_version: hostVersion,
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    ...(hostId === 'adobe-audition' ? {
+      expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+      expected_cep_transcript_schema_version: '1.0.0',
+    } : {}),
+    public_key_spki: spki.toString('base64'),
+    signature: signature.toString('base64'),
+    handshake_nonce: nonce,
+    timestamp_ms: timestampMs,
+  };
+}
 
 const FIXTURE_RESULT: LocalNeuralTranscriptionResult = {
   modelId: 'fixture-model',
@@ -126,19 +175,12 @@ test('Companion HTTP IPC returns CEP DTO only to Audition and preserves canonica
 
   const handshake = async (hostId: 'adobe-audition' | 'cli-test', clientInstanceId?: string) => {
     const audition = hostId === 'adobe-audition';
-    const response = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: hostId,
-      ...(clientInstanceId ? { client_instance_id: clientInstanceId } : {}),
-      host_version: '24.0',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      ...(audition ? {
-        expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
-        expected_cep_transcript_schema_version: '1.0.0',
-      } : {}),
-    });
+    const response = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      makeSignedHandshake(hostId, audition ? '24.0' : 'web-1.0.0', clientInstanceId),
+    );
     assert.equal(response.status, 200);
     return response.json;
   };
@@ -160,19 +202,17 @@ test('Companion HTTP IPC returns CEP DTO only to Audition and preserves canonica
   }, { Authorization: `Bearer ${session.session_token}` });
 
   try {
-    const invalidClientIdentity = await httpJson(port, 'POST', '/api/v2/companion/handshake', {
-      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-      host_id: 'adobe-audition',
-      client_instance_id: 'not-a-secure-client-identity',
-      host_version: '24.0',
-      panel_version: '1.0.0',
-      host_adapter_version: '1.0.0',
-      expected_contract_version: CANONICAL_CONTRACT_VERSION,
-      expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
-      expected_cep_transcript_schema_version: '1.0.0',
-    });
-    assert.equal(invalidClientIdentity.status, 409);
-    assert.ok(invalidClientIdentity.json.incompatibility_reasons.some((reason: string) => reason.includes('client_instance_id')));
+    const oldIdentityField = await httpJson(
+      port,
+      'POST',
+      '/api/v2/companion/handshake',
+      {
+        ...makeSignedHandshake('adobe-audition', '24.0'),
+        client_instance_id: 'not-a-secure-client-identity',
+      },
+    );
+    assert.equal(oldIdentityField.status, 200);
+    assert.ok(oldIdentityField.json.session_id);
 
     const auditionClientInstanceId = 'a'.repeat(64);
     const auditionSession = await handshake('adobe-audition', auditionClientInstanceId);

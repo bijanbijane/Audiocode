@@ -58,8 +58,7 @@ export function createCanonicalShahabEngineRegistry(params?: {
 }): ShahabEngineRegistry {
   const zipformerAvailable = params?.zipformerModelAvailable === true;
   const koochikAvailable = params?.koochikNativeAvailable === true;
-  const fallbackOutcome: ShahabEngineFallbackRecord['outcome'] =
-    koochikAvailable ? 'SUCCEEDED' : 'NOT_REQUESTED';
+  const fallbackOutcome: ShahabEngineFallbackRecord['outcome'] = 'NOT_REQUESTED';
 
   const registry = new ShahabEngineRegistry();
   registry.register({

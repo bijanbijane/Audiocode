@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   ShahabEngineRegistry,
   createCanonicalShahabEngineRegistry,
 } from './ShahabEngineRegistry';
 import { projectCoreBpeTokensToTimedWords } from './core/ShahabCoreEngine';
+import { SHAHABFrozenModelAdapter } from './ShahabZipformerEngine';
 
 test('canonical SHAHAB registry exposes identities and experimental Zipformer status', () => {
   const registry = createCanonicalShahabEngineRegistry({
@@ -18,6 +23,7 @@ test('canonical SHAHAB registry exposes identities and experimental Zipformer st
   assert.equal(zipformer.executionStatus, 'MODEL_NOT_AVAILABLE');
   assert.equal(zipformer.fallbackPolicy, 'ZIPFORMER_EXPERIMENTAL_ONLY');
   assert.equal(zipformer.fallback.destination, 'SHAHAB_KOOCHIK_CTC');
+  assert.equal(zipformer.fallback.outcome, 'NOT_REQUESTED');
 
   const koochik = registry.get(
     'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
@@ -79,4 +85,44 @@ test('SHAHAB core never fabricates word timings without matching emission timest
   });
   assert.equal(valid.length, 2);
   assert.ok(valid.every((word) => word.startSec >= 3 && word.endSec <= 5));
+});
+
+test('SHAHAB model integrity cache invalidates same-size tampering with restored mtime', () => {
+  const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-integrity-cache-'));
+  try {
+    const originals = {
+      'encoder.int8.onnx': 'ENCODER!',
+      'decoder.int8.onnx': 'DECODER!',
+      'joiner.int8.onnx': 'JOINER!!',
+      'tokens.txt': 'TOKENS!!',
+    } as const;
+
+    for (const [fileName, content] of Object.entries(originals)) {
+      fs.writeFileSync(path.join(modelDir, fileName), content);
+    }
+    const hash = (content: string) =>
+      crypto.createHash('sha256').update(content).digest('hex');
+    const adapter = new SHAHABFrozenModelAdapter({
+      modelDir,
+      expectedHashes: {
+        encoder: hash(originals['encoder.int8.onnx']),
+        decoder: hash(originals['decoder.int8.onnx']),
+        joiner: hash(originals['joiner.int8.onnx']),
+        tokens: hash(originals['tokens.txt']),
+      },
+    });
+
+    assert.equal(adapter.inspectModelIntegrityCached().available, true);
+
+    const encoderPath = path.join(modelDir, 'encoder.int8.onnx');
+    const originalStat = fs.statSync(encoderPath);
+    fs.writeFileSync(encoderPath, 'TAMPERED');
+    fs.utimesSync(encoderPath, originalStat.atime, originalStat.mtime);
+
+    const probe = adapter.inspectModelIntegrityCached();
+    assert.equal(probe.available, false);
+    assert.ok(probe.mismatches.some((entry) => entry.includes('encoder.int8.onnx')));
+  } finally {
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  }
 });
