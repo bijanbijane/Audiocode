@@ -33,6 +33,7 @@ import {
   evaluateModelRuntimeCompatibility,
   PERSIAN_NORMALIZATION_CONTRACT_VERSION,
   validateCanonicalModelManifest,
+  type ModelCompatibilityReport,
 } from '../lifecycle/CanonicalModelProvenance';
 import { LocalModelLifecycleManager } from '../lifecycle/LocalModelLifecycleManager';
 import { ModelLifecycleStateMachine } from '../lifecycle/ModelLifecycleStateMachine';
@@ -169,7 +170,7 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
 
   public async validateModel(descriptor: AsrModelLoadDescriptor): Promise<AsrModelValidationReport> {
     const errors: string[] = [];
-    let compatibility = null;
+    let compatibility: ModelCompatibilityReport | null = null;
     let integrityVerified = false;
 
     if (!/^[a-f0-9]{64}$/i.test(descriptor.verifiedSha256Hex)) {

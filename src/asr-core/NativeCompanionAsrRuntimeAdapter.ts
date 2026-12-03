@@ -30,6 +30,7 @@ import {
   evaluateModelRuntimeCompatibility,
   PERSIAN_NORMALIZATION_CONTRACT_VERSION,
   validateCanonicalModelManifest,
+  type ModelCompatibilityReport,
 } from '../lifecycle/CanonicalModelProvenance';
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
 import type { NativeCompanionTransport } from './NativeCompanionTransport';
@@ -145,7 +146,7 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
       errors.push('Invalid SHA-256 hex digest for native model descriptor.');
     }
 
-    let compatibility = null;
+    let compatibility: ModelCompatibilityReport | null = null;
     if (descriptor.manifest) {
       const mCheck = validateCanonicalModelManifest(descriptor.manifest);
       if (!mCheck.valid) errors.push(...mCheck.errors);
@@ -272,9 +273,9 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
                 runtimeTarget: this.runtimeTarget,
                 stage: 'INFERRING',
                 percent: prog.percent,
-                currentChunk: prog.currentChunk,
-                totalChunks: prog.totalChunks,
-                elapsedMs: prog.elapsedMs,
+                currentChunk: prog.currentChunk ?? 0,
+                totalChunks: prog.totalChunks ?? 1,
+                elapsedMs: prog.elapsedMs ?? 0,
                 messageFa: `استنتاج محلی Native Companion (${prog.percent}٪)...`,
               });
             },

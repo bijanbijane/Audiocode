@@ -107,7 +107,7 @@ export interface LocalNeuralSegment {
 export interface LocalNeuralTranscriptionRequest {
   readonly modelId?: string;
   readonly languageHint?: 'fa' | 'en' | 'fa-en' | 'auto';
-  readonly audioBytes?: Buffer;
+  readonly audioBytes?: Buffer | Uint8Array;
   readonly audioFilePath?: string;
   readonly filename?: string;
   readonly maxChunkDurationSec?: number;
@@ -119,10 +119,12 @@ export interface LocalNeuralTranscriptionRequest {
   readonly onIngestionLifecycleState?: (state: NativeAsrIngestionLifecycleState) => void;
   readonly onProgress?: (progress: {
     readonly percent: number;
-    readonly currentChunk: number;
-    readonly totalChunks: number;
-    readonly elapsedMs: number;
-    readonly partialText: string;
+    readonly stage: string;
+    readonly currentChunk?: number;
+    readonly totalChunks?: number;
+    readonly elapsedMs?: number;
+    readonly partialText?: string;
+    readonly message?: string;
   }) => void;
 }
 
@@ -1749,7 +1751,12 @@ export class LocalSherpaNeuralEngine {
     // Phase 1C-A: File-backed streaming canonical ingestion (zero full-file fs.readFileSync or full-file Float32Array)
     const canonicalSource = await createStreamingCanonicalAudioSource({
       audioFilePath: hasAudioFilePath ? request.audioFilePath : undefined,
-      audioBytes: hasAudioBytes ? request.audioBytes : undefined,
+      audioBytes:
+        hasAudioBytes && request.audioBytes
+          ? Buffer.isBuffer(request.audioBytes)
+            ? request.audioBytes
+            : Buffer.from(request.audioBytes)
+          : undefined,
       filename: request.filename ?? (request.audioFilePath ? path.basename(request.audioFilePath) : 'audio.wav'),
       stagingRootDir: request.canonicalStagingDir,
       signal: request.signal,
@@ -1844,6 +1851,7 @@ export class LocalSherpaNeuralEngine {
         const pct = Math.min(100, Math.round(((index + 1) / ranges.length) * 100));
         request.onProgress?.({
           percent: pct,
+          stage: 'INFERRING',
           currentChunk: index + 1,
           totalChunks: ranges.length,
           elapsedMs: Math.round(performance.now() - t0),

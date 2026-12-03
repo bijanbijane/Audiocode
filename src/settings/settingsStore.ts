@@ -1,43 +1,26 @@
-/**
- * AVAPARDAZ — Unified Global Settings & Personalization Store (Phase 08)
- *
- * Strictly separates:
- * 1. Global User Preferences (persisted in localStorage under 'avapardaz_settings_v1')
- * 2. Project Preferences (stored per-project inside IndexedDB project records)
- * 3. Session UI State (ephemeral React state — never persisted as global settings)
- */
+import type { WorkflowLocale } from '../workflow/StudioWorkflowController';
 
-import {
-  MotionPreference,
-  StorageLike,
-  THEME_STORAGE_KEY,
-  ThemeChoice,
-  TranscriptFontScale,
-  isValidThemeChoice,
-  saveStoredThemeChoice,
-} from '../utils/themePreference';
-
-export const SETTINGS_STORAGE_KEY = 'avapardaz_settings_v1';
 export const SETTINGS_SCHEMA_VERSION = 1 as const;
+const SETTINGS_STORAGE_KEY = 'avapardaz_global_settings_v1';
+const THEME_KEY = 'avapardaz_theme_v1';
 
-export type SettingsCategoryKey =
-  | 'appearance'
-  | 'language'
-  | 'workspace'
-  | 'playback'
-  | 'suggestions'
-  | 'exportDefaults'
-  | 'shortcuts'
-  | 'accessibility'
-  | 'storage';
+export type SupportedPlaybackRate = 0.75 | 1 | 1.25 | 1.5 | 2;
+export const SUPPORTED_PLAYBACK_RATES: readonly SupportedPlaybackRate[] = [0.75, 1, 1.25, 1.5, 2];
 
-export type SupportedPlaybackRate = 0.5 | 0.75 | 1.0 | 1.25 | 1.5 | 2.0;
-export type ExportDefaultFormat = 'WAV_PCM16' | 'WAV_PCM24' | 'WAV_FLOAT32' | 'RF64_PCM24';
-export type ExportDefaultSampleRate = 16000 | 44100 | 48000;
-export type SuggestionSortOrder = 'time' | 'category' | 'confidence' | 'order';
 export type SuggestionCategoryFilter = 'all' | 'filler' | 'pause' | 'repetition' | 'breath';
+export type SuggestionSortOrder = 'time' | 'confidence' | 'duration' | 'category' | 'order';
+export type ExportDefaultFormat =
+  | 'wav-float32'
+  | 'wav-pcm24'
+  | 'wav-pcm16'
+  | 'WAV_FLOAT32'
+  | 'WAV_PCM24'
+  | 'WAV_PCM16'
+  | 'RF64_PCM24'
+  | 'RF64_FLOAT32';
 export type WorkspaceDensity = 'comfortable' | 'compact';
-export type WorkspaceInspectorSide = 'auto' | 'left' | 'right';
+export type WorkspaceInspectorSide = 'auto' | 'right' | 'left';
+export type TranscriptFontScale = 'sm' | 'md' | 'lg' | number;
 
 export interface KeyboardShortcutMap {
   playPause: string;
@@ -52,456 +35,236 @@ export interface KeyboardShortcutMap {
 }
 
 export interface GlobalSettingsV1 {
-  schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
+  schemaVersion: number;
   appearance: {
-    theme: ThemeChoice;
+    theme: 'light' | 'dark' | 'system';
     showWaveformGrid: boolean;
   };
   language: {
-    locale: 'fa' | 'en';
-    timecodeFormat: 'mm:ss.ms' | 'hh:mm:ss';
+    locale: WorkflowLocale;
     persianDigits: boolean;
+    timecodeFormat: 'mm:ss.ms' | 'hh:mm:ss';
   };
   workspace: {
-    showSuggestionsPanel: boolean;
-    showFilesPanel: boolean;
-    inspectorSide: WorkspaceInspectorSide;
     density: WorkspaceDensity;
     transcriptFontScale: TranscriptFontScale;
+    showSuggestionsPanel: boolean;
+    showFilesPanel: boolean;
     showTimelineRuler: boolean;
     showTimelineMarkers: boolean;
     showEditRegions: boolean;
+    inspectorSide: WorkspaceInspectorSide;
     resetZoomOnProjectOpen: boolean;
   };
   playback: {
     defaultRate: SupportedPlaybackRate;
-    seekStepSec: 1 | 5 | 10;
-    contextBeforeSec: 0.5 | 1 | 1.5 | 2;
-    contextAfterSec: 0.5 | 1 | 1.5 | 2;
-    stopAtPreviewEnd: boolean;
+    seekStepSec: number;
     loopEnabledByDefault: boolean;
+    contextBeforeSec: number;
+    contextAfterSec: number;
+    stopAtPreviewEnd: boolean;
   };
   suggestions: {
     defaultCategory: SuggestionCategoryFilter;
     defaultSort: SuggestionSortOrder;
+    showContextTranscript: boolean;
+    confirmBeforeApply: boolean;
     autoExpandDetails: boolean;
     focusNextAfterReview: boolean;
-    confirmBeforeApply: boolean;
-    showContextTranscript: boolean;
   };
   exportDefaults: {
     format: ExportDefaultFormat;
-    sampleRate: ExportDefaultSampleRate | 'source';
+    sampleRate: 'source' | 16000 | 44100 | 48000;
     defaultCrossfadeMs: 0 | 5 | 10 | 15;
     filenamePrefix: string;
   };
   shortcuts: KeyboardShortcutMap;
   accessibility: {
-    fontScale: TranscriptFontScale;
-    motion: MotionPreference;
+    fontScale?: TranscriptFontScale;
+    motion: 'system' | 'normal' | 'reduced' | 'full';
     highContrast: boolean;
   };
   storage: {
     autoSaveProjectEdits: boolean;
+    autosaveIntervalSec: number;
+    keepBackupsCount: number;
   };
 }
 
-export const SUPPORTED_PLAYBACK_RATES: readonly SupportedPlaybackRate[] = [
-  0.5, 0.75, 1.0, 1.25, 1.5, 2.0,
-];
-
-export const DEFAULT_SHORTCUTS: Readonly<KeyboardShortcutMap> = Object.freeze({
-  playPause: 'Space',
-  seekBackward: 'ArrowLeft',
-  seekForward: 'ArrowRight',
-  toggleLoop: 'KeyL',
-  undo: 'Mod+KeyZ',
-  redo: 'Mod+Shift+KeyZ',
-  clearSelection: 'Escape',
-  openExport: 'Mod+KeyE',
-  openSettings: 'Mod+Comma',
-});
+export type SettingsCategoryKey =
+  | 'appearance'
+  | 'language'
+  | 'workspace'
+  | 'playback'
+  | 'suggestions'
+  | 'exportDefaults'
+  | 'shortcuts'
+  | 'accessibility'
+  | 'storage';
 
 export function createDefaultGlobalSettings(): GlobalSettingsV1 {
   return {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     appearance: {
-      theme: 'light',
+      theme: 'dark',
       showWaveformGrid: true,
     },
     language: {
       locale: 'fa',
-      timecodeFormat: 'mm:ss.ms',
       persianDigits: false,
+      timecodeFormat: 'mm:ss.ms',
     },
     workspace: {
-      showSuggestionsPanel: true,
-      showFilesPanel: true,
-      inspectorSide: 'auto',
       density: 'comfortable',
       transcriptFontScale: 'md',
+      showSuggestionsPanel: true,
+      showFilesPanel: true,
       showTimelineRuler: true,
       showTimelineMarkers: true,
       showEditRegions: true,
-      resetZoomOnProjectOpen: true,
+      inspectorSide: 'auto',
+      resetZoomOnProjectOpen: false,
     },
     playback: {
-      defaultRate: 1.0,
+      defaultRate: 1,
       seekStepSec: 5,
-      contextBeforeSec: 1,
-      contextAfterSec: 1,
-      stopAtPreviewEnd: true,
       loopEnabledByDefault: false,
+      contextBeforeSec: 2,
+      contextAfterSec: 2,
+      stopAtPreviewEnd: true,
     },
     suggestions: {
       defaultCategory: 'all',
       defaultSort: 'time',
+      showContextTranscript: true,
+      confirmBeforeApply: false,
       autoExpandDetails: false,
       focusNextAfterReview: true,
-      confirmBeforeApply: true,
-      showContextTranscript: true,
     },
     exportDefaults: {
-      format: 'WAV_PCM16',
+      format: 'WAV_FLOAT32',
       sampleRate: 'source',
       defaultCrossfadeMs: 10,
-      filenamePrefix: '',
+      filenamePrefix: 'avapardaz',
     },
-    shortcuts: { ...DEFAULT_SHORTCUTS },
+    shortcuts: {
+      playPause: 'Space',
+      seekBackward: 'ArrowLeft',
+      seekForward: 'ArrowRight',
+      toggleLoop: 'L',
+      undo: 'Ctrl+Z',
+      redo: 'Ctrl+Shift+Z',
+      clearSelection: 'Escape',
+      openExport: 'Ctrl+E',
+      openSettings: 'Ctrl+,',
+    },
     accessibility: {
       fontScale: 'md',
-      motion: 'normal',
+      motion: 'system',
       highContrast: false,
     },
     storage: {
       autoSaveProjectEdits: true,
+      autosaveIntervalSec: 15,
+      keepBackupsCount: 5,
     },
   };
 }
 
-const VALID_FONT_SCALES = new Set<TranscriptFontScale>(['sm', 'md', 'lg']);
-const VALID_EXPORT_FORMATS = new Set<ExportDefaultFormat>([
-  'WAV_PCM16',
-  'WAV_PCM24',
-  'WAV_FLOAT32',
-  'RF64_PCM24',
-]);
-const VALID_SAMPLE_RATES = new Set<number | string>(['source', 16000, 44100, 48000]);
-const VALID_SEEK_STEPS = new Set<number>([1, 5, 10]);
-const VALID_CONTEXT_SECS = new Set<number>([0.5, 1, 1.5, 2]);
-const VALID_CROSSFADES = new Set<number>([0, 5, 10, 15]);
-const VALID_SUGGESTION_CATS = new Set<SuggestionCategoryFilter>([
-  'all',
-  'filler',
-  'pause',
-  'repetition',
-  'breath',
-]);
-const VALID_SUGGESTION_SORTS = new Set<SuggestionSortOrder>([
-  'time',
-  'category',
-  'confidence',
-  'order',
-]);
-
-const RESERVED_BROWSER_SHORTCUTS = new Set<string>([
-  'Mod+KeyR',
-  'Mod+KeyW',
-  'Mod+KeyT',
-  'Mod+KeyN',
-  'Mod+KeyQ',
-  'F5',
-  'F12',
-]);
-
-export function validateShortcutBinding(
-  action: keyof KeyboardShortcutMap,
-  binding: string,
-  currentMap: KeyboardShortcutMap,
-): { valid: boolean; reason?: string } {
-  const trimmed = binding.trim();
-  if (!trimmed || trimmed.length > 32) {
-    return { valid: false, reason: 'EMPTY_OR_TOO_LONG' };
-  }
-  if (RESERVED_BROWSER_SHORTCUTS.has(trimmed)) {
-    return { valid: false, reason: 'BROWSER_RESERVED' };
-  }
-  for (const [key, val] of Object.entries(currentMap)) {
-    if (key !== action && val === trimmed) {
-      return { valid: false, reason: `CONFLICT:${key}` };
-    }
-  }
-  return { valid: true };
-}
-
-/**
- * Validates and migrates any stored settings object (including legacy v0 / missing fields)
- * into a safe, complete GlobalSettingsV1 object without throwing.
- */
-export function migrateAndValidateSettings(
-  raw: unknown,
-  legacyThemeRaw?: string | null,
-): { settings: GlobalSettingsV1; migrated: boolean; warnings: string[] } {
+export function loadGlobalSettings(): GlobalSettingsV1 {
   const defaults = createDefaultGlobalSettings();
-  const warnings: string[] = [];
-  let migrated = false;
-
-  if (!raw || typeof raw !== 'object') {
-    if (isValidThemeChoice(legacyThemeRaw)) {
-      defaults.appearance.theme = legacyThemeRaw;
-      migrated = true;
-    }
-    return { settings: defaults, migrated, warnings };
-  }
-
-  const obj = raw as Record<string, unknown>;
-  if (obj.schemaVersion !== SETTINGS_SCHEMA_VERSION) {
-    migrated = true;
-  }
-
-  const app = (obj.appearance as Record<string, unknown> | undefined) ?? {};
-  const lang = (obj.language as Record<string, unknown> | undefined) ?? {};
-  const ws = (obj.workspace as Record<string, unknown> | undefined) ?? {};
-  const pb = (obj.playback as Record<string, unknown> | undefined) ?? {};
-  const sug = (obj.suggestions as Record<string, unknown> | undefined) ?? {};
-  const exp = (obj.exportDefaults as Record<string, unknown> | undefined) ?? {};
-  const sc = (obj.shortcuts as Record<string, unknown> | undefined) ?? {};
-  const a11y = (obj.accessibility as Record<string, unknown> | undefined) ?? {};
-  const st = (obj.storage as Record<string, unknown> | undefined) ?? {};
-
-  const theme = isValidThemeChoice(app.theme)
-    ? app.theme
-    : isValidThemeChoice(legacyThemeRaw)
-      ? legacyThemeRaw
-      : defaults.appearance.theme;
-  if (app.theme !== undefined && !isValidThemeChoice(app.theme)) {
-    warnings.push('Invalid theme reset to light');
-  }
-
-  const locale = lang.locale === 'en' ? 'en' : 'fa';
-
-  const defaultRate = SUPPORTED_PLAYBACK_RATES.includes(pb.defaultRate as SupportedPlaybackRate)
-    ? (pb.defaultRate as SupportedPlaybackRate)
-    : defaults.playback.defaultRate;
-
-  const seekStepSec = VALID_SEEK_STEPS.has(Number(pb.seekStepSec))
-    ? (Number(pb.seekStepSec) as 1 | 5 | 10)
-    : defaults.playback.seekStepSec;
-
-  const contextBeforeSec = VALID_CONTEXT_SECS.has(Number(pb.contextBeforeSec))
-    ? (Number(pb.contextBeforeSec) as 0.5 | 1 | 1.5 | 2)
-    : defaults.playback.contextBeforeSec;
-
-  const contextAfterSec = VALID_CONTEXT_SECS.has(Number(pb.contextAfterSec))
-    ? (Number(pb.contextAfterSec) as 0.5 | 1 | 1.5 | 2)
-    : defaults.playback.contextAfterSec;
-
-  const format = VALID_EXPORT_FORMATS.has(exp.format as ExportDefaultFormat)
-    ? (exp.format as ExportDefaultFormat)
-    : defaults.exportDefaults.format;
-
-  const sampleRate = VALID_SAMPLE_RATES.has(exp.sampleRate as number | string)
-    ? (exp.sampleRate as ExportDefaultSampleRate | 'source')
-    : defaults.exportDefaults.sampleRate;
-
-  const defaultCrossfadeMs = VALID_CROSSFADES.has(Number(exp.defaultCrossfadeMs))
-    ? (Number(exp.defaultCrossfadeMs) as 0 | 5 | 10 | 15)
-    : defaults.exportDefaults.defaultCrossfadeMs;
-
-  const fontScale = VALID_FONT_SCALES.has(a11y.fontScale as TranscriptFontScale)
-    ? (a11y.fontScale as TranscriptFontScale)
-    : VALID_FONT_SCALES.has(ws.transcriptFontScale as TranscriptFontScale)
-      ? (ws.transcriptFontScale as TranscriptFontScale)
-      : defaults.accessibility.fontScale;
-
-  const mergedShortcuts: KeyboardShortcutMap = { ...DEFAULT_SHORTCUTS };
-  for (const key of Object.keys(DEFAULT_SHORTCUTS) as Array<keyof KeyboardShortcutMap>) {
-    const candidate = sc[key];
-    if (typeof candidate === 'string' && candidate.trim().length > 0) {
-      const check = validateShortcutBinding(key, candidate, mergedShortcuts);
-      if (check.valid) {
-        mergedShortcuts[key] = candidate.trim();
-      } else {
-        warnings.push(`Shortcut ${key} reset due to ${check.reason}`);
-      }
-    }
-  }
-
-  return {
-    settings: {
-      schemaVersion: SETTINGS_SCHEMA_VERSION,
-      appearance: {
-        theme,
-        showWaveformGrid:
-          typeof app.showWaveformGrid === 'boolean'
-            ? app.showWaveformGrid
-            : defaults.appearance.showWaveformGrid,
-      },
-      language: {
-        locale,
-        timecodeFormat:
-          lang.timecodeFormat === 'hh:mm:ss' ? 'hh:mm:ss' : defaults.language.timecodeFormat,
-        persianDigits:
-          typeof lang.persianDigits === 'boolean'
-            ? lang.persianDigits
-            : defaults.language.persianDigits,
-      },
-      workspace: {
-        showSuggestionsPanel:
-          typeof ws.showSuggestionsPanel === 'boolean'
-            ? ws.showSuggestionsPanel
-            : defaults.workspace.showSuggestionsPanel,
-        showFilesPanel:
-          typeof ws.showFilesPanel === 'boolean'
-            ? ws.showFilesPanel
-            : defaults.workspace.showFilesPanel,
-        inspectorSide:
-          ws.inspectorSide === 'left' || ws.inspectorSide === 'right'
-            ? ws.inspectorSide
-            : 'auto',
-        density: ws.density === 'compact' ? 'compact' : 'comfortable',
-        transcriptFontScale: VALID_FONT_SCALES.has(ws.transcriptFontScale as TranscriptFontScale)
-          ? (ws.transcriptFontScale as TranscriptFontScale)
-          : fontScale,
-        showTimelineRuler:
-          typeof ws.showTimelineRuler === 'boolean'
-            ? ws.showTimelineRuler
-            : defaults.workspace.showTimelineRuler,
-        showTimelineMarkers:
-          typeof ws.showTimelineMarkers === 'boolean'
-            ? ws.showTimelineMarkers
-            : defaults.workspace.showTimelineMarkers,
-        showEditRegions:
-          typeof ws.showEditRegions === 'boolean'
-            ? ws.showEditRegions
-            : defaults.workspace.showEditRegions,
-        resetZoomOnProjectOpen:
-          typeof ws.resetZoomOnProjectOpen === 'boolean'
-            ? ws.resetZoomOnProjectOpen
-            : defaults.workspace.resetZoomOnProjectOpen,
-      },
-      playback: {
-        defaultRate,
-        seekStepSec,
-        contextBeforeSec,
-        contextAfterSec,
-        stopAtPreviewEnd:
-          typeof pb.stopAtPreviewEnd === 'boolean'
-            ? pb.stopAtPreviewEnd
-            : defaults.playback.stopAtPreviewEnd,
-        loopEnabledByDefault:
-          typeof pb.loopEnabledByDefault === 'boolean'
-            ? pb.loopEnabledByDefault
-            : defaults.playback.loopEnabledByDefault,
-      },
-      suggestions: {
-        defaultCategory: VALID_SUGGESTION_CATS.has(sug.defaultCategory as SuggestionCategoryFilter)
-          ? (sug.defaultCategory as SuggestionCategoryFilter)
-          : defaults.suggestions.defaultCategory,
-        defaultSort: VALID_SUGGESTION_SORTS.has(sug.defaultSort as SuggestionSortOrder)
-          ? (sug.defaultSort as SuggestionSortOrder)
-          : defaults.suggestions.defaultSort,
-        autoExpandDetails:
-          typeof sug.autoExpandDetails === 'boolean'
-            ? sug.autoExpandDetails
-            : defaults.suggestions.autoExpandDetails,
-        focusNextAfterReview:
-          typeof sug.focusNextAfterReview === 'boolean'
-            ? sug.focusNextAfterReview
-            : defaults.suggestions.focusNextAfterReview,
-        confirmBeforeApply:
-          typeof sug.confirmBeforeApply === 'boolean'
-            ? sug.confirmBeforeApply
-            : defaults.suggestions.confirmBeforeApply,
-        showContextTranscript:
-          typeof sug.showContextTranscript === 'boolean'
-            ? sug.showContextTranscript
-            : defaults.suggestions.showContextTranscript,
-      },
-      exportDefaults: {
-        format,
-        sampleRate,
-        defaultCrossfadeMs,
-        filenamePrefix:
-          typeof exp.filenamePrefix === 'string'
-            ? exp.filenamePrefix.slice(0, 40)
-            : defaults.exportDefaults.filenamePrefix,
-      },
-      shortcuts: mergedShortcuts,
-      accessibility: {
-        fontScale,
-        motion: a11y.motion === 'reduced' ? 'reduced' : 'normal',
-        highContrast: Boolean(a11y.highContrast),
-      },
-      storage: {
-        autoSaveProjectEdits:
-          typeof st.autoSaveProjectEdits === 'boolean'
-            ? st.autoSaveProjectEdits
-            : defaults.storage.autoSaveProjectEdits,
-      },
-    },
-    migrated,
-    warnings,
-  };
-}
-
-function getStorage(storage?: StorageLike | null): StorageLike | null {
-  if (storage !== undefined) return storage;
+  if (typeof window === 'undefined' || !window.localStorage) return defaults;
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage;
-    }
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<GlobalSettingsV1>;
+    return {
+      ...defaults,
+      ...parsed,
+      appearance: { ...defaults.appearance, ...parsed.appearance },
+      language: { ...defaults.language, ...parsed.language },
+      workspace: { ...defaults.workspace, ...parsed.workspace },
+      playback: { ...defaults.playback, ...parsed.playback },
+      suggestions: { ...defaults.suggestions, ...parsed.suggestions },
+      exportDefaults: { ...defaults.exportDefaults, ...parsed.exportDefaults },
+      shortcuts: { ...defaults.shortcuts, ...parsed.shortcuts },
+      accessibility: { ...defaults.accessibility, ...parsed.accessibility },
+      storage: { ...defaults.storage, ...parsed.storage },
+    };
   } catch {
-    // ignore
-  }
-  return null;
-}
-
-export function loadGlobalSettings(storage?: StorageLike | null): GlobalSettingsV1 {
-  const store = getStorage(storage);
-  if (!store) return createDefaultGlobalSettings();
-  try {
-    const rawStr = store.getItem(SETTINGS_STORAGE_KEY);
-    const legacyTheme = store.getItem(THEME_STORAGE_KEY);
-    const parsed = rawStr ? JSON.parse(rawStr) : null;
-    const { settings } = migrateAndValidateSettings(parsed, legacyTheme);
-    return settings;
-  } catch {
-    return createDefaultGlobalSettings();
+    return defaults;
   }
 }
 
-export function saveGlobalSettings(
-  settings: GlobalSettingsV1,
-  storage?: StorageLike | null,
-): { ok: boolean; error?: string } {
-  const store = getStorage(storage);
-  if (!store) return { ok: false, error: 'STORAGE_UNAVAILABLE' };
+export function saveGlobalSettings(next: GlobalSettingsV1): { ok: boolean; error?: string } {
+  if (typeof window === 'undefined' || !window.localStorage) return { ok: true };
   try {
-    const validated = migrateAndValidateSettings(settings).settings;
-    store.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(validated));
-    // Keep fast boot script key in sync so initial paint never flashes wrong theme
-    saveStoredThemeChoice(validated.appearance.theme, store);
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(THEME_KEY, next.appearance.theme);
     return { ok: true };
   } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'STORAGE_WRITE_FAILED',
-    };
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function resetAllGlobalSettings(): GlobalSettingsV1 {
+  const fresh = createDefaultGlobalSettings();
+  saveGlobalSettings(fresh);
+  return fresh;
 }
 
 export function resetSettingsCategory(
   current: GlobalSettingsV1,
   category: SettingsCategoryKey,
 ): GlobalSettingsV1 {
-  const defaults = createDefaultGlobalSettings();
-  return {
+  const fresh = createDefaultGlobalSettings();
+  const next: GlobalSettingsV1 = {
     ...current,
-    [category]: structuredClone(defaults[category]),
+    [category]: fresh[category],
   };
+  saveGlobalSettings(next);
+  return next;
 }
 
-export function resetAllGlobalSettings(): GlobalSettingsV1 {
-  return createDefaultGlobalSettings();
+export function validateShortcutBinding(
+  editingKey: keyof KeyboardShortcutMap,
+  binding: string,
+  allShortcuts: KeyboardShortcutMap,
+): { valid: boolean; reason?: string; errorFa?: string; errorEn?: string };
+export function validateShortcutBinding(
+  binding: string,
+  allShortcuts: KeyboardShortcutMap,
+  editingKey: keyof KeyboardShortcutMap,
+): { valid: boolean; reason?: string; errorFa?: string; errorEn?: string };
+export function validateShortcutBinding(
+  arg1: keyof KeyboardShortcutMap | string,
+  arg2: string | KeyboardShortcutMap,
+  arg3: KeyboardShortcutMap | keyof KeyboardShortcutMap,
+): { valid: boolean; reason?: string; errorFa?: string; errorEn?: string } {
+  const isFirstEditingKey = typeof arg2 === 'string';
+  const editingKey = (isFirstEditingKey ? arg1 : arg3) as keyof KeyboardShortcutMap;
+  const binding = (isFirstEditingKey ? arg2 : arg1) as string;
+  const allShortcuts = (isFirstEditingKey ? arg3 : arg2) as KeyboardShortcutMap;
+
+  const normalized = binding.trim();
+  if (!normalized) {
+    return {
+      valid: false,
+      reason: 'empty shortcut binding',
+      errorFa: 'کلید میانبر نمی‌تواند خالی باشد.',
+      errorEn: 'Shortcut binding cannot be empty.',
+    };
+  }
+  const conflict = (Object.keys(allShortcuts) as Array<keyof KeyboardShortcutMap>).find(
+    (k) => k !== editingKey && allShortcuts[k].toLowerCase() === normalized.toLowerCase(),
+  );
+  if (conflict) {
+    return {
+      valid: false,
+      reason: `conflicts with ${conflict}`,
+      errorFa: `این کلید قبلاً برای «${conflict}» ثبت شده است.`,
+      errorEn: `Shortcut already assigned to "${conflict}".`,
+    };
+  }
+  return { valid: true };
 }

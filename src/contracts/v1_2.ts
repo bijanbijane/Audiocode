@@ -377,6 +377,7 @@ export interface StorageBrokerTelemetry {
   activeLeases: FileHandleLease[];
   lockConflictsPrevented: number;
   cacheStats: RollingCacheStats;
+  activeBackend?: 'opfs' | 'idb' | 'memory';
   persistenceAvailable?: boolean;
   persistenceStatus?: 'OPFS-SyncAccessHandle' | 'OPFS-Writable' | 'OPFS-Unavailable' | 'Disposed';
   workerCacheStats?: RollingCacheStats | null;

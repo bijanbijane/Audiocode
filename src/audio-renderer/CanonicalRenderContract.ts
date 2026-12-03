@@ -109,7 +109,7 @@ export function buildCanonicalRenderContract(params: {
     sourceRevision: params.source.sourceAudioHash,
     committedEditRevision: params.committedEditRevision,
     snapshotId: params.snapshot.snapshotId,
-    snapshotSchemaVersion: params.snapshot.schemaVersion,
+    snapshotSchemaVersion: params.snapshot.schemaVersion ?? 'wds.v1',
     snapshotDigest: params.snapshot.integrityDigest,
     timelineRevision: params.snapshot.timelineRevision,
     acousticQualityRevision: params.acousticQualityRevision,

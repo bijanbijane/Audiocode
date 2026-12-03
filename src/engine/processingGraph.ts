@@ -1,17 +1,16 @@
-import {
-  EphemeralDspParams,
+import type {
   PdcBranchCompensation,
   PdcPlan,
   ProcessingGraphEdge,
   ProcessingNodeDescriptor,
 } from '../contracts/v1_2';
 
-/**
- * Processing Graph Engine (v1.2 Spec Sections 28, 30, 33)
- * - DAG Cycle Validation & Topological Sorting
- * - Automatic Plugin Delay Compensation (PDC) to prevent Comb Filtering across parallel branches
- * - Pre-Roll State Priming for stateful DSP nodes (EQ, Gate, Compressor)
- */
+export interface DspBypassFlags {
+  readonly highPassBypassed: boolean;
+  readonly noiseGateBypassed: boolean;
+  readonly compressorBypassed: boolean;
+  readonly limiterBypassed: boolean;
+}
 
 export function createDefaultStudioGraph(): {
   nodes: ProcessingNodeDescriptor[];
@@ -19,9 +18,9 @@ export function createDefaultStudioGraph(): {
 } {
   const nodes: ProcessingNodeDescriptor[] = [
     {
-      id: 'src-speech',
-      name: 'Dry Vocal Input',
-      labelFa: 'ورودی صدای گوینده',
+      id: 'source-input',
+      name: 'Track PCM Source',
+      labelFa: 'ورودی خام ترک صوتی',
       kind: 'source',
       executionMode: 'Real-Time',
       chunkSafe: true,
@@ -31,78 +30,100 @@ export function createDefaultStudioGraph(): {
       bypassed: false,
     },
     {
-      id: 'branch-eq',
-      name: 'High-Pass & De-Rumble EQ',
-      labelFa: 'فیلتر بالاگذر (HPF) و حذف بم',
+      id: 'hpf-80hz',
+      name: 'High-Pass Filter (Rumble)',
+      labelFa: 'فیلتر بالاگذر (حذف رامبل)',
       kind: 'eq',
       executionMode: 'Real-Time',
       chunkSafe: true,
       latencySamples: 64,
-      preRollSamples: 2048,
-      tailSamples: 256,
+      preRollSamples: 128,
+      tailSamples: 64,
       bypassed: false,
     },
     {
-      id: 'branch-comp',
-      name: 'Lookahead Vocal Compressor',
-      labelFa: 'کمپرسور پیش‌نگر صدا (Lookahead)',
+      id: 'noise-gate',
+      name: 'Adaptive Room Noise Gate',
+      labelFa: 'گیت نویز تطبیقی اتاق',
+      kind: 'gate',
+      executionMode: 'Real-Time',
+      chunkSafe: true,
+      latencySamples: 240,
+      preRollSamples: 256,
+      tailSamples: 480,
+      bypassed: false,
+    },
+    {
+      id: 'voice-compressor',
+      name: 'Vocal Dynamics Compressor',
+      labelFa: 'کمپرسور پویای صدای گوینده',
       kind: 'compressor',
       executionMode: 'Real-Time',
       chunkSafe: true,
       latencySamples: 512,
-      preRollSamples: 9600, // 200ms @ 48kHz for smooth envelope priming
-      tailSamples: 4800,
+      preRollSamples: 512,
+      tailSamples: 960,
       bypassed: false,
     },
     {
-      id: 'branch-parallel-dry',
-      name: 'Parallel Clarity Blend',
-      labelFa: 'مسیر موازی شفافیت صدا',
-      kind: 'gate',
+      id: 'master-bus',
+      name: 'Master Mix Bus',
+      labelFa: 'باس میکس نهایی (PDC Sync)',
+      kind: 'bus-mix',
       executionMode: 'Real-Time',
       chunkSafe: true,
-      latencySamples: 32,
-      preRollSamples: 1024,
-      tailSamples: 128,
+      latencySamples: 0,
+      preRollSamples: 0,
+      tailSamples: 0,
       bypassed: false,
     },
     {
-      id: 'bus-master',
-      name: 'Master Bus & True-Peak Limiter',
-      labelFa: 'باس خروجی و لیمیتر استاندارد (-1 dBTP)',
+      id: 'true-peak-limiter',
+      name: 'Broadcast True-Peak Limiter',
+      labelFa: 'لیمیتر استاندارد پخش (-1.0 dBTP)',
       kind: 'limiter',
       executionMode: 'Real-Time',
       chunkSafe: true,
-      latencySamples: 128,
-      preRollSamples: 2400,
-      tailSamples: 512,
+      latencySamples: 256,
+      preRollSamples: 256,
+      tailSamples: 256,
       bypassed: false,
     },
   ];
 
   const edges: ProcessingGraphEdge[] = [
-    { fromNodeId: 'src-speech', toNodeId: 'branch-eq' },
-    { fromNodeId: 'branch-eq', toNodeId: 'branch-comp' },
-    { fromNodeId: 'branch-comp', toNodeId: 'bus-master' },
-    // Parallel branch bypassing heavy lookahead compressor
-    { fromNodeId: 'src-speech', toNodeId: 'branch-parallel-dry' },
-    { fromNodeId: 'branch-parallel-dry', toNodeId: 'bus-master' },
+    { fromNodeId: 'source-input', toNodeId: 'hpf-80hz' },
+    { fromNodeId: 'hpf-80hz', toNodeId: 'noise-gate' },
+    { fromNodeId: 'noise-gate', toNodeId: 'voice-compressor' },
+    { fromNodeId: 'voice-compressor', toNodeId: 'master-bus' },
+    { fromNodeId: 'source-input', toNodeId: 'master-bus' },
+    { fromNodeId: 'master-bus', toNodeId: 'true-peak-limiter' },
   ];
 
   return { nodes, edges };
 }
 
+export function deriveDspBypassFlags(nodes: readonly ProcessingNodeDescriptor[]): DspBypassFlags {
+  const byKind = (kind: ProcessingNodeDescriptor['kind']) =>
+    nodes.find((n) => n.kind === kind)?.bypassed ?? false;
+  return {
+    highPassBypassed: byKind('eq'),
+    noiseGateBypassed: byKind('gate'),
+    compressorBypassed: byKind('compressor'),
+    limiterBypassed: byKind('limiter'),
+  };
+}
+
 export function planProcessingGraphPdc(
-  nodes: ProcessingNodeDescriptor[],
-  edges: ProcessingGraphEdge[],
+  nodes: readonly ProcessingNodeDescriptor[],
+  edges: readonly ProcessingGraphEdge[],
 ): PdcPlan {
-  const nodeMap = new Map<string, ProcessingNodeDescriptor>();
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const inDegree = new Map<string, number>();
   const outgoing = new Map<string, string[]>();
   const incoming = new Map<string, string[]>();
 
   for (const n of nodes) {
-    nodeMap.set(n.id, n);
     inDegree.set(n.id, 0);
     outgoing.set(n.id, []);
     incoming.set(n.id, []);
@@ -115,7 +136,6 @@ export function planProcessingGraphPdc(
     inDegree.set(e.toNodeId, (inDegree.get(e.toNodeId) ?? 0) + 1);
   }
 
-  // Kahn's algorithm for DAG validation & topological order
   const queue: string[] = [];
   for (const [id, deg] of inDegree.entries()) {
     if (deg === 0) queue.push(id);
@@ -125,189 +145,63 @@ export function planProcessingGraphPdc(
   while (queue.length > 0) {
     const id = queue.shift()!;
     topologicalOrder.push(id);
-    for (const next of outgoing.get(id) ?? []) {
-      const nextDeg = (inDegree.get(next) ?? 1) - 1;
-      inDegree.set(next, nextDeg);
-      if (nextDeg === 0) queue.push(next);
+    for (const nextId of outgoing.get(id) ?? []) {
+      const nextDeg = (inDegree.get(nextId) ?? 0) - 1;
+      inDegree.set(nextId, nextDeg);
+      if (nextDeg === 0) queue.push(nextId);
     }
   }
 
-  if (topologicalOrder.length !== nodes.length) {
-    return {
-      isValidDag: false,
-      topologicalOrder: [],
-      totalGraphLatencySamples: 0,
-      totalPreRollSamples: 0,
-      totalTailSamples: 0,
-      branchCompensations: [],
-    };
-  }
-
-  // Cumulative arrival latency at each node
-  const arrivalLatency = new Map<string, number>();
-  const branchCompensations: PdcBranchCompensation[] = [];
-  let maxPreRoll = 0;
-  let maxTail = 0;
+  const isValidDag = topologicalOrder.length === nodes.length;
+  const maxLatencyToNode = new Map<string, number>();
+  let totalPreRollSamples = 0;
+  let totalTailSamples = 0;
 
   for (const id of topologicalOrder) {
     const node = nodeMap.get(id)!;
-    const nodeOwnLatency = node.bypassed ? 0 : node.latencySamples;
-    const parents = incoming.get(id) ?? [];
-
-    if (parents.length === 0) {
-      arrivalLatency.set(id, nodeOwnLatency);
-    } else {
-      const parentTotals = parents.map((pId) => arrivalLatency.get(pId) ?? 0);
-      const maxParentLatency = Math.max(...parentTotals);
-
-      // Insert Automatic PDC delay lines on any faster parallel branch entering this node
-      if (parents.length > 1) {
-        for (let i = 0; i < parents.length; i++) {
-          const pId = parents[i];
-          const pLatency = parentTotals[i];
-          const delayNeeded = maxParentLatency - pLatency;
-          branchCompensations.push({
-            branchRootNodeId: pId,
-            pathLatencySamples: pLatency,
-            maxBusLatencySamples: maxParentLatency,
-            insertedDelaySamples: delayNeeded,
-          });
-        }
-      }
-
-      arrivalLatency.set(id, maxParentLatency + nodeOwnLatency);
-    }
-
+    const ownLatency = node.bypassed ? 0 : node.latencySamples;
     if (!node.bypassed) {
-      maxPreRoll = Math.max(maxPreRoll, node.preRollSamples);
-      maxTail = Math.max(maxTail, node.tailSamples);
+      totalPreRollSamples += node.preRollSamples;
+      totalTailSamples = Math.max(totalTailSamples, node.tailSamples);
+    }
+    let maxParentLatency = 0;
+    for (const parentId of incoming.get(id) ?? []) {
+      maxParentLatency = Math.max(maxParentLatency, maxLatencyToNode.get(parentId) ?? 0);
+    }
+    maxLatencyToNode.set(id, maxParentLatency + ownLatency);
+  }
+
+  const branchCompensations: PdcBranchCompensation[] = [];
+  for (const node of nodes) {
+    const parents = incoming.get(node.id) ?? [];
+    if (parents.length > 1) {
+      const maxBusLatencySamples = Math.max(
+        ...parents.map((pid) => maxLatencyToNode.get(pid) ?? 0),
+      );
+      for (const pid of parents) {
+        const pathLatencySamples = maxLatencyToNode.get(pid) ?? 0;
+        const insertedDelaySamples = Math.max(0, maxBusLatencySamples - pathLatencySamples);
+        branchCompensations.push({
+          branchRootNodeId: `${pid}->${node.id}`,
+          pathLatencySamples,
+          maxBusLatencySamples,
+          insertedDelaySamples,
+        });
+      }
     }
   }
 
   const totalGraphLatencySamples =
     topologicalOrder.length > 0
-      ? Math.max(...topologicalOrder.map((id) => arrivalLatency.get(id) ?? 0))
+      ? Math.max(...Array.from(maxLatencyToNode.values()))
       : 0;
 
   return {
-    isValidDag: true,
+    isValidDag,
     topologicalOrder,
     totalGraphLatencySamples,
-    totalPreRollSamples: maxPreRoll,
-    totalTailSamples: maxTail,
+    totalPreRollSamples,
+    totalTailSamples,
     branchCompensations,
   };
-}
-
-export interface DspBypassFlags {
-  eq?: boolean;
-  gate?: boolean;
-  compressor?: boolean;
-  limiter?: boolean;
-}
-
-export function deriveDspBypassFlags(nodes: readonly ProcessingNodeDescriptor[]): DspBypassFlags {
-  const byKind = (kind: ProcessingNodeDescriptor['kind']) => {
-    const matching = nodes.filter((n) => n.kind === kind);
-    return matching.length > 0 && matching.every((n) => n.bypassed);
-  };
-  return {
-    eq: byKind('eq'),
-    gate: byKind('gate'),
-    compressor: byKind('compressor'),
-    limiter: byKind('limiter'),
-  };
-}
-
-/**
- * Applies stateful DSP chain (High-Pass Filter + Noise Gate + Compressor + Master Gain)
- * with mandatory Pre-Roll Priming: processes [0 .. preRollLen + mainLen) and slices out
- * [preRollLen .. preRollLen + mainLen) so filter/compressor envelopes are primed cleanly.
- */
-export function processChunkWithPreRoll(
-  preRollAndChunk: Float32Array,
-  preRollSamples: number,
-  sampleRate: number,
-  params: EphemeralDspParams,
-  bypassFlags?: DspBypassFlags,
-): Float32Array {
-  const totalLen = preRollAndChunk.length;
-  const safePreRoll = Number.isFinite(preRollSamples)
-    ? Math.max(0, Math.min(totalLen, Math.floor(preRollSamples)))
-    : 0;
-  const outputLen = Math.max(0, totalLen - safePreRoll);
-  if (outputLen === 0) return new Float32Array(0);
-  const safeSampleRate =
-    Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48_000;
-
-  // 1-pole High-Pass Filter coefficients
-  const fc = Math.max(20, Math.min(400, params.highPassHz));
-  const rc = 1 / (2 * Math.PI * fc);
-  const dt = 1 / safeSampleRate;
-  const alphaHpf = rc / (rc + dt);
-
-  let prevIn = 0;
-  let prevHpfOut = 0;
-
-  // Envelope follower for Noise Gate + Compressor
-  let env = 0;
-  const attackCoeff = Math.exp(-1 / (safeSampleRate * 0.005));
-  const releaseCoeff = Math.exp(-1 / (safeSampleRate * 0.08));
-
-  const gateThreshLin = Math.pow(10, params.noiseGateThresholdDb / 20);
-  const compThreshDb = params.compressorThresholdDb;
-  const ratio = Math.max(1, params.compressorRatio);
-  const masterLin = Math.pow(10, params.masterGainDb / 20);
-
-  const result = new Float32Array(outputLen);
-
-  const bypassEq = Boolean(bypassFlags?.eq);
-  const bypassGate = Boolean(bypassFlags?.gate);
-  const bypassComp = Boolean(bypassFlags?.compressor);
-  const bypassLimiter = Boolean(bypassFlags?.limiter);
-
-  for (let i = 0; i < totalLen; i++) {
-    const raw = preRollAndChunk[i];
-    const x = Number.isFinite(raw) ? raw : 0;
-    // High-pass (bypassable via Processing Graph EQ node)
-    const hpf = bypassEq ? x : alphaHpf * (prevHpfOut + x - prevIn);
-    prevIn = x;
-    prevHpfOut = hpf;
-
-    // Envelope tracking
-    const absX = Math.abs(hpf);
-    env = absX > env
-      ? attackCoeff * env + (1 - attackCoeff) * absX
-      : releaseCoeff * env + (1 - releaseCoeff) * absX;
-
-    // Soft Noise Gate (bypassable via Processing Graph Gate node)
-    let gain = 1.0;
-    if (!bypassGate && env < gateThreshLin) {
-      const ratioBelow = env / Math.max(gateThreshLin, 1e-6);
-      gain *= Math.max(0.05, ratioBelow * ratioBelow);
-    }
-
-    // Downward Compressor (bypassable via Processing Graph Compressor node)
-    if (!bypassComp) {
-      const envDb = 20 * Math.log10(Math.max(env, 1e-6));
-      if (envDb > compThreshDb) {
-        const overDb = envDb - compThreshDb;
-        const compressedDb = compThreshDb + overDb / ratio;
-        const reductionDb = compressedDb - envDb;
-        gain *= Math.pow(10, reductionDb / 20);
-      }
-    }
-
-    // Apply master gain + soft ceiling limiter at -0.5 dBFS (~0.944)
-    let y = hpf * gain * masterLin;
-    if (!bypassLimiter && Math.abs(y) > 0.944) {
-      y = Math.sign(y) * (0.944 + 0.05 * Math.tanh((Math.abs(y) - 0.944) * 10));
-    }
-
-    if (i >= safePreRoll) {
-      result[i - safePreRoll] = y;
-    }
-  }
-
-  return result;
 }

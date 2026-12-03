@@ -1169,7 +1169,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({
                         ...settings,
-                        storage: { autoSaveProjectEdits: e.target.checked },
+                        storage: { ...settings.storage, autoSaveProjectEdits: e.target.checked },
                       })
                     }
                     className="w-4 h-4 accent-[var(--avp-brand)]"

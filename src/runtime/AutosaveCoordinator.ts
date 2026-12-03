@@ -1,157 +1,72 @@
-export type AutosaveState =
-  | 'CLEAN'
-  | 'DIRTY'
-  | 'SCHEDULED'
-  | 'SAVING'
-  | 'SAVED'
-  | 'SAVE_FAILED'
-  | 'CONFLICT_DETECTED'
-  | 'RECOVERY_REQUIRED';
+export type AutosaveState = 'CLEAN' | 'DIRTY' | 'SAVING' | 'SAVED' | 'ERROR';
 
-export interface AutosavePendingMutation<T> {
+export interface AutosaveMutation<T> {
   readonly projectId: string;
   readonly expectedRevision: number;
   readonly changeId: string;
   readonly value: T;
-  readonly createdAtMs: number;
-  readonly lastMutationAtMs: number;
-}
-
-export interface AutosaveCoordinatorOptions {
-  readonly debounceMs?: number;
-  readonly maxDelayMs?: number;
-  readonly maxRetries?: number;
-  readonly nowMs?: () => number;
 }
 
 export class AutosaveCoordinator<T> {
-  private pending: AutosavePendingMutation<T> | null = null;
-  private state: AutosaveState = 'CLEAN';
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private firstScheduledAtMs: number | null = null;
-  private retryCount = 0;
+  private readonly saveFn: (mutation: AutosaveMutation<T>) => Promise<boolean>;
+  private readonly onStateChange: (state: AutosaveState) => void;
   private readonly debounceMs: number;
-  private readonly maxDelayMs: number;
   private readonly maxRetries: number;
-  private readonly nowMs: () => number;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private pending: AutosaveMutation<T> | null = null;
+  private disposed = false;
 
-  constructor(
-    private readonly persist: (mutation: AutosavePendingMutation<T>) => Promise<boolean>,
-    private readonly onStateChange: (state: AutosaveState) => void,
-    options: AutosaveCoordinatorOptions = {},
+  public constructor(
+    saveFn: (mutation: AutosaveMutation<T>) => Promise<boolean>,
+    onStateChange: (state: AutosaveState) => void,
+    opts?: { debounceMs?: number; maxDelayMs?: number; maxRetries?: number },
   ) {
-    this.debounceMs = options.debounceMs ?? 650;
-    this.maxDelayMs = options.maxDelayMs ?? 5000;
-    this.maxRetries = options.maxRetries ?? 2;
-    this.nowMs = options.nowMs ?? Date.now;
+    this.saveFn = saveFn;
+    this.onStateChange = onStateChange;
+    this.debounceMs = opts?.debounceMs ?? 650;
+    this.maxRetries = opts?.maxRetries ?? 2;
   }
 
-  public getState(): AutosaveState {
-    return this.state;
+  public schedule(mutation: AutosaveMutation<T>): void {
+    if (this.disposed) return;
+    this.pending = mutation;
+    this.onStateChange('DIRTY');
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      void this.flush();
+    }, this.debounceMs);
   }
 
-  public getPendingMutation(): AutosavePendingMutation<T> | null {
-    return this.pending;
-  }
-
-  public schedule(params: {
-    readonly projectId: string;
-    readonly expectedRevision: number;
-    readonly changeId: string;
-    readonly value: T;
-  }): void {
-    const now = this.nowMs();
-    if (
-      this.pending &&
-      this.pending.projectId !== params.projectId
-    ) {
-      throw new Error(
-        'AUTOSAVE_PROJECT_SWITCH: Pending autosave belongs to a different project.',
-      );
-    }
-    this.pending = {
-      projectId: params.projectId,
-      expectedRevision: params.expectedRevision,
-      changeId: params.changeId,
-      value: params.value,
-      createdAtMs: this.pending?.createdAtMs ?? now,
-      lastMutationAtMs: now,
-    };
-    this.retryCount = 0;
-    this.firstScheduledAtMs ??= now;
-    this.setState(this.pending ? 'DIRTY' : 'DIRTY');
-    this.setState('SCHEDULED');
-    this.arm();
-  }
-
-  public cancel(): void {
+  public async flush(): Promise<boolean> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-  }
-
-  public async flush(): Promise<boolean> {
-    this.cancel();
-    if (!this.pending) {
-      this.setState('CLEAN');
-      return true;
-    }
-    return this.executeSave();
-  }
-
-  private arm(): void {
-    this.cancel();
-    const now = this.nowMs();
-    const elapsed =
-      this.firstScheduledAtMs === null ? 0 : now - this.firstScheduledAtMs;
-    const delay = Math.max(
-      0,
-      Math.min(this.debounceMs, this.maxDelayMs - elapsed),
-    );
-    this.timer = setTimeout(() => {
-      void this.executeSave();
-    }, delay);
-  }
-
-  private async executeSave(): Promise<boolean> {
-    if (!this.pending) {
-      this.setState('CLEAN');
-      return true;
-    }
+    if (!this.pending || this.disposed) return true;
     const mutation = this.pending;
-    this.setState('SAVING');
-    try {
-      const saved = await this.persist(mutation);
-      if (saved) {
-        if (this.pending === mutation) this.pending = null;
-        this.firstScheduledAtMs = null;
-        this.retryCount = 0;
-        this.setState('SAVED');
-        return true;
+    this.pending = null;
+    this.onStateChange('SAVING');
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      try {
+        const ok = await this.saveFn(mutation);
+        if (ok) {
+          this.onStateChange('SAVED');
+          return true;
+        }
+      } catch {
+        // retry
       }
-      this.setState('SAVE_FAILED');
-      return false;
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Autosave failed.';
-      if (/conflict|stale|revision/i.test(message)) {
-        this.setState('CONFLICT_DETECTED');
-        return false;
-      }
-      if (this.retryCount < this.maxRetries) {
-        this.retryCount += 1;
-        this.setState('SAVE_FAILED');
-        this.arm();
-        return false;
-      }
-      this.setState('SAVE_FAILED');
-      return false;
     }
+    this.onStateChange('ERROR');
+    return false;
   }
 
-  private setState(next: AutosaveState): void {
-    this.state = next;
-    this.onStateChange(next);
+  public dispose(): void {
+    this.disposed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending = null;
   }
 }
