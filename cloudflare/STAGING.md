@@ -34,8 +34,8 @@ dated snapshots below are historical unless explicitly superseded.
 - Config: `cloudflare/frontend/wrangler.staging.toml`
 - Worker: `audiocode-frontend-staging`:
   `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`.
-- Active version: `688e8501-3d68-4347-8c27-da6ab54bbe6a` (100% traffic);
-  deployment ID: `ee6422c3-12fb-459e-af38-b09e5dcf8f27`.
+- Active version: `967c1e59-b879-4a8f-a6ed-622babaa34e8` (100% traffic);
+  deployment ID: `5104c063-fc5b-4089-b05e-c28742428dde`.
 - Both `ASSETS` and `BACKEND` bindings are active. The Static Assets
   manifest contains the built Vite application and ONNX Runtime browser assets.
 - Live root and `/?view=studio` return HTTP 200. A real Chromium smoke test

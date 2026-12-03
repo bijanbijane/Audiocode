@@ -4,8 +4,8 @@
 
 - Worker: `audiocode-frontend-staging`
 - URL: `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`
-- Active version: `688e8501-3d68-4347-8c27-da6ab54bbe6a` (100% traffic).
-- Deployment ID: `ee6422c3-12fb-459e-af38-b09e5dcf8f27`.
+- Active version: `967c1e59-b879-4a8f-a6ed-622babaa34e8` (100% traffic).
+- Deployment ID: `5104c063-fc5b-4089-b05e-c28742428dde`.
 - Both `ASSETS` and `BACKEND` bindings are active; the real Vite application
   and ONNX Runtime browser assets are deployed.
 - Root and Studio routes return HTTP 200. Chromium smoke verification confirms
