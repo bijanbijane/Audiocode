@@ -409,6 +409,7 @@ export interface ShahabSdkCancellationOutcome {
 // ── Streaming Chunk & Ack Contract (§6) ─────────────────────────────────────
 export interface ShahabSdkAudioChunk {
   readonly sessionId: string;
+  readonly projectId?: string;
   readonly sequenceNumber: number;
   readonly startSampleIndex: number;
   readonly sampleRateHz: number;
@@ -506,6 +507,7 @@ export class ShahabSdkEngine {
   private readonly qualificationDecision: string;
 
   private adapter: SHAHABFrozenModelAdapter | null = null;
+  private initializationPromise: Promise<void> | null = null;
   private initialized = false;
   private disposed = false;
   private tokenizerSha256 = 'UNINITIALIZED';
@@ -574,20 +576,55 @@ export class ShahabSdkEngine {
   public async initialize(): Promise<void> {
     this.assertNotDisposed();
     if (this.initialized && this.adapter) return;
+    if (this.initializationPromise) return this.initializationPromise;
 
-    const requiredFiles = ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'];
-    const hashes: Record<string, string> = {};
-    for (const fileName of requiredFiles) {
-      const fullPath = path.join(this.modelDir, fileName);
-      if (!fs.existsSync(fullPath)) {
+    this.initializationPromise = (async () => {
+      const requiredFiles = ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'];
+      const hashes: Record<string, string> = {};
+      for (const fileName of requiredFiles) {
+        const fullPath = path.join(this.modelDir, fileName);
+        if (!fs.existsSync(fullPath)) {
+          throw new ShahabSdkError({
+            code: 'MISSING_MODEL',
+            category: 'MODEL',
+            failureStage: 'MODEL_INITIALIZATION',
+            recoverable: true,
+            retryEligible: false,
+            userSafeMessageKey: 'shahab.sdk.missing_model_artifact',
+            userSafeMessage: `Required model artifact ${fileName} is missing from verified model store.`,
+            jobId: null,
+            sessionId: null,
+            modelId: 'persian-zipformer-transducer-1.0.0',
+            runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+            evidenceRef: null,
+          });
+        }
+        hashes[fileName] = hashFileSha256BoundedSync(fullPath);
+      }
+
+      const audit = auditZipformerStreamingCapability(path.join(this.modelDir, 'encoder.int8.onnx'));
+      this.streamingMode = audit.selectedStreamingMode;
+
+      // Keep the adapter's pinned release hashes as the trust anchor.
+      // Passing hashes computed from these same files would make a modified model
+      // self-authorizing and defeat the adapter's immutable-weight verification.
+      const adapter = new SHAHABFrozenModelAdapter({ modelDir: this.modelDir });
+      try {
+        await adapter.initializeRuntime();
+      } catch (error) {
+        await adapter.dispose().catch(() => {});
+        throw error;
+      }
+      if (this.disposed) {
+        await adapter.dispose();
         throw new ShahabSdkError({
-          code: 'MISSING_MODEL',
-          category: 'MODEL',
-          failureStage: 'MODEL_INITIALIZATION',
-          recoverable: true,
+          code: 'ENGINE_DISPOSED',
+          category: 'LIFECYCLE',
+          failureStage: 'ENGINE_LIFECYCLE',
+          recoverable: false,
           retryEligible: false,
-          userSafeMessageKey: 'shahab.sdk.missing_model_artifact',
-          userSafeMessage: `Required model artifact ${fileName} is missing from verified model store.`,
+          userSafeMessageKey: 'shahab.sdk.engine_disposed',
+          userSafeMessage: 'SHAHAB SDK engine instance has been disposed and cannot accept requests.',
           jobId: null,
           sessionId: null,
           modelId: 'persian-zipformer-transducer-1.0.0',
@@ -595,28 +632,21 @@ export class ShahabSdkEngine {
           evidenceRef: null,
         });
       }
-      hashes[fileName] = hashFileSha256BoundedSync(fullPath);
+      this.adapter = adapter;
+      this.modelArtifactHashes = hashes;
+      this.tokenizerSha256 = hashes['tokens.txt'];
+      this.initialized = true;
+      this.recordDiagnostic('SDK_ENGINE_INITIALIZED', {
+        clientIdentity: this.clientIdentity,
+        streamingMode: this.streamingMode,
+        qualificationDecision: this.qualificationDecision,
+      });
+    })();
+    try {
+      await this.initializationPromise;
+    } finally {
+      this.initializationPromise = null;
     }
-
-    const audit = auditZipformerStreamingCapability(path.join(this.modelDir, 'encoder.int8.onnx'));
-    this.streamingMode = audit.selectedStreamingMode;
-
-    // Keep the adapter's pinned release hashes as the trust anchor.
-    // Passing hashes computed from these same files would make a modified model
-    // self-authorizing and defeat the adapter's immutable-weight verification.
-    const adapter = new SHAHABFrozenModelAdapter({
-      modelDir: this.modelDir,
-    });
-    await adapter.initializeRuntime();
-    this.adapter = adapter;
-    this.modelArtifactHashes = hashes;
-    this.tokenizerSha256 = hashes['tokens.txt'];
-    this.initialized = true;
-    this.recordDiagnostic('SDK_ENGINE_INITIALIZED', {
-      clientIdentity: this.clientIdentity,
-      streamingMode: this.streamingMode,
-      qualificationDecision: this.qualificationDecision,
-    });
   }
 
   public getEngineInfo() {
@@ -807,7 +837,12 @@ export class ShahabSdkEngine {
     }
 
     // 2. Validate required request identity fields
-    if (!request.requestId?.trim() || !request.idempotencyKey?.trim() || !request.authorization?.tenantOrProjectId?.trim()) {
+    if (
+      !request.requestId?.trim() ||
+      !request.idempotencyKey?.trim() ||
+      !request.authorization?.tenantOrProjectId?.trim() ||
+      !request.authorization?.callerIdentity?.trim()
+    ) {
       throw new ShahabSdkError({
         code: 'INVALID_REQUEST',
         category: 'CONTRACT',
@@ -815,7 +850,7 @@ export class ShahabSdkEngine {
         recoverable: false,
         retryEligible: false,
         userSafeMessageKey: 'shahab.sdk.invalid_request',
-        userSafeMessage: 'requestId, idempotencyKey, and authorization.tenantOrProjectId are mandatory.',
+        userSafeMessage: 'requestId, idempotencyKey, authorization.tenantOrProjectId, and authorization.callerIdentity are mandatory.',
         jobId: null,
         sessionId: null,
         modelId: null,
@@ -842,16 +877,30 @@ export class ShahabSdkEngine {
       });
     }
 
-    // 4. Compute deterministic payload digest for idempotency conflict detection (§5.1)
+    // Decode and copy first so idempotency is bound to immutable audio content,
+    // not only caller-selected sourceId or filePath metadata.
+    const decodedPcm = this.extractAndValidateAudioSource(request.audioSource);
     const payloadDigest = sha256Hex(
       JSON.stringify({
         projectId: request.authorization.tenantOrProjectId,
+        callerIdentity: request.authorization.callerIdentity,
         sourceId: request.audioSource.sourceId,
         sourceKind: request.audioSource.sourceKind,
         sampleRateHz: request.audioSource.sampleRateHz,
         channels: request.audioSource.channels,
         executionMode: request.executionMode,
         decodePolicy: request.decodePolicy ?? 'BALANCED',
+        transcriptMode: request.transcriptMode ?? 'VERBATIM_AND_NORMALIZED',
+        contextScopeId: request.contextScopeId ?? null,
+        contextTerms: request.contextTerms ?? [],
+        timingRequirement: request.timingRequirement ?? 'SEGMENT_LEVEL',
+        audioSha256: sha256Hex(
+          new Uint8Array(
+            decodedPcm.pcm16k.buffer,
+            decodedPcm.pcm16k.byteOffset,
+            decodedPcm.pcm16k.byteLength,
+          ),
+        ),
       }),
     );
 
@@ -879,9 +928,6 @@ export class ShahabSdkEngine {
         return { jobId: existing.jobId, state: existing.state, replayedFromIdempotency: true };
       }
     }
-
-    // 5. Decode and copy audio payload safely (host buffer ownership isolation §11.1)
-    const decodedPcm = this.extractAndValidateAudioSource(request.audioSource);
 
     // 6. Register job record
     const jobId = `shjob_${crypto.randomBytes(6).toString('hex')}`;
@@ -929,6 +975,260 @@ export class ShahabSdkEngine {
     return { jobId, state: record.state, replayedFromIdempotency: false };
   }
 
+  private readConfinedWavFile(filePath: string, noFollowFlag?: number): Buffer {
+    const lexical = path.resolve(filePath);
+    let root: string;
+    let resolved: string;
+    try {
+      root = fs.realpathSync(this.authorizedWorkspaceRoot);
+      resolved = fs.realpathSync(lexical);
+    } catch {
+      throw new ShahabSdkError({
+        code: 'AUDIO_DECODE_FAILURE',
+        category: 'AUDIO',
+        failureStage: 'AUDIO_READ',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.audio_not_found',
+        userSafeMessage: 'Requested audio source could not be resolved.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
+    const lexicalRoot = path.resolve(this.authorizedWorkspaceRoot);
+    const lexicalRelative = path.relative(lexicalRoot, lexical);
+    if (
+      lexicalRelative === '..' ||
+      lexicalRelative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(lexicalRelative)
+    ) {
+      throw new ShahabSdkError({
+        code: 'AUTHORIZATION_FAILURE',
+        category: 'SECURITY_PRIVACY',
+        failureStage: 'PATH_CONFINEMENT',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.unauthorized_audio_path',
+        userSafeMessage: 'Audio file path is outside the authorized workspace boundary.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
+    const relative = path.relative(root, resolved);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new ShahabSdkError({
+        code: 'AUTHORIZATION_FAILURE',
+        category: 'SECURITY_PRIVACY',
+        failureStage: 'PATH_CONFINEMENT',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.unauthorized_audio_path',
+        userSafeMessage: 'Audio file path is outside the authorized workspace boundary.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
+    let pathComponent = lexicalRoot;
+    for (const component of lexicalRelative.split(path.sep).filter(Boolean)) {
+      pathComponent = path.join(pathComponent, component);
+      try {
+        if (fs.lstatSync(pathComponent).isSymbolicLink()) {
+          throw new Error('PATH_CONFINEMENT');
+        }
+      } catch {
+        throw new ShahabSdkError({
+          code: 'AUTHORIZATION_FAILURE',
+          category: 'SECURITY_PRIVACY',
+          failureStage: 'PATH_CONFINEMENT',
+          recoverable: false,
+          retryEligible: false,
+          userSafeMessageKey: 'shahab.sdk.unauthorized_audio_path',
+          userSafeMessage: 'Symlinked audio paths are not permitted.',
+          jobId: null,
+          sessionId: null,
+          modelId: null,
+          runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+          evidenceRef: null,
+        });
+      }
+    }
+
+    let expectedStat: fs.Stats;
+    try {
+      expectedStat = fs.statSync(resolved);
+    } catch {
+      throw new ShahabSdkError({
+        code: 'AUDIO_DECODE_FAILURE',
+        category: 'AUDIO',
+        failureStage: 'AUDIO_READ',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.audio_not_found',
+        userSafeMessage: 'Requested audio source could not be resolved.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
+    if (!expectedStat.isFile()) {
+      throw new ShahabSdkError({
+        code: 'AUDIO_DECODE_FAILURE',
+        category: 'AUDIO',
+        failureStage: 'AUDIO_READ',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.audio_not_found',
+        userSafeMessage: 'Authorized audio source must be a regular file.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
+    if (expectedStat.size > this.maxPayloadBytes) {
+      throw new ShahabSdkError({
+        code: 'RESOURCE_EXHAUSTION',
+        category: 'RESOURCE',
+        failureStage: 'PAYLOAD_LIMIT',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.payload_too_large',
+        userSafeMessage: `Audio payload exceeds SDK limit (${this.maxPayloadBytes} bytes).`,
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    }
+    const noFollow =
+      typeof noFollowFlag === 'number'
+        ? noFollowFlag
+        : typeof fs.constants.O_NOFOLLOW === 'number'
+          ? fs.constants.O_NOFOLLOW
+          : 0;
+    let fd = -1;
+    try {
+      fd = fs.openSync(resolved, fs.constants.O_RDONLY | noFollow);
+      const openedStat = fs.fstatSync(fd);
+      if (
+        !openedStat.isFile() ||
+        openedStat.dev !== expectedStat.dev ||
+        openedStat.ino !== expectedStat.ino ||
+        openedStat.size !== expectedStat.size ||
+        openedStat.mtimeMs !== expectedStat.mtimeMs ||
+        openedStat.ctimeMs !== expectedStat.ctimeMs
+      ) {
+        throw new Error('PATH_CONFINEMENT');
+      }
+      let openedPath: string;
+      try {
+        openedPath = fs.realpathSync(`/proc/self/fd/${fd}`);
+      } catch {
+        try {
+          openedPath = fs.realpathSync(`/dev/fd/${fd}`);
+        } catch {
+          throw new Error('PATH_CONFINEMENT');
+        }
+      }
+      const openedRelative = path.relative(root, openedPath);
+      if (
+        openedPath !== resolved ||
+        openedRelative === '..' ||
+        openedRelative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(openedRelative)
+      ) {
+        throw new Error('PATH_CONFINEMENT');
+      }
+      if (openedStat.size > this.maxPayloadBytes) {
+        throw new Error('PAYLOAD_TOO_LARGE');
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      while (true) {
+        const remainingWithOverflowByte = this.maxPayloadBytes - totalBytes + 1;
+        const chunk = Buffer.alloc(Math.max(1, Math.min(64 * 1024, remainingWithOverflowByte)));
+        const bytesRead = fs.readSync(fd, chunk, 0, chunk.byteLength, null);
+        if (bytesRead === 0) break;
+        totalBytes += bytesRead;
+        if (totalBytes > this.maxPayloadBytes) throw new Error('PAYLOAD_TOO_LARGE');
+        chunks.push(chunk.subarray(0, bytesRead));
+      }
+      const finalStat = fs.fstatSync(fd);
+      if (
+        finalStat.dev !== openedStat.dev ||
+        finalStat.ino !== openedStat.ino ||
+        finalStat.size !== openedStat.size ||
+        finalStat.mtimeMs !== openedStat.mtimeMs ||
+        finalStat.ctimeMs !== openedStat.ctimeMs
+      ) {
+        throw new Error('PATH_CONFINEMENT');
+      }
+      return Buffer.concat(chunks, totalBytes);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'PAYLOAD_TOO_LARGE') {
+        throw new ShahabSdkError({
+          code: 'RESOURCE_EXHAUSTION',
+          category: 'RESOURCE',
+          failureStage: 'PAYLOAD_LIMIT',
+          recoverable: false,
+          retryEligible: false,
+          userSafeMessageKey: 'shahab.sdk.payload_too_large',
+          userSafeMessage: `Audio payload exceeds SDK limit (${this.maxPayloadBytes} bytes).`,
+          jobId: null,
+          sessionId: null,
+          modelId: null,
+          runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+          evidenceRef: null,
+        });
+      }
+      if (error instanceof Error && error.message === 'PATH_CONFINEMENT') {
+        throw new ShahabSdkError({
+          code: 'AUTHORIZATION_FAILURE',
+          category: 'SECURITY_PRIVACY',
+          failureStage: 'PATH_CONFINEMENT',
+          recoverable: false,
+          retryEligible: false,
+          userSafeMessageKey: 'shahab.sdk.unauthorized_audio_path',
+          userSafeMessage: 'Opened audio file could not be verified within the authorized workspace.',
+          jobId: null,
+          sessionId: null,
+          modelId: null,
+          runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+          evidenceRef: null,
+        });
+      }
+      throw new ShahabSdkError({
+        code: 'AUDIO_DECODE_FAILURE',
+        category: 'AUDIO',
+        failureStage: 'AUDIO_READ',
+        recoverable: false,
+        retryEligible: false,
+        userSafeMessageKey: 'shahab.sdk.audio_not_found',
+        userSafeMessage: 'Authorized audio file could not be opened safely.',
+        jobId: null,
+        sessionId: null,
+        modelId: null,
+        runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
+        evidenceRef: null,
+      });
+    } finally {
+      if (fd >= 0) fs.closeSync(fd);
+    }
+  }
+
   private extractAndValidateAudioSource(source: ShahabAudioSourceDescriptor): {
     readonly pcm16k: Float32Array;
     readonly durationSec: number;
@@ -968,57 +1268,7 @@ export class ShahabSdkEngine {
           evidenceRef: null,
         });
       }
-      const resolved = path.resolve(source.filePath);
-      if (!resolved.startsWith(this.authorizedWorkspaceRoot + path.sep) && resolved !== this.authorizedWorkspaceRoot) {
-        throw new ShahabSdkError({
-          code: 'AUTHORIZATION_FAILURE',
-          category: 'SECURITY_PRIVACY',
-          failureStage: 'PATH_CONFINEMENT',
-          recoverable: false,
-          retryEligible: false,
-          userSafeMessageKey: 'shahab.sdk.unauthorized_audio_path',
-          userSafeMessage: 'Audio file path is outside the authorized workspace boundary.',
-          jobId: null,
-          sessionId: null,
-          modelId: null,
-          runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
-          evidenceRef: null,
-        });
-      }
-      if (!fs.existsSync(resolved)) {
-        throw new ShahabSdkError({
-          code: 'AUDIO_DECODE_FAILURE',
-          category: 'AUDIO',
-          failureStage: 'AUDIO_READ',
-          recoverable: false,
-          retryEligible: false,
-          userSafeMessageKey: 'shahab.sdk.audio_not_found',
-          userSafeMessage: 'Requested audio source could not be read.',
-          jobId: null,
-          sessionId: null,
-          modelId: null,
-          runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
-          evidenceRef: null,
-        });
-      }
-      const stat = fs.statSync(resolved);
-      if (stat.size > this.maxPayloadBytes) {
-        throw new ShahabSdkError({
-          code: 'RESOURCE_EXHAUSTION',
-          category: 'RESOURCE',
-          failureStage: 'PAYLOAD_LIMIT',
-          recoverable: false,
-          retryEligible: false,
-          userSafeMessageKey: 'shahab.sdk.payload_too_large',
-          userSafeMessage: `Audio payload exceeds SDK limit (${this.maxPayloadBytes} bytes).`,
-          jobId: null,
-          sessionId: null,
-          modelId: null,
-          runtimeId: SHAHAB_RUNTIME_ADAPTER_VERSION,
-          evidenceRef: null,
-        });
-      }
-      const wavBuf = fs.readFileSync(resolved);
+      const wavBuf = this.readConfinedWavFile(source.filePath);
       const decoded = decodeWavToMono16k(wavBuf);
       // Copy buffer explicitly to guarantee ownership isolation (§11.1)
       pcm16k = new Float32Array(decoded.pcm16k);
@@ -1394,10 +1644,14 @@ export class ShahabSdkEngine {
     };
   }
 
-  public subscribeToJobEvents(jobId: string, listener: ShahabSdkEventListener): () => void {
+  public subscribeToJobEvents(
+    jobId: string,
+    listener: ShahabSdkEventListener,
+    projectId?: string,
+  ): () => void {
     this.assertNotDisposed(jobId);
     const job = this.jobs.get(jobId);
-    if (!job) {
+    if (!job || (projectId && job.projectId !== projectId)) {
       throw new ShahabSdkError({
         code: 'JOB_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1524,14 +1778,14 @@ export class ShahabSdkEngine {
     return job.finalResult;
   }
 
-  public getJobEvents(jobId: string): readonly ShahabSdkEvent[] {
+  public getJobEvents(jobId: string, projectId?: string): readonly ShahabSdkEvent[] {
     const job = this.jobs.get(jobId);
-    return job ? [...job.events] : [];
+    return job && (!projectId || job.projectId === projectId) ? [...job.events] : [];
   }
 
-  public disposeJob(jobId: string): boolean {
+  public disposeJob(jobId: string, projectId?: string): boolean {
     const job = this.jobs.get(jobId);
-    if (!job) return false;
+    if (!job || (projectId && job.projectId !== projectId)) return false;
     job.listeners.clear();
     return this.jobs.delete(jobId);
   }
@@ -1592,7 +1846,13 @@ export class ShahabSdkEngine {
   public async appendAudioChunk(chunk: ShahabSdkAudioChunk): Promise<ShahabSdkChunkAcknowledgement> {
     this.assertNotDisposed(null, chunk.sessionId);
     const rec = this.streamingSessions.get(chunk.sessionId);
-    if (!rec || rec.disposed || rec.cancelled || rec.finalized) {
+    if (
+      !rec ||
+      rec.disposed ||
+      rec.cancelled ||
+      rec.finalized ||
+      (chunk.projectId && rec.projectId !== chunk.projectId)
+    ) {
       throw new ShahabSdkError({
         code: 'SESSION_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1624,10 +1884,6 @@ export class ShahabSdkEngine {
       };
     }
 
-    const outOfOrder = rec.lastSequence >= 0 && chunk.sequenceNumber !== rec.lastSequence + 1;
-    rec.seenSequences.add(chunk.sequenceNumber);
-    rec.lastSequence = Math.max(rec.lastSequence, chunk.sequenceNumber);
-
     // Copy chunk buffer so caller owns original memory safely
     const copy = new Float32Array(chunk.pcmFloat32);
     const ingestRes = rec.session.ingestChunk({
@@ -1639,6 +1895,14 @@ export class ShahabSdkEngine {
       pcmInterleaved: copy,
       capturedAtMs: Date.now(),
     });
+    const outOfOrder =
+      ingestRes.validation.accepted &&
+      rec.lastSequence >= 0 &&
+      chunk.sequenceNumber !== rec.lastSequence + 1;
+    if (ingestRes.validation.accepted && !ingestRes.backpressured) {
+      rec.seenSequences.add(chunk.sequenceNumber);
+      rec.lastSequence = Math.max(rec.lastSequence, chunk.sequenceNumber);
+    }
     const emittedRevs = ingestRes.validation.accepted && !ingestRes.backpressured
       ? await rec.session.processPendingWindows()
       : [];
@@ -1658,7 +1922,7 @@ export class ShahabSdkEngine {
     return ack;
   }
 
-  public async finalizeStreamingSession(sessionId: string): Promise<{
+  public async finalizeStreamingSession(sessionId: string, projectId?: string): Promise<{
     readonly sessionId: string;
     readonly streamingMode: ShahabStreamingMode;
     readonly finalTextVerbatim: string;
@@ -1667,7 +1931,7 @@ export class ShahabSdkEngine {
   }> {
     this.assertNotDisposed(null, sessionId);
     const rec = this.streamingSessions.get(sessionId);
-    if (!rec || rec.disposed) {
+    if (!rec || rec.disposed || (projectId && rec.projectId !== projectId)) {
       throw new ShahabSdkError({
         code: 'SESSION_NOT_FOUND',
         category: 'LIFECYCLE',
@@ -1700,18 +1964,18 @@ export class ShahabSdkEngine {
     };
   }
 
-  public cancelStreamingSession(sessionId: string): boolean {
+  public cancelStreamingSession(sessionId: string, projectId?: string): boolean {
     const rec = this.streamingSessions.get(sessionId);
-    if (!rec) return false;
+    if (!rec || (projectId && rec.projectId !== projectId)) return false;
     rec.cancelled = true;
     rec.session.cancel('Cancelled via SHAHAB SDK');
     this.emitStreamEvent(rec, 'STREAM_CANCELLED', {});
     return true;
   }
 
-  public disposeStreamingSession(sessionId: string): boolean {
+  public disposeStreamingSession(sessionId: string, projectId?: string): boolean {
     const rec = this.streamingSessions.get(sessionId);
-    if (!rec) return false;
+    if (!rec || (projectId && rec.projectId !== projectId)) return false;
     rec.disposed = true;
     rec.listeners.clear();
     return this.streamingSessions.delete(sessionId);
@@ -2044,6 +2308,9 @@ export class ShahabSdkEngine {
   /** Idempotent explicit resource cleanup (§4.1 & §11.2). */
   public async dispose(): Promise<void> {
     if (this.disposed) return;
+    if (this.initializationPromise) {
+      await this.initializationPromise.catch(() => {});
+    }
     this.disposed = true;
     for (const job of this.jobs.values()) {
       job.abortController.abort();

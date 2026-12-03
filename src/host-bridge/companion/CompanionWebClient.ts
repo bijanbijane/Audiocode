@@ -86,6 +86,45 @@ export interface CompanionJobStatus {
   readonly errorMessage: string | null;
 }
 
+export function isValidCompanionHealthResponse(value: unknown): value is CompanionHealthResponse {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<CompanionHealthResponse>;
+  return (
+    typeof v.service === 'string' &&
+    typeof v.serviceVersion === 'string' &&
+    typeof v.ipcProtocolVersion === 'string' &&
+    v.offlineOnlyEnforced === true &&
+    v.cloudUploadDisabled === true &&
+    !!v.runtime &&
+    typeof v.runtime.available === 'boolean' &&
+    typeof v.runtime.runtimeName === 'string' &&
+    typeof v.runtime.cpuThreads === 'number' &&
+    Number.isFinite(v.runtime.cpuThreads) &&
+    Array.isArray(v.runtime.installedModels) &&
+    typeof v.activeJobs === 'number' &&
+    Number.isFinite(v.activeJobs)
+  );
+}
+
+export function isValidCompanionJobStatus(value: unknown): value is CompanionJobStatus {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<CompanionJobStatus>;
+  return (
+    typeof v.jobId === 'string' &&
+    ['QUEUED', 'RUNNING', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(v.status as CompanionJobStatus['status']) &&
+    typeof v.progressPct === 'number' &&
+    Number.isFinite(v.progressPct) &&
+    v.progressPct >= 0 &&
+    v.progressPct <= 100 &&
+    typeof v.currentChunk === 'number' &&
+    Number.isFinite(v.currentChunk) &&
+    typeof v.totalChunks === 'number' &&
+    Number.isFinite(v.totalChunks) &&
+    typeof v.elapsedMs === 'number' &&
+    Number.isFinite(v.elapsedMs)
+  );
+}
+
 function generateClientInstanceId(): string {
   if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
     throw new Error('Secure random generator is required for Companion client identity.');
@@ -222,7 +261,8 @@ export class CompanionWebClient {
         signal,
       });
       if (!resp.ok) return null;
-      return await parseJsonResponseSafe<CompanionHealthResponse>(resp, 'Companion Health');
+      const health = await parseJsonResponseSafe<unknown>(resp, 'Companion Health');
+      return isValidCompanionHealthResponse(health) ? health : null;
     } catch {
       return null;
     }
@@ -268,6 +308,7 @@ export class CompanionWebClient {
     command: 'CAPABILITY_LIST' | 'CAPABILITY_EXECUTE' | 'JOB_SUBMIT' | 'JOB_STATUS' | 'JOB_CANCEL' | 'HOST_CAPABILITY_MATRIX',
     payload: Record<string, unknown>,
     signal?: AbortSignal,
+    validateResponse?: (value: unknown) => value is TResponse,
   ): Promise<TResponse> {
     await this.ensureSession(signal);
     const resp = await fetch(`${this.baseUrl}/ipc`, {
@@ -317,6 +358,9 @@ export class CompanionWebClient {
       if (!retry.ok) {
         throw new Error(retryData.message || retryData.error || `Companion IPC error (${retry.status})`);
       }
+      if (validateResponse && !validateResponse(retryData)) {
+        throw new Error(`Companion IPC (${command}) response failed runtime validation.`);
+      }
       return retryData as TResponse;
     }
 
@@ -326,6 +370,9 @@ export class CompanionWebClient {
     );
     if (!resp.ok) {
       throw new Error(data.message || data.error || `Companion IPC error (${resp.status})`);
+    }
+    if (validateResponse && !validateResponse(data)) {
+      throw new Error(`Companion IPC (${command}) response failed runtime validation.`);
     }
     return data as TResponse;
   }

@@ -43,7 +43,17 @@ export function decodeBpeTokenIdsCanonical(
   return text.replace(/▁/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-
+export function validateTransducerTokenSequence(
+  tokenIds: readonly number[],
+  vocab: readonly string[],
+): void {
+  for (let i = 0; i < tokenIds.length; i++) {
+    const id = tokenIds[i];
+    if (!Number.isInteger(id) || id < 0 || id >= vocab.length) {
+      throw new Error(`DECODER_INVALID_TOKEN_ID: ${String(id)} is outside the vocabulary.`);
+    }
+  }
+}
 
 /**
  * Computes validated frame stride in seconds.
@@ -96,10 +106,21 @@ function logAddExp(a: number, b: number): number {
 
 function logSoftmaxInto(logits: Float32Array, dst: Float32Array): void {
   const len = logits.length;
+  if (len === 0) {
+    throw new Error('DECODER_INVALID_LOGIT_LENGTH: joiner returned an empty logits row.');
+  }
   let maxVal = -Infinity;
+  let hasFiniteValue = false;
   for (let i = 0; i < len; i++) {
     const v = logits[i];
+    if (!Number.isFinite(v)) {
+      throw new Error('DECODER_NON_FINITE_LOGIT: joiner returned a non-finite score.');
+    }
+    hasFiniteValue = true;
     if (v > maxVal) maxVal = v;
+  }
+  if (!hasFiniteValue) {
+    throw new Error('DECODER_INVALID_LOGIT_LENGTH: joiner returned no finite logits.');
   }
   let sumExp = 0;
   for (let i = 0; i < len; i++) {
@@ -115,6 +136,7 @@ export interface BatchedTransducerDecodeResult {
   readonly rawText: string;
   readonly tokenIds: readonly number[];
   readonly tokenTimestampsSec: readonly number[];
+  /** Uncalibrated decoder log score; includes blank-frame scores and is not a confidence probability. */
   readonly logProbSum: number;
   readonly decoderBatchInvocations: number;
   readonly joinerBatchInvocations: number;
@@ -197,9 +219,10 @@ export async function runBatchedModifiedBeamSearch(params: {
     readonly node: TrieNode;
     score: number;
     bestArrivalScore: number;
+    emittedCount: number;
   }
 
-  let beams: ActiveBeam[] = [{ node: rootNode, score: 0, bestArrivalScore: 0 }];
+  let beams: ActiveBeam[] = [{ node: rootNode, score: 0, bestArrivalScore: 0, emittedCount: 0 }];
 
   const topIds = new Int32Array(maxK);
   const topLps = new Float64Array(maxK);
@@ -256,6 +279,9 @@ export async function runBatchedModifiedBeamSearch(params: {
     // Ensure scratchpad pool has enough reusable Float32Array buffers
     for (let i = 0; i < frameLogits.length; i++) {
       const logits = frameLogits[i];
+      if (!(logits instanceof Float32Array) || logits.length === 0) {
+        throw new Error('DECODER_INVALID_LOGIT_SHAPE: joiner returned a malformed logits row.');
+      }
       if (!scratchLogProbs[i] || scratchLogProbs[i].length !== logits.length) {
         scratchLogProbs[i] = new Float32Array(logits.length);
       }
@@ -303,7 +329,13 @@ export async function runBatchedModifiedBeamSearch(params: {
 
       for (let i = 0; i < count; i++) {
         const candId = topIds[i];
+        if (!Number.isInteger(candId) || candId < 0 || candId >= vocab.length) {
+          throw new Error(`DECODER_INVALID_TOKEN_ID: joiner selected ${candId}.`);
+        }
         const newScore = hyp.score + topLps[i];
+        if (!Number.isFinite(newScore)) {
+          throw new Error('DECODER_NON_FINITE_SCORE: beam candidate score is not finite.');
+        }
         const targetNode = candId === 0 ? hyp.node : getOrCreateChild(hyp.node, candId, frameTs);
         const existing = nextMap.get(targetNode.nodeId);
         if (!existing) {
@@ -316,6 +348,7 @@ export async function runBatchedModifiedBeamSearch(params: {
             node: targetNode,
             score: newScore,
             bestArrivalScore: newScore,
+            emittedCount: candId === 0 ? hyp.emittedCount : hyp.emittedCount + 1,
           });
         } else {
           existing.score = logAddExp(existing.score, newScore);
@@ -329,9 +362,7 @@ export async function runBatchedModifiedBeamSearch(params: {
       }
     }
 
-    beams = Array.from(nextMap.values())
-      .sort((a, b) => b.score - a.score)
-      .slice(0, beamSize);
+    beams = Array.from(nextMap.values()).sort((a, b) => b.score - a.score).slice(0, beamSize);
   }
 
   // Reconstruct winning token sequence once at the end by walking Trie parent pointers
@@ -346,6 +377,7 @@ export async function runBatchedModifiedBeamSearch(params: {
   }
   emitted.reverse();
   timestamps.reverse();
+  validateTransducerTokenSequence(emitted, vocab);
 
   return {
     rawText: decodeBpeTokenIdsCanonical(emitted, vocab),
@@ -401,6 +433,9 @@ export async function runGreedyTransducerSearch(params: {
     }
     const [logits] = await callbacks.runJoinerBatch(t, [decVec]);
     joinerBatchInvocations++;
+    if (!(logits instanceof Float32Array) || logits.length === 0) {
+      throw new Error('DECODER_INVALID_LOGIT_SHAPE: joiner returned a malformed logits row.');
+    }
     if (!logProbScratch || logProbScratch.length !== logits.length) {
       logProbScratch = new Float32Array(logits.length);
     }
@@ -410,20 +445,30 @@ export async function runGreedyTransducerSearch(params: {
     let bestScore = logProbScratch[0] - blankPenalty;
     for (let v = 1; v < logProbScratch.length; v++) {
       const score = logProbScratch[v];
+      if (!Number.isFinite(score)) {
+        throw new Error('DECODER_NON_FINITE_LOGIT: joiner returned a non-finite score.');
+      }
       if (score > bestScore) {
         bestScore = score;
         bestId = v;
       }
     }
+    if (!Number.isFinite(bestScore)) {
+      throw new Error('DECODER_NON_FINITE_SCORE: greedy candidate score is not finite.');
+    }
+    logProbSum += bestScore;
     if (bestId !== 0) {
       emitted.push(bestId);
       timestamps.push(Number((t * frameStrideSec).toFixed(3)));
-      logProbSum += bestScore;
+      if (!Number.isInteger(bestId) || bestId < 0 || bestId >= vocab.length) {
+        throw new Error(`DECODER_INVALID_TOKEN_ID: greedy selected ${bestId}.`);
+      }
       ctx0 = ctx1;
       ctx1 = bestId;
       decVec = await getDecoderVec(ctx0, ctx1);
     }
   }
+  validateTransducerTokenSequence(emitted, vocab);
 
   return {
     rawText: decodeBpeTokenIdsCanonical(emitted, vocab),

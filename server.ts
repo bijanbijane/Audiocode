@@ -1970,10 +1970,46 @@ async function startServer() {
   const webServingEnabled = IS_PROD
     ? process.env.DISABLE_WEB_HOST !== 'true'
     : process.env.DISABLE_EMBEDDED_VITE !== 'true';
-  app.listen(PORT, bindHost, () => {
+  const httpServer = app.listen(PORT, bindHost, () => {
     console.log(
       `Avapardaz Express API listening on http://${bindHost}:${PORT} (mode=${audioApiSecurityGuard.config.mode}, webServing=${webServingEnabled})`,
     );
+  });
+
+  let shutdownStarted = false;
+  const shutdown = async (signal: string) => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    console.log(`[AVAPARDAZ] Graceful shutdown requested (${signal}).`);
+    let shutdownError: unknown = null;
+    try {
+      await shahabZipformerRuntime.dispose();
+    } catch (error) {
+      shutdownError = error;
+    }
+    localCompanionService.neuralEngine.unloadActiveModel();
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+    });
+    if (shutdownError) {
+      throw shutdownError;
+    }
+  };
+  process.once('SIGTERM', () => {
+    void shutdown('SIGTERM')
+      .then(() => process.exit(0))
+      .catch((error) => {
+        console.error('[AVAPARDAZ] Graceful shutdown failed.', error);
+        process.exit(1);
+      });
+  });
+  process.once('SIGINT', () => {
+    void shutdown('SIGINT')
+      .then(() => process.exit(0))
+      .catch((error) => {
+        console.error('[AVAPARDAZ] Graceful shutdown failed.', error);
+        process.exit(1);
+      });
   });
 }
 

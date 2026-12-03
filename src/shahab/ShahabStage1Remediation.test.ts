@@ -25,7 +25,13 @@ import {
   normalizeCanonicalPersianUtterance,
   resolveValidatedFrameStrideSec,
   runBatchedModifiedBeamSearch,
+  runGreedyTransducerSearch,
+  validateTransducerTokenSequence,
 } from './core/ShahabCoreDecoder';
+import {
+  SHAHABBoundedAudioQueue,
+  SHAHABMonotonicAudioTimeline,
+} from './ShahabStreamingEngine';
 import {
   decodeBpeTokenIdsToText,
   decodeWavToMono16k,
@@ -197,6 +203,31 @@ test('SHB-F01: ShahabOnnxInspector counts dynamic-INT8 *_quantized weights as pa
   assert.equal(stats.totalInitializerElementCount, 393_216 + 384 + 384 + 384 + 2);
 });
 
+test('Streaming backpressure does not advance timeline and retry is lossless', () => {
+  const timeline = new SHAHABMonotonicAudioTimeline();
+  const queue = new SHAHABBoundedAudioQueue<Float32Array>(1);
+  const chunk = {
+    sessionId: 'stream-resource',
+    sequenceNumber: 0,
+    startSampleIndex: 0,
+    sampleRateHz: 16000,
+    channels: 1,
+    pcmInterleaved: new Float32Array(1600),
+    capturedAtMs: Date.now(),
+  };
+  assert.equal(queue.enqueue(new Float32Array(1600)).enqueued, true);
+  const first = queue.enqueue(new Float32Array(1600));
+  assert.equal(first.enqueued, false);
+  assert.equal(first.backpressured, true);
+  assert.equal(timeline.validate(chunk).accepted, true);
+  assert.equal(timeline.getAcceptedChunkCount(), 0);
+  queue.dequeue();
+  assert.equal(queue.enqueue(new Float32Array(1600)).enqueued, true);
+  timeline.commit(chunk);
+  assert.equal(timeline.getAcceptedChunkCount(), 1);
+  assert.equal(timeline.validate({ ...chunk }).accepted, false);
+});
+
 test('SHB-F01: ShahabCompactModelResearch uses dynamic measured metrics instead of hardcoded 11470768 or 55.66 MiB', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-compact-test-'));
   try {
@@ -237,6 +268,72 @@ test('SHB-F01: ShahabCompactModelResearch uses dynamic measured metrics instead 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Decoder preserves raw score semantics, rejects malformed scores and token IDs, and allows repeated speech tokens', async () => {
+  const vocab = ['<blk>', '▁سلام', '▁دنیا'];
+
+  assert.throws(
+    () => validateTransducerTokenSequence([1, 999], vocab),
+    /DECODER_INVALID_TOKEN_ID/,
+  );
+  assert.doesNotThrow(() => validateTransducerTokenSequence(new Array(80).fill(1), vocab));
+
+  const blankHeavy = await runGreedyTransducerSearch({
+    numFrames: 5,
+    vocab,
+    blankPenalty: 0,
+    frameStrideSec: 0.04,
+    callbacks: {
+      runDecoderBatch: async (contexts) => contexts.map(() => new Float32Array([0])),
+      runJoinerBatch: async () => [new Float32Array([2, 0, -1])],
+    },
+  });
+  assert.deepEqual(blankHeavy.tokenIds, []);
+  assert.ok(blankHeavy.logProbSum < 0);
+  assert.ok(Math.abs(blankHeavy.logProbSum - -0.8495) < 0.001);
+
+  const repeatedSpeech = await runGreedyTransducerSearch({
+    numFrames: 80,
+    vocab,
+    blankPenalty: 0,
+    frameStrideSec: 0.04,
+    callbacks: {
+      runDecoderBatch: async (contexts) => contexts.map(() => new Float32Array([0])),
+      runJoinerBatch: async () => [new Float32Array([0, 3, 0])],
+    },
+  });
+  assert.deepEqual(repeatedSpeech.tokenIds, new Array(80).fill(1));
+  assert.ok(Number.isFinite(repeatedSpeech.logProbSum));
+
+  await assert.rejects(
+    () =>
+      runGreedyTransducerSearch({
+        numFrames: 2,
+        vocab,
+        blankPenalty: 0,
+        frameStrideSec: 0.04,
+        callbacks: {
+          runDecoderBatch: async (contexts) => contexts.map(() => new Float32Array([1, 384])),
+          runJoinerBatch: async () => [new Float32Array([NaN, 1, 0])],
+        },
+      }),
+    /DECODER_NON_FINITE_LOGIT/,
+  );
+  await assert.rejects(
+    () =>
+      runGreedyTransducerSearch({
+        numFrames: 1,
+        vocab,
+        blankPenalty: 0,
+        frameStrideSec: 0.04,
+        callbacks: {
+          runDecoderBatch: async (contexts) => contexts.map(() => new Float32Array([1, 384])),
+          runJoinerBatch: async () => [new Float32Array([0, 0, 0, 100])],
+        },
+      }),
+    /DECODER_INVALID_TOKEN_ID/,
+  );
 });
 
 // ============================================================================
@@ -488,6 +585,20 @@ test('SHB-F06: BPE special tokens filtered identically, dynamic frame stride ada
 // ============================================================================
 // TEST 5: SHB-F07 & SHB-F02 — Tenant-Isolated Context Memory, Concurrency, Runtime & Router Wiring
 // ============================================================================
+
+test('Context memory corruption fails closed instead of silently returning empty authoritative state', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-context-corruption-'));
+  try {
+    const store = new ShahabContextMemoryStore({ rootDir: tmpDir });
+    fs.writeFileSync(path.join(tmpDir, `memory_${crypto.createHash('sha256').update('owner-corrupt').digest('hex').slice(0, 32)}.json`), '{bad json', { mode: 0o600 });
+    assert.throws(
+      () => store.listEntries({ ownerId: 'owner-corrupt' }),
+      /CONTEXT_MEMORY_CORRUPTED/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 
 test('SHB-F07: ShahabContextMemoryStore enforces tenant isolation (blocks IDOR), handles concurrent writes without lost updates, and excludes UNVERIFIED_CANDIDATE', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-mem-store-'));

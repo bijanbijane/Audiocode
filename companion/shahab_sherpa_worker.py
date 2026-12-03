@@ -16,14 +16,19 @@ import sys
 import wave
 from typing import Any
 
+WORKER_PROTOCOL_VERSION = "1.0.0"
+
 
 def emit(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
     sys.stdout.flush()
 
 
-def read_canonical_pcm16_wav(path: str, max_duration_sec: float) -> tuple[int, array.array]:
+def read_canonical_pcm16_wav(path: str, max_duration_sec: float, wav_root: str) -> tuple[int, array.array]:
     resolved = os.path.realpath(path)
+    root = os.path.realpath(wav_root)
+    if os.path.commonpath([resolved, root]) != root:
+        raise ValueError("WAV_PATH_OUTSIDE_WORKER_ROOT")
     if not os.path.isfile(resolved):
         raise FileNotFoundError("AUDIO_CHUNK_NOT_FOUND")
 
@@ -61,6 +66,7 @@ def main() -> int:
     parser.add_argument("--num-threads", type=int, default=4)
     parser.add_argument("--provider", default="cpu")
     parser.add_argument("--max-chunk-sec", type=float, default=35.0)
+    parser.add_argument("--wav-root", required=True)
     args = parser.parse_args()
 
     try:
@@ -81,12 +87,13 @@ def main() -> int:
         )
         emit({
             "type": "ready",
+            "protocolVersion": WORKER_PROTOCOL_VERSION,
             "ok": True,
             "runtime": "sherpa-onnx-python-persistent",
             "runtimeVersion": getattr(sherpa_onnx, "__version__", "unknown"),
         })
     except Exception as exc:  # initialization failures must be explicit to the Node host
-        emit({"type": "ready", "ok": False, "error": str(exc)[:1000]})
+        emit({"type": "ready", "protocolVersion": WORKER_PROTOCOL_VERSION, "ok": False, "error": "WORKER_START_FAILED"})
         return 2
 
     for raw_line in sys.stdin:
@@ -98,13 +105,13 @@ def main() -> int:
             request = json.loads(line)
             request_id = str(request.get("requestId", ""))
             if request.get("type") == "shutdown":
-                emit({"type": "shutdown", "ok": True, "requestId": request_id})
+                emit({"type": "shutdown", "protocolVersion": WORKER_PROTOCOL_VERSION, "ok": True, "requestId": request_id})
                 return 0
             if request.get("type") != "transcribe" or not request_id:
                 raise ValueError("INVALID_WORKER_REQUEST")
 
             sample_rate, waveform = read_canonical_pcm16_wav(
-                str(request.get("wavPath", "")), args.max_chunk_sec
+                str(request.get("wavPath", "")), args.max_chunk_sec, args.wav_root
             )
             stream = recognizer.create_stream()
             stream.accept_waveform(sample_rate, waveform)
@@ -118,6 +125,8 @@ def main() -> int:
 
             emit({
                 "type": "result",
+                "protocolVersion": WORKER_PROTOCOL_VERSION,
+                "protocolVersion": WORKER_PROTOCOL_VERSION,
                 "requestId": request_id,
                 "ok": True,
                 "lang": str(getattr(result, "lang", "") or ""),
@@ -128,11 +137,21 @@ def main() -> int:
                 "ysLogProbs": [float(value) for value in ys_log_probs],
             })
         except Exception as exc:
+            error_code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "WORKER_INFERENCE_FAILED"
+            if error_code not in {
+                "AUDIO_CHUNK_NOT_FOUND",
+                "UNSUPPORTED_CANONICAL_WAV",
+                "AUDIO_CHUNK_DURATION_OUT_OF_RANGE",
+                "TRUNCATED_CANONICAL_WAV",
+                "INVALID_WORKER_REQUEST",
+                "WAV_PATH_OUTSIDE_WORKER_ROOT",
+            }:
+                error_code = "WORKER_INFERENCE_FAILED"
             emit({
                 "type": "result",
                 "requestId": str(locals().get("request_id", "")),
                 "ok": False,
-                "error": str(exc)[:1000],
+                "error": error_code,
             })
 
     return 0

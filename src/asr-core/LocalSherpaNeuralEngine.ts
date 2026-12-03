@@ -808,8 +808,11 @@ function resolvePersistentSherpaPythonWorker(model: InstalledLocalNeuralModel): 
   };
 }
 
+const SHAHAB_PYTHON_WORKER_PROTOCOL_VERSION = '1.0.0';
+
 async function startPersistentSherpaPythonWorker(params: {
   readonly model: InstalledLocalNeuralModel;
+  readonly wavRoot: string;
   readonly numThreads: number;
   readonly signal?: AbortSignal;
   readonly memoryTracker?: NativeIngestionMemoryTracker;
@@ -834,6 +837,7 @@ async function startPersistentSherpaPythonWorker(params: {
     resolved.workerScriptPath,
     '--model', resolved.modelPath,
     '--tokens', resolved.tokensPath,
+    '--wav-root', params.wavRoot,
     '--num-threads', String(params.numThreads),
     '--provider', 'cpu',
   ], {
@@ -869,7 +873,11 @@ async function startPersistentSherpaPythonWorker(params: {
       throw new Error(`SHAHAB_PYTHON_WORKER_EXITED: ${stderrTail.split('\n').slice(-6).join(' | ')}`);
     }
     try {
-      return JSON.parse(next.value) as Record<string, unknown>;
+      const parsed = JSON.parse(next.value) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('SHAHAB_PYTHON_WORKER_PROTOCOL_ERROR');
+      }
+      return parsed as Record<string, unknown>;
     } catch {
       throw new Error(`SHAHAB_PYTHON_WORKER_PROTOCOL_ERROR: ${String(next.value).slice(0, 240)}`);
     }
@@ -919,6 +927,9 @@ async function startPersistentSherpaPythonWorker(params: {
     if (ready.type !== 'ready' || ready.ok !== true) {
       throw new Error(`SHAHAB_PYTHON_WORKER_START_FAILED: ${String(ready.error ?? 'Invalid worker readiness response')}`);
     }
+    if (ready.protocolVersion !== SHAHAB_PYTHON_WORKER_PROTOCOL_VERSION) {
+      throw new Error('SHAHAB_PYTHON_WORKER_PROTOCOL_MISMATCH');
+    }
   } catch (error) {
     await close();
     throw error;
@@ -944,12 +955,27 @@ async function startPersistentSherpaPythonWorker(params: {
         if (response.type !== 'result' || response.requestId !== requestId) {
           throw new Error('SHAHAB_PYTHON_WORKER_RESPONSE_MISMATCH');
         }
+        if (response.protocolVersion !== SHAHAB_PYTHON_WORKER_PROTOCOL_VERSION) {
+          throw new Error('SHAHAB_PYTHON_WORKER_PROTOCOL_MISMATCH');
+        }
         if (response.ok !== true) {
           throw new Error(`SHAHAB_PYTHON_INFERENCE_FAILED: ${String(response.error ?? 'Unknown inference error')}`);
         }
+        if (
+          typeof response.text !== 'string' ||
+          !Array.isArray(response.tokens) ||
+          !Array.isArray(response.timestamps) ||
+          !Array.isArray(response.durations) ||
+          !Array.isArray(response.ysLogProbs) ||
+          !response.timestamps.every((v) => typeof v === 'number' && Number.isFinite(v)) ||
+          !response.durations.every((v) => typeof v === 'number' && Number.isFinite(v)) ||
+          !response.ysLogProbs.every((v) => typeof v === 'number' && Number.isFinite(v))
+        ) {
+          throw new Error('SHAHAB_PYTHON_WORKER_INVALID_RESPONSE');
+        }
         return {
           lang: typeof response.lang === 'string' ? response.lang : undefined,
-          text: typeof response.text === 'string' ? response.text : '',
+          text: response.text,
           tokens: Array.isArray(response.tokens) ? response.tokens.map(String) : [],
           timestamps: Array.isArray(response.timestamps) ? response.timestamps.map(Number) : [],
           durations: Array.isArray(response.durations) ? response.durations.map(Number) : [],
@@ -1783,6 +1809,7 @@ export class LocalSherpaNeuralEngine {
       if (model.architecture === 'nemo-ctc') {
         persistentWorker = await startPersistentSherpaPythonWorker({
           model,
+          wavRoot: tempDir,
           numThreads,
           signal: request.signal,
           memoryTracker,

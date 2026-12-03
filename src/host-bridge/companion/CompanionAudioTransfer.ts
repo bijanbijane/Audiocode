@@ -474,6 +474,21 @@ export function parseWavHeaderFromInitialBytes(
   }
 
   const bytesPerFrame = channels * (bitsPerSample / 8);
+  if (dataByteLength % bytesPerFrame !== 0) {
+    return {
+      valid: false,
+      audioFormat,
+      channels,
+      sampleRateHz,
+      bitsPerSample,
+      dataOffsetBytes,
+      dataByteLength,
+      frameCount: 0,
+      isRf64,
+      errorCode: 'INVALID_WAV_PARTIAL_FRAME',
+      errorMessage: 'WAV data chunk ends with a partial audio frame.',
+    };
+  }
   const frameCount = Math.floor(dataByteLength / bytesPerFrame);
 
   return {
@@ -609,9 +624,11 @@ export class CompanionAudioTransferManager {
   private readonly stagingDir: string;
   private readonly maxTransferBytes: number;
   private readonly maxTotalStagingBytes: number;
+  private readonly maxPerOwnerStagingBytes: number;
   private readonly maxConcurrentTransfers: number;
   private readonly ttlMs: number;
   private totalReservedStagingBytes = 0;
+  private readonly reservedStagingBytesByOwner = new Map<string, number>();
   private orphanedFilesCleanedOnStartup = 0;
   public readonly memoryAccountant = new CompanionTransferMemoryAccountant();
 
@@ -619,6 +636,7 @@ export class CompanionAudioTransferManager {
     readonly stagingDir?: string;
     readonly maxTransferBytes?: number;
     readonly maxTotalStagingBytes?: number;
+    readonly maxPerOwnerStagingBytes?: number;
     readonly maxConcurrentTransfers?: number;
     readonly ttlMs?: number;
     readonly cleanupOrphansOnStartup?: boolean;
@@ -628,6 +646,7 @@ export class CompanionAudioTransferManager {
     );
     this.maxTransferBytes = options?.maxTransferBytes ?? 512 * 1024 * 1024; // 512 MiB per transfer
     this.maxTotalStagingBytes = options?.maxTotalStagingBytes ?? 1024 * 1024 * 1024; // 1 GiB total staging quota
+    this.maxPerOwnerStagingBytes = options?.maxPerOwnerStagingBytes ?? 512 * 1024 * 1024;
     this.maxConcurrentTransfers = Math.max(1, options?.maxConcurrentTransfers ?? 4);
     this.ttlMs = options?.ttlMs ?? 15 * 60 * 1000;
 
@@ -831,6 +850,10 @@ export class CompanionAudioTransferManager {
         0,
         this.totalReservedStagingBytes - target.reservedQuotaBytes,
       );
+      const ownerReserved = this.reservedStagingBytesByOwner.get(target.ownerId) ?? 0;
+      const ownerNext = Math.max(0, ownerReserved - target.reservedQuotaBytes);
+      if (ownerNext === 0) this.reservedStagingBytesByOwner.delete(target.ownerId);
+      else this.reservedStagingBytesByOwner.set(target.ownerId, ownerNext);
       target.reservedQuotaBytes = 0;
     }
 
@@ -955,6 +978,16 @@ export class CompanionAudioTransferManager {
         message: 'expectedSha256 must be a 64-character hex digest.',
       };
     }
+    const ownerId = req.ownerId.trim();
+    const ownerReserved = this.reservedStagingBytesByOwner.get(ownerId) ?? 0;
+    if (ownerReserved + req.expectedBytes > this.maxPerOwnerStagingBytes) {
+      return {
+        ok: false,
+        statusCode: 507,
+        code: 'OWNER_TEMP_STORAGE_QUOTA_EXCEEDED',
+        message: `Owner temp storage quota exceeded (${ownerReserved + req.expectedBytes} > ${this.maxPerOwnerStagingBytes} bytes).`,
+      };
+    }
 
     if (this.sessions.size >= this.maxConcurrentTransfers) {
       return {
@@ -975,7 +1008,6 @@ export class CompanionAudioTransferManager {
     }
 
     const transferId = `xfr_${crypto.randomBytes(16).toString('hex')}`;
-    const ownerId = req.ownerId.trim();
     const safeName =
       typeof req.filename === 'string' && req.filename.trim().length > 0
         ? path.basename(req.filename.trim()).replace(/[^a-zA-Z0-9._\-\u0600-\u06FF]/g, '_')
@@ -996,6 +1028,7 @@ export class CompanionAudioTransferManager {
     }
 
     this.totalReservedStagingBytes += req.expectedBytes;
+    this.reservedStagingBytesByOwner.set(ownerId, (this.reservedStagingBytesByOwner.get(ownerId) ?? 0) + req.expectedBytes);
     const nowMs = Date.now();
     const session: ActiveAudioTransferSession = {
       transferId,

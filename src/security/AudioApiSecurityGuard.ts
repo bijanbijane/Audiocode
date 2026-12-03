@@ -590,22 +590,18 @@ class NonceReplayStore {
   private readonly maxEntries = 20_000;
 
   public consume(key: string, expiresAtMs: number, nowMs: number): boolean {
-    // Periodic sweep of expired nonces
-    if (this.entries.size > 512) {
-      for (const [k, exp] of this.entries.entries()) {
-        if (nowMs > exp) this.entries.delete(k);
-      }
+    // Evict only expired entries. Never evict still-valid replay evidence under pressure.
+    for (const [k, exp] of this.entries.entries()) {
+      if (nowMs > exp) this.entries.delete(k);
     }
     const existingExp = this.entries.get(key);
     if (existingExp !== undefined && nowMs <= existingExp) {
       return false;
     }
-    this.entries.set(key, expiresAtMs);
-    while (this.entries.size > this.maxEntries) {
-      const oldestKey = this.entries.keys().next().value;
-      if (!oldestKey) break;
-      this.entries.delete(oldestKey);
+    if (this.entries.size >= this.maxEntries) {
+      return false;
     }
+    this.entries.set(key, expiresAtMs);
     return true;
   }
 }

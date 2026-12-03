@@ -147,13 +147,27 @@ export function probeAudioStreamInfo(filePath: string): {
       streams?: Array<{ sample_rate?: string; channels?: number; codec_name?: string }>;
     };
     const s = parsed.streams?.[0];
+    const sampleRateHz = Number(s?.sample_rate);
+    const channels = Number(s?.channels);
+    if (
+      !Number.isSafeInteger(sampleRateHz) ||
+      sampleRateHz < 4000 ||
+      sampleRateHz > 384000 ||
+      !Number.isSafeInteger(channels) ||
+      channels < 1 ||
+      channels > 8
+    ) {
+      throw new Error('AUDIO_INGEST_METADATA_INVALID: ffprobe returned invalid audio stream metadata.');
+    }
     return {
-      sampleRateHz: Number(s?.sample_rate) || TARGET_SR,
-      channels: Number(s?.channels) || 1,
+      sampleRateHz,
+      channels,
       codecName: s?.codec_name ?? 'unknown',
     };
-  } catch {
-    return { sampleRateHz: TARGET_SR, channels: 1, codecName: 'unknown' };
+  } catch (error) {
+    throw error instanceof Error
+      ? error
+      : new Error('AUDIO_INGEST_METADATA_PROBE_FAILED');
   }
 }
 
@@ -684,16 +698,28 @@ async function probeAudioStreamInfoAsync(params: {
       streams?: Array<{ sample_rate?: string; channels?: number; codec_name?: string }>;
     };
     const s = parsed.streams?.[0];
+    const sampleRateHz = Number(s?.sample_rate);
+    const channels = Number(s?.channels);
+    if (
+      !Number.isSafeInteger(sampleRateHz) ||
+      sampleRateHz < 4000 ||
+      sampleRateHz > 384000 ||
+      !Number.isSafeInteger(channels) ||
+      channels < 1 ||
+      channels > 8
+    ) {
+      throw new Error('AUDIO_INGEST_METADATA_INVALID');
+    }
     return {
-      sampleRateHz: Number(s?.sample_rate) || TARGET_SR,
-      channels: Number(s?.channels) || 1,
+      sampleRateHz,
+      channels,
       codecName: s?.codec_name ?? 'unknown',
     };
   } catch (err) {
     if (err instanceof Error && err.message.includes('AUDIO_INGEST_CANCELLED')) {
       throw err;
     }
-    return { sampleRateHz: TARGET_SR, channels: 1, codecName: 'unknown' };
+    throw new Error('AUDIO_INGEST_METADATA_PROBE_FAILED: ffprobe could not establish validated stream metadata.');
   }
 }
 
