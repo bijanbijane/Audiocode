@@ -111,12 +111,16 @@ It does not change Production readiness or authorize Production deployment.
   occurred in that run.
 - The user has explicitly directed that the deployment token must not be stored
   in GitHub. Therefore do not add that GitHub Environment secret or weaken the
-  workflow's fail-closed preflight. A separate Cloudflare-managed build/deploy
-  path must be authorized and configured before the real frontend bundle can
-  be published.
-- The account currently has one pre-existing Cloudflare Workers Build token
-  named `my-app build token`, associated with other applications. It is
-  explicitly out of scope and must not be reused for AudioCode.
+  workflow's fail-closed preflight.
+- A subsequent live Workers Builds API read (2026-12-03) found that a Build
+  configuration and trigger have since been created for this Frontend Worker.
+  The configuration is not safe to run: it selects the pre-existing
+  `my-app build token` associated with another application, and its trigger
+  targets this PR branch. Auto-build and previews are both disabled, and the
+  build history is empty. Do not start a build or reuse that token.
+- The remaining prerequisite is to replace the selected token with a dedicated
+  user-owned token authorized only for the AudioCode Staging Worker, then
+  validate the branch and deploy command before enabling or starting a build.
 - The Cloudflare connector currently cannot create account API tokens because
   its OAuth authorization lacks the required API Tokens Write permission.
   No new token was created, exposed, or registered.
@@ -248,12 +252,22 @@ These checks establish that the configured Staging Ed25519 key pair is internall
 ### Exact deployment authorization findings
 
 - `GET /user/tokens/permission_groups` returned Cloudflare HTTP 403, error 9109. The OAuth connection cannot access user-token management endpoints; Cloudflare requires a user API token with API Tokens Read or API Tokens Write for that endpoint. This 403 is **not** evidence that API Tokens Write is inherently required for Worker deployment.
-- No Cloudflare Workers Builds configuration exists for the Frontend Worker; the read endpoint returned 404. The account's existing `my-app build token` belongs to another application and must not be reused.
+- A later live Workers Builds API read on 2026-12-03 supersedes the earlier 404: a
+  configuration now exists for script tag `7172b83f33b34cc6b9505fb1bddfe8c7`.
+  It points to `bijanbijane/Audiocode`, branch
+  `fix/ws-miniflare-current-main-2026-12-03`, with the expected Staging
+  build/deploy commands. However, its selected build token is
+  `my-app build token`, which belongs to another application and must not be
+  used for AudioCode. Auto-build and previews are disabled; no builds are
+  recorded. The trigger's branch include is the PR branch, not `main`.
 - Cloudflare's Worker Assets Upload Session API accepts Workers Scripts Write; the current permission model expresses deployment access as Editor scoped to the individual existing Worker. See [Cloudflare Workers roles and permissions](https://developers.cloudflare.com/workers/authorization/workers/) and [Create Worker Assets Upload Session](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/assets/subresources/upload/methods/create/).
 - The Cloudflare Workers Builds API requires a **user-owned API token** with Account-level `Workers Builds Configuration: Edit` and `Workers Scripts: Read`. Cloudflare explicitly distinguishes this API token from the separate build-token UUID used by the build system. The deployment build token must have `Editor` access scoped only to the existing `audiocode-frontend-staging` Worker. The current Workers role model supports per-Worker Editor; the legacy direct-upload permission is `Workers Scripts Write`.
 - Do not accept Cloudflare's automatically generated broad Build token unchanged: its default permissions include account-wide Workers Scripts, KV, R2, and zone Workers Routes access. Use a custom least-privilege token; no R2, KV, zone-route, or Production access is needed for this task.
 - Proposed Workers Builds configuration: repository `bijanbijane/Audiocode`, branch `main`, root directory `/`, build command `bun install --frozen-lockfile && npm run lint && npm run build:cloudflare`, deploy command `npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml`, and `previews_enabled=false`. This deploy command targets the Staging Worker name declared in the Staging Wrangler config.
-- The current Cloudflare connector is OAuth and cannot create/read user API tokens. No token was created, reused, exposed, or stored in GitHub.
+- The current Cloudflare connector is OAuth and cannot create/read user API tokens.
+  No dedicated token was created or exposed in this session, and no build was
+  started. The existing unrelated token remains selected in the configuration;
+  it must be replaced before any build can be run. No token is stored in GitHub.
 - GitHub Actions can build the Worker bundle, but the `actions/upload-artifact@v4` step fails with `Artifact storage quota has been hit`. In run 46971352339 the Backend bundle itself built successfully (28.0 KB); only artifact publication failed. Other release jobs have the same account-level quota failure. Existing artifacts were not deleted.
 
 ### Current disposition
