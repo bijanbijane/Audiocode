@@ -295,11 +295,16 @@ export function createShahabHttpRouter(options: ShahabHttpRouterOptions): Router
         'VOCABULARY',
         'VERBATIM',
       ];
-      const decodePolicy: ShahabDecodePolicyId = allowedPolicies.includes(
-        rawPolicy as ShahabDecodePolicyId,
-      )
-        ? (rawPolicy as ShahabDecodePolicyId)
-        : 'BALANCED';
+      if (!allowedPolicies.includes(rawPolicy as ShahabDecodePolicyId)) {
+        res.status(400).json({
+          ok: false,
+          error: 'INVALID_DECODE_POLICY',
+          message: 'Unsupported X-Decode-Policy value.',
+          allowedPolicies,
+        });
+        return;
+      }
+      const decodePolicy = rawPolicy as ShahabDecodePolicyId;
 
       const abortController = new AbortController();
       let timedOut = false;

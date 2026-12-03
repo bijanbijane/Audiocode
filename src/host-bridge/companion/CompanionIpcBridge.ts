@@ -94,8 +94,8 @@ interface ActiveCompanionSession {
   readonly ownerId: string;
   readonly hostId: CompanionHandshakeRequest['host_id'];
   readonly expiresAtMs: number;
-  readonly seenNonces: Set<string>;
-  readonly seenRequestIds: Set<string>;
+  readonly seenNonces: Map<string, number>;
+  readonly seenRequestIds: Map<string, string>;
 }
 
 function parseMajorVersion(semver: string): number | null {
@@ -268,8 +268,8 @@ export class CompanionIpcBridge {
         : `session:${sessionId}`,
       hostId: req.host_id,
       expiresAtMs,
-      seenNonces: new Set<string>(),
-      seenRequestIds: new Set<string>(),
+      seenNonces: new Map<string, number>(),
+      seenRequestIds: new Map<string, string>(),
     });
 
     return {
@@ -286,6 +286,85 @@ export class CompanionIpcBridge {
         incompatibility_reasons: Object.freeze([]),
       }),
     };
+  }
+
+  public validateCommandPayload(command: CompanionIpcEnvelope['command'], payload: unknown): {
+    readonly ok: boolean;
+    readonly code?: string;
+    readonly message?: string;
+  } {
+    if (payload === undefined || payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'IPC command payload must be a JSON object.' };
+    }
+    const p = payload as Record<string, unknown>;
+
+    if (command === 'JOB_STATUS' || command === 'JOB_RECONNECT' || command === 'JOB_CANCEL') {
+      const jobId = typeof p.jobId === 'string'
+        ? p.jobId
+        : typeof p.job_id === 'string'
+          ? p.job_id
+          : '';
+      if (jobId.trim().length === 0 || jobId.length > 128) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: `${command} requires a valid jobId.` };
+      }
+    }
+    if (command === 'JOB_SUBMIT') {
+      const canonicalOperationEnvelope =
+        typeof p.request_id === 'string' &&
+        typeof p.capability_id === 'string' &&
+        typeof p.operation_version === 'string' &&
+        typeof p.contract_version === 'string' &&
+        typeof p.project_id === 'string' &&
+        typeof p.project_revision === 'number' &&
+        Array.isArray(p.media_references) &&
+        typeof p.input_payload === 'object' &&
+        p.input_payload !== null &&
+        typeof p.configuration === 'object' &&
+        p.configuration !== null &&
+        typeof p.execution_policy === 'string' &&
+        typeof p.requested_model_policy === 'string' &&
+        typeof p.idempotency_key === 'string';
+      if (canonicalOperationEnvelope) {
+        return { ok: true };
+      }
+      const filePathValid = typeof p.filePath === 'string' && p.filePath.trim().length > 0;
+      const transferIdValid = typeof p.transferId === 'string' && p.transferId.trim().length > 0;
+      const uploadIdValid = typeof p.uploadId === 'string' && p.uploadId.trim().length > 0;
+      const audioBase64Valid = typeof p.audioBase64 === 'string' && p.audioBase64.trim().length > 0;
+      const audioSourceCount = [filePathValid, transferIdValid, uploadIdValid, audioBase64Valid].filter(Boolean).length;
+      if (audioSourceCount !== 1) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT requires exactly one audio source.' };
+      }
+      if (p.ownerId !== undefined || p.projectId !== undefined) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'Owner and project identity must come from the authenticated IPC session.' };
+      }
+      if (p.maxChunkDurationSec !== undefined &&
+        (typeof p.maxChunkDurationSec !== 'number' || !Number.isFinite(p.maxChunkDurationSec) || p.maxChunkDurationSec < 10 || p.maxChunkDurationSec > 30)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'maxChunkDurationSec must be a finite number between 10 and 30.' };
+      }
+      if (p.overlapSec !== undefined &&
+        (typeof p.overlapSec !== 'number' || !Number.isFinite(p.overlapSec) || p.overlapSec < 0 || p.overlapSec > 2)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'overlapSec must be a finite number between 0 and 2.' };
+      }
+      if (p.numThreads !== undefined &&
+        (typeof p.numThreads !== 'number' || !Number.isInteger(p.numThreads) || p.numThreads < 1 || p.numThreads > 8)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'numThreads must be an integer between 1 and 8.' };
+      }
+    }
+    if (command === 'CAPABILITY_EXECUTE') {
+      if (typeof p.action !== 'string' || p.action.trim().length === 0) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'CAPABILITY_EXECUTE requires action.' };
+      }
+      const allowed = new Set([
+        'AUDIO_TRANSFER_INIT', 'AUDIO_TRANSFER_CHUNK', 'AUDIO_TRANSFER_FINALIZE', 'AUDIO_TRANSFER_ABORT',
+        'AUDIO_UPLOAD_INIT', 'AUDIO_UPLOAD_CHUNK', 'AUDIO_UPLOAD_ABORT',
+        'GET_SAMPLE_PERSIAN_AUDIO', 'MODEL_UNLOAD', 'INSTALL_NATIVE_RUNTIME', 'EXPORT_TRANSCRIPT',
+      ]);
+      if (!allowed.has(p.action)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: `Unsupported action "${p.action}".` };
+      }
+    }
+    return { ok: true };
   }
 
   public verifyAuthorizedIpcCall(params: {
@@ -355,6 +434,16 @@ export class CompanionIpcBridge {
       };
     }
 
+    const payloadValidation = this.validateCommandPayload(env.command as CompanionIpcEnvelope['command'], env.payload);
+    if (!payloadValidation.ok) {
+      return {
+        ok: false,
+        statusCode: 400,
+        code: payloadValidation.code,
+        message: payloadValidation.message,
+      };
+    }
+
     const session = this.sessions.get(env.session_id);
     if (!session) {
       return {
@@ -372,6 +461,20 @@ export class CompanionIpcBridge {
         code: 'IPC_SESSION_EXPIRED',
         message: 'Companion IPC session has expired; perform handshake again.',
       };
+    }
+    if (env.command === 'CAPABILITY_EXECUTE') {
+      const p = env.payload as Record<string, unknown>;
+      if (
+        (p.action === 'INSTALL_NATIVE_RUNTIME' || p.action === 'EXPORT_TRANSCRIPT') &&
+        env.execution_mode === 'web-client'
+      ) {
+        return {
+          ok: false,
+          statusCode: 403,
+          code: 'IPC_PERMISSION_DENIED',
+          message: 'This sensitive Companion action is not permitted for a web-client execution mode.',
+        };
+      }
     }
 
     const expectedToken = this.signSessionToken(session.sessionId, session.expiresAtMs);
@@ -443,7 +546,21 @@ export class CompanionIpcBridge {
         };
       }
       const normReqId = env.request_id.trim();
-      if (session.seenRequestIds.has(normReqId)) {
+      const payloadDigest = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ command: env.command, payload: env.payload }))
+        .digest('hex');
+      const requestKey = `${env.command}:${normReqId}`;
+      const existingDigest = session.seenRequestIds.get(requestKey);
+      if (existingDigest) {
+        if (existingDigest !== payloadDigest) {
+          return {
+            ok: false,
+            statusCode: 409,
+            code: 'IPC_DUPLICATE_REQUEST_ID',
+            message: 'IPC request_id was already used with different command payload content.',
+          };
+        }
         return {
           ok: false,
           statusCode: 409,
@@ -451,11 +568,15 @@ export class CompanionIpcBridge {
           message: 'Duplicate IPC request_id detected (idempotency guard rejected replay).',
         };
       }
-      session.seenRequestIds.add(normReqId);
-      if (session.seenRequestIds.size > 2000) {
-        const oldestReq = session.seenRequestIds.values().next().value;
-        if (oldestReq) session.seenRequestIds.delete(oldestReq);
+      if (session.seenRequestIds.size >= 2000) {
+        return {
+          ok: false,
+          statusCode: 429,
+          code: 'IPC_REQUEST_ID_CACHE_FULL',
+          message: 'Companion IPC request-id replay cache is full; establish a new authenticated session.',
+        };
       }
+      session.seenRequestIds.set(requestKey, payloadDigest);
     }
 
     // Nonce replay defense + clock skew guard (±5 min)
@@ -467,6 +588,12 @@ export class CompanionIpcBridge {
         message: 'IPC message timestamp is outside the permitted 5-minute window.',
       };
     }
+    const nowMs = Date.now();
+    for (const [nonce, timestampMs] of session.seenNonces.entries()) {
+      if (Math.abs(nowMs - timestampMs) > 5 * 60 * 1000) {
+        session.seenNonces.delete(nonce);
+      }
+    }
     if (session.seenNonces.has(normalizedNonce)) {
       return {
         ok: false,
@@ -475,11 +602,15 @@ export class CompanionIpcBridge {
         message: 'Duplicate IPC nonce detected (replay rejected).',
       };
     }
-    session.seenNonces.add(normalizedNonce);
-    if (session.seenNonces.size > 2000) {
-      const oldest = session.seenNonces.values().next().value;
-      if (oldest) session.seenNonces.delete(oldest);
+    if (session.seenNonces.size >= 2000) {
+      return {
+        ok: false,
+        statusCode: 429,
+        code: 'IPC_NONCE_CACHE_FULL',
+        message: 'Companion IPC nonce replay cache is full; establish a new authenticated session.',
+      };
     }
+    session.seenNonces.set(normalizedNonce, env.timestamp_ms);
 
     return {
       ok: true,

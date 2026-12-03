@@ -219,6 +219,7 @@ export class MemoryBudgetManager {
   private evictionTriggerCount = 0;
   private isRunningEvictionCallbacks = false;
   private disposed = false;
+  private activeHeavyTasks = 0;
 
   constructor(
     policy: MemoryPolicyConfig = AVAPARDAZ_MEMORY_POLICY,
@@ -310,10 +311,7 @@ export class MemoryBudgetManager {
       };
     }
 
-    if (
-      typeof options?.activeHeavyTasks === 'number' &&
-      options.activeHeavyTasks >= recommendedMaxConcurrentHeavyTasks
-    ) {
+    if (this.activeHeavyTasks >= recommendedMaxConcurrentHeavyTasks) {
       return {
         allowed: false,
         pressureLevel,
@@ -344,6 +342,38 @@ export class MemoryBudgetManager {
       allowOptionalPrefetch,
       recommendedMaxConcurrentHeavyTasks,
     };
+  }
+
+  public acquireHeavyTask(options?: {
+    readonly estimatedBytes?: number;
+    readonly optional?: boolean;
+  }): { readonly acquired: boolean; readonly reservation: MemoryReservation | null; readonly reason?: string } {
+    const admission = this.canStartHeavyTask({
+      estimatedBytes: options?.estimatedBytes,
+      optional: options?.optional,
+    });
+    if (!admission.allowed) {
+      return { acquired: false, reservation: null, reason: admission.reason };
+    }
+    const bytes = options?.estimatedBytes ?? 0;
+    let reservation: MemoryReservation | null = null;
+    if (bytes > 0) {
+      reservation = this.reserve({
+        owner: 'heavy-task',
+        category: 'other',
+        bytes,
+        priority: options?.optional ? 'optional' : 'normal',
+        releasable: true,
+      });
+    }
+    this.activeHeavyTasks++;
+    return { acquired: true, reservation };
+  }
+
+  public releaseHeavyTask(reservation: MemoryReservation | null = null): boolean {
+    if (this.activeHeavyTasks > 0) this.activeHeavyTasks--;
+    if (reservation) return this.release(reservation);
+    return true;
   }
 
   public reserve(request: MemoryReservationRequest): MemoryReservation {

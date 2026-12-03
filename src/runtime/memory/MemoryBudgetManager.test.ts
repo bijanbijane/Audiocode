@@ -148,8 +148,10 @@ test('MemoryBudgetManager transitions accurately across 850 MiB warning, 900 MiB
   assert.equal(snap.allowOptionalPrefetch, false);
   assert.equal(snap.recommendedMaxConcurrentHeavyTasks, 1);
 
-  assert.equal(mgr.canStartHeavyTask({ activeHeavyTasks: 0 }).allowed, true);
-  assert.equal(mgr.canStartHeavyTask({ activeHeavyTasks: 1 }).allowed, false);
+  const first = mgr.acquireHeavyTask();
+  assert.equal(first.acquired, true);
+  assert.equal(mgr.acquireHeavyTask().acquired, false);
+  mgr.releaseHeavyTask(first.reservation);
 
   // 950 MiB emergency state
   const emergencyRes = mgr.reserve({

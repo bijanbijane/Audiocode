@@ -122,6 +122,11 @@ export function decodeWavToMono16k(wavBytes: Uint8Array): {
 
   const bytesPerSample = bitsPerSample / 8;
   const frameBytes = bytesPerSample * channels;
+  if (dataSize % frameBytes !== 0) {
+    throw new Error(
+      `INVALID_WAV_PARTIAL_FRAME: data chunk contains ${dataSize % frameBytes} trailing bytes after complete frames.`,
+    );
+  }
   const totalFrames = Math.floor(dataSize / frameBytes);
   if (totalFrames <= 0) {
     throw new Error('INVALID_WAV_DATA: WAV contains 0 audio frames.');

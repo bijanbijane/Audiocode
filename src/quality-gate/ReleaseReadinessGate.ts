@@ -31,6 +31,71 @@ export type MandatoryReleaseGateKey =
   | 'ACCESSIBILITY'
   | 'PERFORMANCE_QUALIFICATION';
 
+export const MANDATORY_RELEASE_GATE_KEYS = Object.freeze([
+  'BUILD_INTEGRITY',
+  'TEST_INTEGRITY',
+  'REAL_LOCAL_ASR_AVAILABILITY',
+  'MODEL_INTEGRITY',
+  'OFFLINE_OPERATION',
+  'PRIVACY_GUARANTEES',
+  'PERSIAN_TRANSCRIPT_INTEGRITY',
+  'ALIGNMENT_INTEGRITY',
+  'SPEECH_EVENT_DETECTION',
+  'EDL_CORRECTNESS',
+  'RENDERING_CORRECTNESS',
+  'EXPORT_CORRECTNESS',
+  'MEMORY_POLICY',
+  'CRASH_RECOVERY',
+  'SECURITY',
+  'ACCESSIBILITY',
+  'PERFORMANCE_QUALIFICATION',
+] as const satisfies readonly MandatoryReleaseGateKey[]);
+
+const MANDATORY_RELEASE_GATE_SET = new Set<string>(MANDATORY_RELEASE_GATE_KEYS);
+const RELEASE_GATE_STATUS_SET = new Set<string>([
+  'PASS',
+  'FAIL',
+  'NOT_EVALUATED',
+  'INSUFFICIENT_DATA',
+  'BLOCKED',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.exec(
+      value,
+    );
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  return month >= 1 && month <= 12 && new Date(Date.UTC(year, month - 1, day)).getUTCDate() === day;
+}
+
+function isReleaseGateRecord(value: unknown): value is ReleaseGateEvidence {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.gate === 'string' &&
+    MANDATORY_RELEASE_GATE_SET.has(value.gate) &&
+    typeof value.mandatory === 'boolean' &&
+    typeof value.status === 'string' &&
+    RELEASE_GATE_STATUS_SET.has(value.status) &&
+    typeof value.summary === 'string' &&
+    Array.isArray(value.details) &&
+    value.details.every((detail) => typeof detail === 'string') &&
+    (value.blockerReason === undefined || typeof value.blockerReason === 'string') &&
+    (value.evidenceRef === undefined || typeof value.evidenceRef === 'string') &&
+    (value.candidateCommitSha === undefined || typeof value.candidateCommitSha === 'string') &&
+    (value.artifactSha256 === undefined || typeof value.artifactSha256 === 'string') &&
+    (value.verifiedAtIso === undefined || typeof value.verifiedAtIso === 'string')
+  );
+}
+
 export interface ReleaseGateEvidence {
   readonly gate: MandatoryReleaseGateKey;
   readonly mandatory: boolean;
@@ -38,6 +103,10 @@ export interface ReleaseGateEvidence {
   readonly summary: string;
   readonly details: readonly string[];
   readonly blockerReason?: string;
+  readonly evidenceRef?: string;
+  readonly candidateCommitSha?: string;
+  readonly artifactSha256?: string;
+  readonly verifiedAtIso?: string;
 }
 
 export interface HardwareAndRuntimeRecord {
@@ -243,8 +312,44 @@ export function buildReleaseReadinessReport(params: {
   readonly gates: readonly ReleaseGateEvidence[];
   readonly environment?: Partial<HardwareAndRuntimeRecord>;
   readonly nowIso?: string;
+  readonly candidateCommitSha?: string;
+  readonly artifactSha256?: string;
 }): ReleaseReadinessReport {
-  const gates = params.gates;
+  const safeParams: Record<string, unknown> = isRecord(params) ? params : {};
+  const rawGates: unknown = safeParams.gates;
+  const gates: ReleaseGateEvidence[] = [];
+  const seen = new Set<string>();
+  let gateListValid = Array.isArray(rawGates);
+  const evaluationTimestamp = safeParams.nowIso ?? new Date().toISOString();
+  const evaluationTimestampValid = isIsoTimestamp(evaluationTimestamp);
+  const evaluationTimeMs = evaluationTimestampValid ? Date.parse(evaluationTimestamp) : Date.now();
+  if (!evaluationTimestampValid) gateListValid = false;
+  for (const record of Array.isArray(rawGates) ? rawGates : []) {
+    if (!isReleaseGateRecord(record)) {
+      gateListValid = false;
+      continue;
+    }
+    const gate = record;
+    if (
+      gate.mandatory !== true ||
+      seen.has(gate.gate) ||
+      gate.summary.trim().length === 0 ||
+      typeof gate.verifiedAtIso !== 'string' ||
+      !isIsoTimestamp(gate.verifiedAtIso) ||
+      Date.parse(gate.verifiedAtIso) > evaluationTimeMs ||
+      typeof gate.evidenceRef !== 'string' ||
+      gate.evidenceRef.trim().length === 0
+    ) {
+      gateListValid = false;
+    }
+    seen.add(gate.gate);
+    gates.push(gate);
+  }
+  for (const required of MANDATORY_RELEASE_GATE_KEYS) {
+    if (!seen.has(required)) gateListValid = false;
+  }
+  if (gates.length !== MANDATORY_RELEASE_GATE_KEYS.length) gateListValid = false;
+
   const passedGateCount = gates.filter((g) => g.status === 'PASS').length;
   const failedGateCount = gates.filter((g) => g.status === 'FAIL').length;
   const notEvaluatedGateCount = gates.filter(
@@ -254,27 +359,64 @@ export function buildReleaseReadinessReport(params: {
 
   const buildGate = gates.find((g) => g.gate === 'BUILD_INTEGRITY');
   const testGate = gates.find((g) => g.gate === 'TEST_INTEGRITY');
-  const technicallyBuildable = buildGate?.status === 'PASS' && testGate?.status !== 'FAIL';
+  const technicallyBuildable =
+    buildGate?.status === 'PASS' &&
+    testGate?.status === 'PASS';
 
   const mandatoryFailed = gates.filter((g) => g.mandatory && g.status === 'FAIL');
   const mandatoryIncomplete = gates.filter(
     (g) => g.mandatory && g.status !== 'PASS' && g.status !== 'FAIL',
   );
 
-  const productionReady = mandatoryFailed.length === 0 && mandatoryIncomplete.length === 0 && gates.length > 0;
+  const candidateCommitSha =
+    typeof safeParams.candidateCommitSha === 'string' && /^[0-9a-f]{40}$/i.test(safeParams.candidateCommitSha)
+      ? safeParams.candidateCommitSha.toLowerCase()
+      : null;
+  const artifactSha256 =
+    typeof safeParams.artifactSha256 === 'string' && /^[0-9a-f]{64}$/i.test(safeParams.artifactSha256)
+      ? safeParams.artifactSha256.toLowerCase()
+      : null;
+  const candidateMetadataMatches =
+    candidateCommitSha !== null &&
+    artifactSha256 !== null &&
+    gates.every((gate) =>
+      gate.candidateCommitSha?.toLowerCase() === candidateCommitSha &&
+      gate.artifactSha256?.toLowerCase() === artifactSha256,
+    );
+  // The checked-in qualification evidence is historical and does not bind gate records
+  // to a clean source tree and artifact. References and caller-provided hashes alone
+  // are claims, not verifiable evidence under the existing release contract.
+  const evidenceBound = false;
+  const productionReady =
+    gateListValid &&
+    evidenceBound &&
+    mandatoryFailed.length === 0 &&
+    mandatoryIncomplete.length === 0 &&
+    gates.length === MANDATORY_RELEASE_GATE_KEYS.length &&
+    gates.every((g) => g.status === 'PASS');
 
-  let overallDecision: ReleaseReadinessReport['overallDecision'] = 'APPROVED_FOR_RELEASE';
+  let overallDecision: ReleaseReadinessReport['overallDecision'] = 'NOT_READY_BLOCKED';
   if (mandatoryFailed.length > 0) {
     overallDecision = 'NOT_READY_FAILED';
-  } else if (mandatoryIncomplete.length > 0 || gates.length === 0) {
-    overallDecision = 'NOT_READY_BLOCKED';
   }
 
   const productionBlockers = gates
     .filter((g) => g.mandatory && g.status !== 'PASS')
     .map((g) => `[${g.gate}:${g.status}] ${g.blockerReason ?? g.summary}`);
+  if (!gateListValid) {
+    productionBlockers.unshift('[RELEASE_GATE_LIST] Missing, duplicate, unknown, or malformed mandatory gate record.');
+  }
+  if (!evidenceBound) {
+    productionBlockers.unshift(
+      candidateMetadataMatches
+        ? '[EVIDENCE_UNVERIFIED] Existing evidence does not bind a clean candidate source tree, artifact, or signing qualification.'
+        : '[EVIDENCE_BOUND] Candidate commit or artifact SHA-256 identity is missing or mismatched.',
+    );
+  }
 
-  const generatedAtIso = params.nowIso ?? new Date().toISOString();
+  const generatedAtIso = evaluationTimestampValid
+    ? evaluationTimestamp
+    : new Date().toISOString();
 
   return Object.freeze({
     reportId: `avp_release_${generatedAtIso.replace(/[^0-9]/g, '').slice(0, 14)}`,
@@ -288,13 +430,26 @@ export function buildReleaseReadinessReport(params: {
     blockedGateCount,
     environment: {
       runtime:
-        params.environment?.runtime ??
+        (isRecord(safeParams.environment) && typeof safeParams.environment.runtime === 'string'
+          ? safeParams.environment.runtime
+          : undefined) ??
         (typeof process !== 'undefined' && process.version ? `Node ${process.version}` : 'Browser'),
       platform:
-        params.environment?.platform ??
+        (isRecord(safeParams.environment) && typeof safeParams.environment.platform === 'string'
+          ? safeParams.environment.platform
+          : undefined) ??
         (typeof process !== 'undefined' && process.platform ? process.platform : 'web'),
-      cpuCores: params.environment?.cpuCores ?? null,
-      totalSystemMemoryBytes: params.environment?.totalSystemMemoryBytes ?? null,
+      cpuCores:
+        isRecord(safeParams.environment) &&
+        (typeof safeParams.environment.cpuCores === 'number' || safeParams.environment.cpuCores === null)
+          ? safeParams.environment.cpuCores
+          : null,
+      totalSystemMemoryBytes:
+        isRecord(safeParams.environment) &&
+        (typeof safeParams.environment.totalSystemMemoryBytes === 'number' ||
+          safeParams.environment.totalSystemMemoryBytes === null)
+          ? safeParams.environment.totalSystemMemoryBytes
+          : null,
       softwareVersions: {
         speechEventEngine: SPEECH_EVENT_ENGINE_VERSION,
         editDecisionEngine: EDIT_DECISION_ENGINE_VERSION,

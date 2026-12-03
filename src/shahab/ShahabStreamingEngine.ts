@@ -194,8 +194,9 @@ export class SHAHABMonotonicAudioTimeline {
   private expectedNextSequence = 0;
   private expectedNextSampleIndex = 0;
   private readonly continuityAnomalies: { readonly seq: number; readonly issue: ShahabChunkValidationIssue; readonly detail: string }[] = [];
+  private acceptedChunkCount = 0;
 
-  public validateAndAdvance(chunk: ShahabAudioChunk): ShahabChunkValidationResult {
+  public validate(chunk: ShahabAudioChunk): ShahabChunkValidationResult {
     if (!Number.isFinite(chunk.sampleRateHz) || chunk.sampleRateHz <= 0) {
       return { accepted: false, issue: 'INVALID_SAMPLE_RATE', gapSamplesDetected: 0, detail: `Invalid sample rate ${chunk.sampleRateHz}` };
     }
@@ -222,17 +223,41 @@ export class SHAHABMonotonicAudioTimeline {
     const gapSamples = chunk.startSampleIndex - this.expectedNextSampleIndex;
     const missingSeq = chunk.sequenceNumber > this.expectedNextSequence;
 
-    this.seenSequences.add(chunk.sequenceNumber);
-    this.expectedNextSequence = chunk.sequenceNumber + 1;
-    this.expectedNextSampleIndex = chunk.startSampleIndex + frames;
-
     if (missingSeq || gapSamples > 0) {
-      const detail = `Discontinuity recorded: expected seq=${this.expectedNextSequence - 1} / sample=${chunk.startSampleIndex - gapSamples}, got seq=${chunk.sequenceNumber} / sample=${chunk.startSampleIndex} (gap=${gapSamples} samples; continuity NOT faked).`;
-      this.continuityAnomalies.push({ seq: chunk.sequenceNumber, issue: 'MISSING_SEQUENCE_GAP', detail });
+      const detail = `Discontinuity detected: seq=${chunk.sequenceNumber} / sample=${chunk.startSampleIndex} (gap=${gapSamples} samples; continuity NOT committed).`;
       return { accepted: true, issue: 'MISSING_SEQUENCE_GAP', gapSamplesDetected: gapSamples, detail };
     }
 
     return { accepted: true, issue: 'OK', gapSamplesDetected: 0, detail: 'Monotonic continuity verified.' };
+  }
+
+  public commit(chunk: ShahabAudioChunk): void {
+    if (!this.seenSequences.has(chunk.sequenceNumber)) {
+      const frames = Math.floor(chunk.pcmInterleaved.length / Math.max(1, chunk.channels));
+      const gapSamples = chunk.startSampleIndex - this.expectedNextSampleIndex;
+      const missingSeq = chunk.sequenceNumber > this.expectedNextSequence;
+      this.seenSequences.add(chunk.sequenceNumber);
+      this.expectedNextSequence = chunk.sequenceNumber + 1;
+      this.expectedNextSampleIndex = chunk.startSampleIndex + frames;
+      this.acceptedChunkCount++;
+      if (missingSeq || gapSamples > 0) {
+        this.continuityAnomalies.push({
+          seq: chunk.sequenceNumber,
+          issue: 'MISSING_SEQUENCE_GAP',
+          detail: `Discontinuity committed: seq=${chunk.sequenceNumber}, gap=${gapSamples} samples.`,
+        });
+      }
+    }
+  }
+
+  public validateAndAdvance(chunk: ShahabAudioChunk): ShahabChunkValidationResult {
+    const validation = this.validate(chunk);
+    if (validation.accepted) this.commit(chunk);
+    return validation;
+  }
+
+  public getAcceptedChunkCount(): number {
+    return this.acceptedChunkCount;
   }
 
   public getAnomalies() {
@@ -480,6 +505,7 @@ export class SHAHABIncrementalStreamingSession {
   private firstChunkAtMs: number | null = null;
   private firstPartialMs: number | null = null;
   private aborted = false;
+  private readonly maxSessionSamples: number;
 
   constructor(
     private readonly adapter: SHAHABFrozenModelAdapter,
@@ -491,7 +517,8 @@ export class SHAHABIncrementalStreamingSession {
     } = {},
   ) {
     this.sessionId = options.sessionId ?? `stream_${crypto.randomBytes(4).toString('hex')}`;
-    this.queue = new SHAHABBoundedAudioQueue<Float32Array>(options.maxQueueDepth ?? 64);
+    this.queue = new SHAHABBoundedAudioQueue<Float32Array>(Math.max(1, Math.min(64, options.maxQueueDepth ?? 64)));
+    this.maxSessionSamples = 30 * 16000;
   }
 
   public async start(): Promise<void> {
@@ -508,15 +535,37 @@ export class SHAHABIncrementalStreamingSession {
     if (this.aborted) {
       throw new Error('Cannot ingest chunks into a cancelled streaming session.');
     }
-    const validation = this.timeline.validateAndAdvance(chunk);
+    const validation = this.timeline.validate(chunk);
     if (!validation.accepted) {
       return { validation, backpressured: false };
+    }
+    if (chunk.channels > 8 || !Number.isSafeInteger(chunk.channels) || chunk.pcmInterleaved.length % chunk.channels !== 0) {
+      return {
+        validation: {
+          accepted: false,
+          issue: 'EMPTY_CHUNK',
+          gapSamplesDetected: 0,
+          detail: 'Chunk channel count or frame alignment is invalid.',
+        },
+        backpressured: false,
+      };
     }
     if (this.firstChunkAtMs === null) {
       this.firstChunkAtMs = performance.now();
     }
     const mono = downmixToMonoNonDestructive(chunk.pcmInterleaved, chunk.channels);
     const pcm16k = resampleMonoTo16kVerified(mono, chunk.sampleRateHz);
+    if (pcm16k.length > this.maxSessionSamples) {
+      return {
+        validation: {
+          accepted: false,
+          issue: 'EMPTY_CHUNK',
+          gapSamplesDetected: 0,
+          detail: 'Chunk exceeds the bounded 30-second session sample window.',
+        },
+        backpressured: false,
+      };
+    }
     const enq = this.queue.enqueue(pcm16k);
     if (enq.backpressured) {
       if (this.stateMachine.getState() !== 'BACKPRESSURED') {
@@ -524,6 +573,7 @@ export class SHAHABIncrementalStreamingSession {
       }
       return { validation, backpressured: true };
     }
+    this.timeline.commit(chunk);
     if (this.stateMachine.getState() === 'LISTENING') {
       this.stateMachine.transition('BUFFERING', 'Buffered audio chunk');
     }
@@ -538,6 +588,9 @@ export class SHAHABIncrementalStreamingSession {
     while (this.queue.size() > 0) {
       const chunk = this.queue.dequeue()!;
       for (let i = 0; i < chunk.length; i++) this.pcmBuffer.push(chunk[i]);
+      if (this.pcmBuffer.length > this.maxSessionSamples) {
+        this.pcmBuffer.splice(0, this.pcmBuffer.length - this.maxSessionSamples);
+      }
     }
 
     while (!this.aborted && this.pcmBuffer.length - this.lastWindowEndSample >= stepSamples) {
@@ -561,6 +614,9 @@ export class SHAHABIncrementalStreamingSession {
     while (this.queue.size() > 0) {
       const chunk = this.queue.dequeue()!;
       for (let i = 0; i < chunk.length; i++) this.pcmBuffer.push(chunk[i]);
+      if (this.pcmBuffer.length > this.maxSessionSamples) {
+        this.pcmBuffer.splice(0, this.pcmBuffer.length - this.maxSessionSamples);
+      }
     }
 
     // Run final full-context reconciliation pass so no trailing Persian syllables are lost at window boundary

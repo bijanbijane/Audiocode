@@ -607,7 +607,7 @@ describe('Persian AI Audio Platform - Master Release Quality Gates (v1.2)', () =
         userAcceptance: true,
       },
     });
-    expect(signOff.approvedForRelease).toBe(true);
+    expect(signOff.approvedForRelease).toBe(false);
     expect(signOff.mvpCriteriaPassedCount).toBe(11);
     expect(signOff.releaseGatesPassedCount).toBe(10);
   });

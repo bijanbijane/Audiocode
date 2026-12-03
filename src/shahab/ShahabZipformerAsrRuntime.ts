@@ -353,10 +353,14 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
     this.idleUnloadTimer = setTimeout(() => {
       this.idleUnloadTimer = null;
       if (this.pendingJobCount === 0 && this.activeJobCount === 0 && this.adapter) {
-        void this.unloadAsync().catch(() => {});
+        void this.unloadAsync().catch((error: unknown) => this.reportBackgroundDisposalFailure(error));
       }
     }, this.idleUnloadMs);
     this.idleUnloadTimer.unref?.();
+  }
+
+  private reportBackgroundDisposalFailure(error: unknown): void {
+    console.error('[SHAHAB] Background adapter disposal failed.', error);
   }
 
   public getModelDir(): string {
@@ -482,10 +486,9 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
     const { missingFiles, signature } = this.computeModelFilesSignature();
     if (missingFiles.length > 0) {
       if (this.adapter) {
-        const stale = this.adapter;
-        this.adapter = null;
+        await this.disposeAdapterReference(this.adapter);
+      } else {
         this.loadedFilesSignature = null;
-        await stale.dispose().catch(() => {});
       }
       this.integrityCheckedSignature = signature;
       this.integrityVerified = false;
@@ -498,10 +501,7 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
 
     // If files on disk changed after the adapter was loaded, dispose stale sessions and re-verify SHA-256
     if (this.adapter && this.loadedFilesSignature !== signature) {
-      const stale = this.adapter;
-      this.adapter = null;
-      this.loadedFilesSignature = null;
-      await stale.dispose().catch(() => {});
+      await this.disposeAdapterReference(this.adapter);
     }
 
     if (!this.adapter) {
@@ -513,6 +513,14 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
         this.integrityVerified = true;
         this.loadedFilesSignature = signature;
       } catch (err) {
+        try {
+          await adapter.dispose();
+        } catch (disposeError) {
+          throw new AggregateError(
+            [err, disposeError],
+            'SHAHAB adapter initialization and cleanup both failed.',
+          );
+        }
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes('immutability') || msg.includes('SHA-256') || msg.includes('MODEL_INTEGRITY_FAILURE')) {
           this.integrityError = `فایل‌های وزن مدل شهاب با هش SHA-256 معتبر مطابقت ندارند (احتمال خرابی فایل).`;
@@ -531,11 +539,16 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
   private async disposeAdapterLocked(): Promise<boolean> {
     this.clearIdleUnloadTimer();
     if (!this.adapter) return false;
-    const ref = this.adapter;
-    this.adapter = null;
-    this.loadedFilesSignature = null;
-    await ref.dispose().catch(() => {});
+    await this.disposeAdapterReference(this.adapter);
     return true;
+  }
+
+  private async disposeAdapterReference(ref: SHAHABFrozenModelAdapter): Promise<void> {
+    if (this.adapter === ref) {
+      this.adapter = null;
+      this.loadedFilesSignature = null;
+    }
+    await ref.dispose();
   }
 
   public async unloadAsync(): Promise<{ readonly unloaded: boolean; readonly rssMb: number }> {
@@ -551,20 +564,19 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
       // Always serialize disposal behind executionTail so concurrent ensureAdapterReady() never races with dispose()
       void this.enqueueSerialized(async () => {
         await this.disposeAdapterLocked();
-      });
+      }).catch((error: unknown) => this.reportBackgroundDisposalFailure(error));
     }
     const rssMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2));
-    return { unloaded: hadAdapter, rssMb };
+    // A synchronous call cannot prove that native/WASM sessions are released.
+    // Report false until unloadAsync/dispose completes the serialized lifecycle.
+    return { unloaded: false, rssMb };
   }
 
   public async dispose(): Promise<void> {
     this.clearIdleUnloadTimer();
     await this.enqueueSerialized(async () => {
       if (this.adapter) {
-        const ref = this.adapter;
-        this.adapter = null;
-        this.loadedFilesSignature = null;
-        await ref.dispose();
+        await this.disposeAdapterReference(this.adapter);
       }
     });
   }
@@ -978,6 +990,13 @@ export class ShahabZipformerAsrRuntime implements ShahabAsrEngine {
               elapsedMs: Math.round(performance.now() - startedMs),
               partialText: rawChunkTexts.join(' '),
             });
+          }
+
+          if (chunkRanges.length > 0 && rawChunkTexts.length === 0 && chunkBuckets.every((bucket) => bucket.words.length === 0)) {
+            throw new ShahabZipformerRuntimeError(
+              'ASR_INFERENCE_FAILED',
+              'ASR_INFERENCE_FAILED: Decoder produced no valid transcript tokens for non-silent audio.',
+            );
           }
 
           const tokens = buildMonotonicSampleBoundedTokens({

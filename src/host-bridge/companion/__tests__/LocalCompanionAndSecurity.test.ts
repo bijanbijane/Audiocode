@@ -39,6 +39,15 @@ import {
   formatSrtTimestamp,
   formatVttTimestamp,
 } from '../../../utils/subtitleExporter';
+import {
+  CompanionIpcBridge,
+  COMPANION_IPC_PROTOCOL_VERSION,
+} from '../CompanionIpcBridge';
+import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
+import {
+  isValidCompanionHealthResponse,
+  isValidCompanionJobStatus,
+} from '../CompanionWebClient';
 
 // ── 1. Subtitle & Transcript Export Tests (Persian RTL + Mixed LTR + Honest Timestamps) ──
 test('exportTranscript produces valid UTF-8 TXT, SRT, VTT, JSON with Persian RTL & no fabricated words', () => {
@@ -94,6 +103,157 @@ test('exportTranscript produces valid UTF-8 TXT, SRT, VTT, JSON with Persian RTL
 });
 
 // ── 2. Long-Audio Streaming Pipeline Stress Tests (10s, 1m, 10m, 30m, 60m) ──
+test('Companion health and job 2xx responses require validated runtime shapes', () => {
+  assert.equal(isValidCompanionHealthResponse({
+    service: 'avapardaz-local-companion',
+    serviceVersion: '1.0.0',
+    ipcProtocolVersion: '1.0.0',
+    offlineOnlyEnforced: true,
+    cloudUploadDisabled: true,
+    runtime: {
+      runtimeName: 'sherpa-onnx-cpu',
+      available: true,
+      cpuThreads: 4,
+      activeModelId: 'test-model',
+      installedModels: [],
+      processRssMb: 100,
+    },
+    activeJobs: 0,
+  }), true);
+  assert.equal(isValidCompanionHealthResponse({ service: 'missing-fields' }), false);
+  assert.equal(isValidCompanionJobStatus({
+    jobId: 'job-1',
+    status: 'RUNNING',
+    progressPct: 50,
+    currentChunk: 1,
+    totalChunks: 2,
+    elapsedMs: 100,
+  }), true);
+  assert.equal(isValidCompanionJobStatus({
+    jobId: 'job-1',
+    status: 'RUNNING',
+    progressPct: Infinity,
+  }), false);
+});
+
+test('Companion job snapshots survive a fresh instance and interrupted work is marked failed', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-job-restart-'));
+  try {
+    const jobStateDir = path.join(tmpDir, 'jobs');
+    fs.mkdirSync(jobStateDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(jobStateDir, 'jobs.json'), JSON.stringify({
+      schemaVersion: '1.0.0',
+      updatedAtIso: new Date().toISOString(),
+      jobs: [{
+        schemaVersion: '1.0.0',
+        ownerId: 'session-owner',
+        projectId: 'companion-local',
+        record: {
+          jobId: 'job_restart',
+          status: 'RUNNING',
+          modelId: 'test-model',
+          languageHint: 'fa',
+          sourceName: 'source.wav',
+          progressPct: 20,
+          currentChunk: 1,
+          totalChunks: 2,
+          createdAtIso: new Date().toISOString(),
+          updatedAtIso: new Date().toISOString(),
+          elapsedMs: 100,
+          partialText: '',
+          result: null,
+          errorCode: null,
+          errorMessage: null,
+        },
+      }],
+    }), { mode: 0o600 });
+    const service = new LocalCompanionService({
+      jobStateDir,
+      transferStagingDir: path.join(tmpDir, 'transfers'),
+    });
+    const recovered = service.getJob('job_restart', 'session-owner');
+    assert.ok(recovered);
+    assert.equal(recovered.status, 'FAILED');
+    assert.equal(recovered.errorCode, 'PROCESS_INTERRUPTED');
+    const foreign = service.getJob('job_restart', 'different-owner');
+    assert.equal(foreign, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Companion IPC rejects malformed payloads, content-conflicts, and live nonce replay', () => {
+  const bridge = new CompanionIpcBridge({ maxSessions: 16, sessionTtlMs: 30 * 60 * 1000 });
+  const handshake = bridge.handshake({
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'cli-test',
+    host_version: '1.0.0',
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+  }, '127.0.0.1');
+  assert.equal(handshake.statusCode, 200);
+  assert.ok(handshake.body.session_id);
+  assert.ok(handshake.body.session_token);
+
+  const malformed = bridge.validateCommandPayload('JOB_STATUS', {});
+  assert.equal(malformed.ok, false);
+  const submitValid = bridge.validateCommandPayload('JOB_SUBMIT', {
+    transferId: 'transfer-1',
+  });
+  assert.equal(submitValid.ok, true);
+  const submitConflict = bridge.validateCommandPayload('JOB_SUBMIT', {
+    transferId: 'transfer-1',
+    ownerId: 'forged-owner',
+  });
+  assert.equal(submitConflict.ok, false);
+
+  const envelope = (requestId: string, nonce: string, payload: unknown) => ({
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    session_id: handshake.body.session_id!,
+    nonce,
+    timestamp_ms: Date.now(),
+    request_id: requestId,
+    execution_mode: 'web-client',
+    command: 'JOB_STATUS',
+    payload,
+  });
+  const first = bridge.verifyAuthorizedIpcCall({
+    remoteAddress: '127.0.0.1',
+    bearerToken: handshake.body.session_token!,
+    envelope: envelope('request-1', 'nonce-1', { jobId: 'job-1' }),
+  });
+  assert.equal(first.ok, true);
+  const replay = bridge.verifyAuthorizedIpcCall({
+    remoteAddress: '127.0.0.1',
+    bearerToken: handshake.body.session_token!,
+    envelope: envelope('request-1', 'nonce-2', { jobId: 'job-2' }),
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.code, 'IPC_DUPLICATE_REQUEST_ID');
+  const nonceReplay = bridge.verifyAuthorizedIpcCall({
+    remoteAddress: '127.0.0.1',
+    bearerToken: handshake.body.session_token!,
+    envelope: envelope('request-2', 'nonce-1', { jobId: 'job-3' }),
+  });
+  assert.equal(nonceReplay.ok, false);
+  assert.equal(nonceReplay.code, 'IPC_NONCE_REPLAY');
+});
+
+test('Local audio file validation rejects symlinks and traversal', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-symlink-test-'));
+  const realFile = path.join(tmpDir, 'real.wav');
+  const linkFile = path.join(tmpDir, 'linked.wav');
+  fs.writeFileSync(realFile, Buffer.alloc(44));
+  fs.symlinkSync(realFile, linkFile);
+  try {
+    assert.equal(validateLocalAudioFilePath(linkFile).ok, false);
+    assert.equal(validateLocalAudioFilePath(path.join(tmpDir, '..', 'secret.wav')).ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('deduplicateChunkOverlap removes duplicated Persian/English seam tokens without mutating text', () => {
   const prev = ['بیشتر', 'دوران', 'زندگی', 'این', 'خانواده'];
   const { appendedWords, removedCount } = deduplicateChunkOverlap(
