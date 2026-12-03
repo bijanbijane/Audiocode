@@ -34,14 +34,22 @@ dated snapshots below are historical unless explicitly superseded.
 - Config: `cloudflare/frontend/wrangler.staging.toml`
 - Worker: `audiocode-frontend-staging`:
   `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`.
-- Active version 1 is `ad0a5978-4b69-4c87-9da3-615ee8c4dec6`.
-- The live Worker has the `BACKEND` Service Binding to
-  `audiocode-backend-staging`, but no `ASSETS` binding or Static Assets.
-  The root path returns HTTP 503; HTML/JS/CSS application delivery and browser
-  startup are therefore not available.
-- The repository Worker source expects both `ASSETS` and `BACKEND`, and the
-  Staging Wrangler config points `ASSETS` at the generated
-  `dist-cloudflare/` directory. The live Worker does not yet match that config.
+- Active version: `3cdfd04f-ab82-466c-8f81-988052f0d1be` (100% traffic);
+  deployment ID: `456518f7-eb57-4a38-a30d-e907e53ecf3d`.
+- Both `ASSETS` and `BACKEND` bindings are active. The Static Assets
+  manifest contains the built Vite application and ONNX Runtime browser assets.
+- Live root and `/?view=studio` return HTTP 200. A real Chromium smoke test
+  verified the project title, transport deck, side dock, canvas, Persian RTL
+  layout, and light theme, with no page errors, console errors, failed
+  requests, or HTTP error responses.
+- `/healthz`, public-key proxy, JS/CSS, manifest, and all four browser-facing
+  WASM variants return HTTP 200. The unauthenticated account endpoint returns
+  the expected HTTP 401 through the Frontend `BACKEND` Service Binding.
+- HTML navigations, proxied API responses, and Worker-served WASM responses
+  carry the configured COOP/COEP, frame, MIME-sniffing, and referrer headers.
+  `run_worker_first` explicitly includes `/` and `/index.html` so the
+  application shell passes through the Worker; other static files remain
+  asset-first to avoid unnecessary Worker invocations.
 
 ## Build and deploy
 
@@ -275,3 +283,35 @@ These checks establish that the configured Staging Ed25519 key pair is internall
 - Backend Worker, Staging D1, Frontend-to-Backend Service Binding, Ed25519 key-pair self-consistency, registration/login/JWT verification, and API authorization: runtime verified.
 - Frontend static asset deployment and browser application: blocked by the absence of a dedicated authorized Workers Builds deployment path / Workers Scripts Write access and the lack of a transferable current build artifact.
 - Production Workers, DNS, secrets, and databases remain unchanged.
+
+## Latest Staging deployment and runtime verification — 2026-12-03
+
+- The frontend was built from local candidate merge commit
+  `7e9dfe8fd11f132ec06f5af9c62572aa61b519b2`, which combined PR head
+  `510c63b83046ba1fef403501036d0988761ab8bc` with then-current
+  `origin/main` `68ee706cf847ee154c7164fb791562cac161f455`.
+- Deployment was performed manually using the authorized local Wrangler
+  OAuth session. The merge candidate was not pushed to the PR branch at the
+  time of this note.
+- The subsequent targeted routing correction added `/` and `/index.html`
+  to `assets.run_worker_first`, ensuring HTML responses receive the security
+  headers implemented by `cloudflare/frontend/src/index.ts`. This avoids
+  routing every JS/CSS/image request through the Worker.
+- After the correction, root returned HTTP 200 with
+  `Cross-Origin-Opener-Policy: same-origin`,
+  `Cross-Origin-Embedder-Policy: credentialless`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and
+  `Referrer-Policy: strict-origin-when-cross-origin`.
+- Chromium verified `crossOriginIsolated === true` and
+  `SharedArrayBuffer` availability in the Studio route. Page errors, console
+  errors, failed network requests, and HTTP error responses were all zero.
+- Typecheck, Cloudflare asset build, Wrangler Staging dry-run, and 21 backend
+  contract tests passed on the candidate. The Vite build emitted existing
+  non-fatal warnings for a `__dirname` config usage and a large JS chunk.
+- Workers Builds remains disconnected from a safe credential: its selected
+  token is the unrelated `my-app build token`. The current OAuth connection
+  receives HTTP 403 for `GET /user/tokens` because it lacks API Tokens
+  Read/Write. No unrelated token was reused and no token secret was created
+  or exposed. Manual Wrangler deployment remains the verified Staging path.
+- No D1 writes, Production changes, DNS changes, routes, or secret changes
+  were made during this deployment.

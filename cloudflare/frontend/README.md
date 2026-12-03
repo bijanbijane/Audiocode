@@ -4,14 +4,15 @@
 
 - Worker: `audiocode-frontend-staging`
 - URL: `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`
-- Active version: `ad0a5978-4b69-4c87-9da3-615ee8c4dec6` (version 1).
-- The active Worker is a bootstrap, not the application. It has the `BACKEND`
-  Service Binding to `audiocode-backend-staging`, but no `ASSETS` binding
-  and no Static Assets.
-- Runtime checks have verified `/healthz`, public-key proxying, and the
-  unauthenticated `/platform-api/api/v1/auth/me` 401 guard through the
-  Service Binding. The root path returns HTTP 503. HTML, JavaScript, CSS,
-  SPA navigation, and browser startup are not yet available.
+- Active version: `3cdfd04f-ab82-466c-8f81-988052f0d1be` (100% traffic).
+- Deployment ID: `456518f7-eb57-4a38-a30d-e907e53ecf3d`.
+- Both `ASSETS` and `BACKEND` bindings are active; the real Vite application
+  and ONNX Runtime browser assets are deployed.
+- Root and Studio routes return HTTP 200. Chromium smoke verification confirms
+  the Studio mounts its project title, transport deck, side dock, and canvas
+  with Persian RTL and light theme; no page/console errors or failed requests.
+- The unauthenticated `/platform-api/api/v1/auth/me` guard still returns the
+  expected HTTP 401 through the Service Binding.
 - The repository Worker source in `src/index.ts` requires both `ASSETS` and
   `BACKEND`. `wrangler.staging.toml` binds `ASSETS` to
   `../../dist-cloudflare` and `BACKEND` to
@@ -26,8 +27,9 @@ Production Workers, domains, DNS, and routes have not been changed.
 - Route same-origin `/platform-api/*` requests through the `BACKEND` Service
   Binding, preserving the public prefix.
 - Apply the source-level COOP/COEP, content-type, frame, and referrer headers.
-  These headers have not been verified on the live Frontend because the active
-  bootstrap is not the repository Worker source.
+  Live checks confirm these headers on the HTML shell, proxied API responses,
+  and Worker-served WASM. The root and `/index.html` paths run Worker-first;
+  other static assets remain asset-first to avoid an invocation on every file.
 - Keep audio processing, project files, transcripts, and model weights local
   to the browser/desktop runtime. No user content or model weights belong in
   Cloudflare storage. R2 is out of scope.
@@ -51,10 +53,10 @@ configured to use the explicit Staging Wrangler config; it does not deploy.
 
 ## Required deployment path — Cloudflare Workers Builds
 
-No Workers Builds configuration or trigger currently exists for this Worker.
-The Builds configuration readback returned Cloudflare error 12040. The only
-existing account Build token is named `my-app build token` and belongs to
-another application; it must not be reused.
+A Workers Builds configuration and trigger exist for this Worker, but the
+selected token is the unrelated `my-app build token` and must not be reused.
+The trigger targets the PR branch; auto-build and previews are disabled and
+the build history is empty.
 
 Cloudflare's documented REST API examples use a **user-owned** API token
 with Account-level `Workers Builds Configuration: Edit` and
@@ -79,9 +81,12 @@ The Cloudflare GitHub App can already read repository
 configuration-autofill endpoint succeeded for `main`. No additional GitHub
 App authorization is currently required.
 
-Once the dedicated Build Token exists, its UUID can be read through the current
-Cloudflare connection and I can create the Worker Build configuration via the
-API. No token secret needs to be shared in chat or stored in GitHub.
+Once a dedicated user-owned API token exists and is selected in the Worker
+Build settings, its Build Token UUID can be read through the current Cloudflare
+connection and the existing configuration can be updated. No token secret
+needs to be shared in chat or stored in GitHub. The current OAuth connection
+cannot create or list user API tokens: `GET /user/tokens` returns HTTP 403
+because API Tokens Read/Write is not authorized.
 
 Use these settings when connecting the Worker:
 
@@ -121,8 +126,9 @@ a cross-origin CORS exception.
 The access token is stored in tab-scoped `sessionStorage`, checked against
 its JWT expiry, and cleared on 401/expiry. Sign-out is client-side only; the
 stateless JWT can remain valid until expiry (default one hour). This is not
-server-side token revocation. Source-level UI and API tests exist, but browser
-runtime validation is blocked until Static Assets are deployed.
+server-side token revocation. The live Studio startup and browser rendering
+were verified; registration/login and authenticated account flows still need
+their separate signing-key and synthetic-account acceptance tests.
 
 ## Related backend capability limits
 
@@ -140,8 +146,9 @@ health isolation, and backend-unavailable behavior. CI builds
 `dist-cloudflare/` and performs Wrangler dry-runs against the explicit Staging
 configs. These checks do not replace live browser validation.
 
-After Workers Builds is connected and the Staging deployment succeeds, verify
-from the public URL that:
+Live Staging smoke verification has already confirmed the application shell,
+Studio startup, and browser isolation. Remaining browser/runtime acceptance
+work should verify from the public URL that:
 
 1. `/` returns the actual SPA HTML, not the bootstrap response.
 2. All referenced JavaScript, CSS, workers, and compressed WASM assets load
@@ -149,8 +156,8 @@ from the public URL that:
 3. SPA deep links return the application shell.
 4. `/platform-api/*` routes through the Service Binding and preserves backend
    auth/error status codes.
-5. Security headers are present on HTML, static assets, and proxied API
-   responses.
+5. Security headers are present on HTML, Worker-served WASM, and proxied API
+   responses. Other static assets are currently served asset-first.
 6. Registration/login/session/account flows work in a real browser and D1
    contains only explicitly created synthetic test rows, removed after testing.
 
