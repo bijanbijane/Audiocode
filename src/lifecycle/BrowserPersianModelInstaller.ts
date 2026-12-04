@@ -1,14 +1,6 @@
-/**
- * Browser-side installer for the Shenava-Rizeh Persian CTC model.
- * Uses the local manifest API and verifies tokens before persisting them.
- */
-
-import { sha256Bytes } from '../utils/StreamingSha256';
-import { parseCtcTokensTxt } from './CanonicalModelProvenance';
 import {
   LocalModelLifecycleManager,
   MODEL_CHUNK_SIZE_BYTES,
-  type LocalModelLifecycleSnapshot,
 } from './LocalModelLifecycleManager';
 import { saveModelCtcVocabulary } from '../workflow/UnifiedLocalAsrWorkflowService';
 
@@ -16,32 +8,21 @@ export type BrowserModelInstallStage =
   | 'PREPARING'
   | 'VERIFYING_TOKENS'
   | 'STREAMING_ONNX'
-  | 'FINALIZING'
-  | 'COMPLETED';
+  | 'FINALIZING';
 
-export interface BrowserPersianModelInstallResult {
+export interface BrowserShenavaInstallOutcome {
   readonly ok: boolean;
   readonly modelId?: string;
   readonly modelVersion?: string;
   readonly tokenCount?: number;
-  readonly sampleAudioAvailable?: boolean;
-  readonly snapshot: LocalModelLifecycleSnapshot;
-  readonly errorCode?: string;
   readonly errorMessageFa?: string;
   readonly errorMessageEn?: string;
 }
 
-export interface InstallShenavaRizehInBrowserOptions {
+interface InstallShenavaRizehInBrowserParams {
   readonly modelManager: LocalModelLifecycleManager;
-  readonly fetchFn?: typeof fetch;
-  readonly basePath?: string;
-  readonly chunkSizeBytes?: number;
   readonly abortSignal?: AbortSignal;
-  readonly saveVocabularyFn?: (
-    modelId: string,
-    version: string,
-    tokensTxt: string,
-  ) => { readonly ok: boolean; readonly tokenCount: number; readonly error?: string };
+  readonly basePath?: string;
   readonly onProgress?: (percent: number, stage: BrowserModelInstallStage) => void;
 }
 
@@ -59,153 +40,37 @@ interface ServerModelArtifactManifestResponse {
 }
 
 const DEFAULT_BASE_PATH = '/api/v1/local-models/shenava-rizen';
-const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
-
-function isSafeLocalArtifactUrl(value: string): boolean {
-  if (!value.startsWith('/api/v1/local-models/')) return false;
-  if (value.startsWith('//') || value.includes('..') || value.includes('\\')) return false;
-
-  try {
-    const parsed = new URL(value, 'http://localhost');
-    return parsed.origin === 'http://localhost' &&
-      parsed.pathname.startsWith('/api/v1/local-models/');
-  } catch {
-    return false;
-  }
-}
-
-function failure(
-  manager: LocalModelLifecycleManager,
-  errorCode: string,
-  message: string,
-  aborted = false,
-): BrowserPersianModelInstallResult {
-  return {
-    ok: false,
-    snapshot: manager.getSnapshot(),
-    errorCode: aborted ? 'INSTALL_ABORTED' : errorCode,
-    errorMessageFa: aborted
-      ? 'نصب مدل فارسی توسط کاربر متوقف شد.'
-      : `نصب مدل فارسی ناموفق بود: ${message}`,
-    errorMessageEn: aborted ? 'Model installation was aborted.' : message,
-  };
-}
 
 export async function installShenavaRizehInBrowser(
-  options: InstallShenavaRizehInBrowserOptions,
-): Promise<BrowserPersianModelInstallResult> {
+  params: InstallShenavaRizehInBrowserParams,
+): Promise<BrowserShenavaInstallOutcome> {
+  const install = () => installShenavaRizehInBrowserInternal(params);
   if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(
-      'avapardaz-shahab-model-install',
-      () => installShenavaRizehInBrowserInternal(options),
-    );
+    return navigator.locks.request('avapardaz-shahab-model-install', install);
   }
-
-  return installShenavaRizehInBrowserInternal(options);
+  return install();
 }
 
 async function installShenavaRizehInBrowserInternal(
-  options: InstallShenavaRizehInBrowserOptions,
-): Promise<BrowserPersianModelInstallResult> {
-  const manager = options.modelManager;
-  const fetchImpl = options.fetchFn ?? fetch;
-  const signal = options.abortSignal;
-  const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
-  const chunkSizeBytes = Math.min(
-    MODEL_CHUNK_SIZE_BYTES,
-    Math.max(1024, Math.floor(options.chunkSizeBytes ?? MODEL_CHUNK_SIZE_BYTES)),
-  );
-  const saveVocabulary = options.saveVocabularyFn ?? saveModelCtcVocabulary;
+  params: InstallShenavaRizehInBrowserParams,
+): Promise<BrowserShenavaInstallOutcome> {
+  const basePath = (params.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
+  const signal = params.abortSignal;
 
   try {
-    if (!manager.getSnapshot().initialized) {
-      await manager.initialize();
+    params.onProgress?.(2, 'PREPARING');
+    const manifestRes = await fetch(`${basePath}/manifest`, { signal });
+    if (!manifestRes.ok) {
+      const detail = await manifestRes.text().catch(() => '');
+      return {
+        ok: false,
+        errorMessageFa: `آماده‌سازی مانیفست مدل فارسی از سرور ناموفق بود (HTTP ${manifestRes.status}). ${detail}`,
+        errorMessageEn: `Failed to fetch model manifest (HTTP ${manifestRes.status}). ${detail}`,
+      };
     }
 
-    if (signal?.aborted) {
-      return failure(manager, 'INSTALL_ABORTED', 'Aborted.', true);
-    }
-
-    options.onProgress?.(2, 'PREPARING');
-
-    const manifestResponse = await fetchImpl(`${basePath}/manifest`, {
-      method: 'GET',
-      signal,
-    });
-
-    if (!manifestResponse.ok) {
-      const detail = await manifestResponse.text().catch(() => '');
-      return failure(
-        manager,
-        'MODEL_MANIFEST_HTTP_FAILED',
-        `Manifest request failed with HTTP ${manifestResponse.status}. ${detail}`,
-        signal?.aborted,
-      );
-    }
-
-    const manifest = (await manifestResponse.json()) as ServerModelArtifactManifestResponse;
-
-    if (
-      !manifest ||
-      typeof manifest.modelId !== 'string' ||
-      !manifest.modelId.trim() ||
-      typeof manifest.modelVersion !== 'string' ||
-      !manifest.modelVersion.trim() ||
-      manifest.architecture !== 'FASTCONFORMER_CTC' ||
-      !Number.isSafeInteger(manifest.modelOnnxBytes) ||
-      manifest.modelOnnxBytes <= 0 ||
-      !Number.isSafeInteger(manifest.tokensBytes) ||
-      manifest.tokensBytes <= 0 ||
-      !SHA256_HEX_RE.test(manifest.modelOnnxSha256Hex ?? '') ||
-      !SHA256_HEX_RE.test(manifest.tokensSha256Hex ?? '') ||
-      !isSafeLocalArtifactUrl(manifest.onnxUrl) ||
-      !isSafeLocalArtifactUrl(manifest.tokensUrl) ||
-      (manifest.sampleWavUrl != null && !isSafeLocalArtifactUrl(manifest.sampleWavUrl))
-    ) {
-      return failure(manager, 'INVALID_MODEL_MANIFEST', 'The model manifest is invalid.');
-    }
-
-    options.onProgress?.(6, 'VERIFYING_TOKENS');
-
-    const tokensResponse = await fetchImpl(manifest.tokensUrl, {
-      method: 'GET',
-      signal,
-    });
-
-    if (!tokensResponse.ok) {
-      return failure(
-        manager,
-        'TOKENS_HTTP_FAILED',
-        `tokens.txt request failed with HTTP ${tokensResponse.status}.`,
-        signal?.aborted,
-      );
-    }
-
-    const tokenBytes = new Uint8Array(await tokensResponse.arrayBuffer());
-
-    if (tokenBytes.byteLength !== manifest.tokensBytes) {
-      return failure(
-        manager,
-        'TOKENS_SIZE_MISMATCH',
-        `Expected ${manifest.tokensBytes} token bytes, received ${tokenBytes.byteLength}.`,
-      );
-    }
-
-    const actualTokensSha = sha256Bytes(tokenBytes);
-    if (actualTokensSha.toLowerCase() !== manifest.tokensSha256Hex.toLowerCase()) {
-      return failure(manager, 'TOKENS_VERIFICATION_FAILED', 'tokens.txt SHA-256 mismatch.');
-    }
-
-    const tokensText = new TextDecoder('utf-8', { fatal: true }).decode(tokenBytes);
-    const parsedTokens = parseCtcTokensTxt(tokensText);
-
-    if (!parsedTokens || parsedTokens.length === 0) {
-      return failure(manager, 'TOKENS_PARSE_FAILED', 'tokens.txt contains no valid CTC tokens.');
-    }
-
-    const currentSnapshot = manager.getSnapshot();
-    const activeModel = currentSnapshot.activeModel;
-
+    const manifest = (await manifestRes.json()) as ServerModelArtifactManifestResponse;
+    const activeModel = params.modelManager.getSnapshot().activeModel;
     if (
       activeModel &&
       activeModel.modelId === manifest.modelId &&
@@ -213,159 +78,124 @@ async function installShenavaRizehInBrowserInternal(
       activeModel.fileSizeBytes === manifest.modelOnnxBytes &&
       activeModel.verifiedSha256Hex.toLowerCase() === manifest.modelOnnxSha256Hex.toLowerCase()
     ) {
-      const verification = await manager.verifyInstalledActiveModelOffline();
-
+      const verification = await params.modelManager.verifyInstalledActiveModelOffline();
       if (verification.ok) {
-        const vocabResult = saveVocabulary(manifest.modelId, manifest.modelVersion, tokensText);
-
-        if (!vocabResult.ok) {
-          return failure(
-            manager,
-            'TOKENS_PARSE_FAILED',
-            vocabResult.error ?? 'Failed to persist the CTC vocabulary.',
-          );
-        }
-
-        options.onProgress?.(100, 'COMPLETED');
-
-        return {
-          ok: true,
-          modelId: manifest.modelId,
-          modelVersion: manifest.modelVersion,
-          tokenCount: vocabResult.tokenCount,
-          sampleAudioAvailable: Boolean(manifest.sampleWavUrl),
-          snapshot: manager.getSnapshot(),
-        };
+        params.onProgress?.(100, 'FINALIZING');
+        return { ok: true, modelId: activeModel.modelId, modelVersion: activeModel.version };
       }
     }
 
-    options.onProgress?.(10, 'STREAMING_ONNX');
+    params.onProgress?.(6, 'VERIFYING_TOKENS');
 
-    const installResult = await manager.installOrUpdateFromStream({
+    const tokensRes = await fetch(manifest.tokensUrl || `${basePath}/tokens.txt`, { signal });
+    if (!tokensRes.ok) {
+      return {
+        ok: false,
+        errorMessageFa: `دریافت فایل واژگان tokens.txt ناموفق بود (HTTP ${tokensRes.status}).`,
+        errorMessageEn: `Failed to download tokens.txt (HTTP ${tokensRes.status}).`,
+      };
+    }
+
+    const tokensText = await tokensRes.text();
+    const vocabSaved = saveModelCtcVocabulary(manifest.modelId, manifest.modelVersion, tokensText);
+    if (!vocabSaved.ok) {
+      return {
+        ok: false,
+        errorMessageFa: vocabSaved.error ?? 'فایل tokens.txt نامعتبر است.',
+        errorMessageEn: vocabSaved.error ?? 'Invalid tokens.txt vocabulary.',
+      };
+    }
+
+    params.onProgress?.(10, 'STREAMING_ONNX');
+    const onnxUrl = manifest.onnxUrl || `${basePath}/model.int8.onnx`;
+
+    const installRes = await params.modelManager.installOrUpdateFromStream({
       manifest: {
         modelId: manifest.modelId,
         modelVersion: manifest.modelVersion,
-        architecture: 'FASTCONFORMER_CTC',
+        architecture: manifest.architecture ?? 'FASTCONFORMER_CTC',
         fileName: 'model.int8.onnx',
         expectedByteLength: manifest.modelOnnxBytes,
-        expectedSha256Hex: manifest.modelOnnxSha256Hex.toLowerCase(),
+        expectedSha256Hex: manifest.modelOnnxSha256Hex,
       },
       stream: {
         supportsRangeResume: true,
         async fetchRange(start: number, end: number, chunkSignal?: AbortSignal): Promise<Uint8Array> {
-          const inclusiveEnd = end - 1;
-          const response = await fetchImpl(manifest.onnxUrl, {
-            method: 'GET',
+          const inclusiveEnd = Math.max(start, end - 1);
+          const res = await fetch(onnxUrl, {
             headers: {
               Range: `bytes=${start}-${inclusiveEnd}`,
             },
             signal: chunkSignal ?? signal,
           });
-
-          if (response.status !== 206) {
-            throw new Error(`ONNX_RANGE_HTTP_${response.status}`);
+          if (!res.ok && res.status !== 206) {
+            throw new Error(`HTTP_${res.status}_ONNX_RANGE_FETCH`);
           }
-
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          const expectedLength = end - start;
-
-          if (bytes.byteLength !== expectedLength) {
-            throw new Error(
-              `ONNX_RANGE_SIZE_MISMATCH: expected ${expectedLength}, received ${bytes.byteLength}.`,
-            );
+          const buf = await res.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          const expectedLen = end - start;
+          if (bytes.byteLength === expectedLen) {
+            return bytes;
           }
-
-          return bytes;
+          if (bytes.byteLength >= end) {
+            return bytes.slice(start, end);
+          }
+          throw new Error(`Unexpected ONNX range size (${bytes.byteLength} !== ${expectedLen}).`);
         },
       },
-      chunkSizeBytes,
-      abortSignal: signal,
+      chunkSizeBytes: MODEL_CHUNK_SIZE_BYTES,
       sourceOrigin: 'avapardaz-local-registry',
-      license: 'Apache-2.0',
-      onProgress: (percent) => {
-        const mapped = Math.min(98, Math.max(10, Math.round(10 + (percent / 100) * 88)));
-        options.onProgress?.(mapped, percent >= 98 ? 'FINALIZING' : 'STREAMING_ONNX');
+      license: 'CC-BY-4.0 (Shenava-Rizeh)',
+      abortSignal: signal,
+      onProgress: (pct) => {
+        const mapped = Math.min(98, Math.max(10, Math.round(10 + pct * 0.88)));
+        params.onProgress?.(mapped, pct >= 98 ? 'FINALIZING' : 'STREAMING_ONNX');
       },
     });
 
-    if (!installResult.ok) {
+    if (!installRes.ok) {
       return {
         ok: false,
-        snapshot: installResult.snapshot,
-        errorCode: installResult.errorCode ?? 'ONNX_STREAM_INSTALL_FAILED',
-        errorMessageFa: installResult.snapshot.lastError ?? 'نصب و بررسی صحت فایل ONNX ناموفق بود.',
-        errorMessageEn: installResult.snapshot.lastError ?? 'ONNX installation or integrity verification failed.',
+        errorMessageFa:
+          installRes.error ?? 'نصب یا راستی‌آزمایی SHA-256 فایل ONNX در OPFS ناموفق بود.',
+        errorMessageEn: installRes.error ?? 'ONNX OPFS installation or SHA-256 verification failed.',
       };
     }
 
-    const vocabResult = saveVocabulary(manifest.modelId, manifest.modelVersion, tokensText);
-
-    if (!vocabResult.ok) {
-      return {
-        ok: false,
-        snapshot: manager.getSnapshot(),
-        errorCode: 'TOKENS_PARSE_FAILED',
-        errorMessageFa: vocabResult.error ?? 'ساختار فایل واژگان نامعتبر است.',
-        errorMessageEn: vocabResult.error ?? 'Failed to persist the CTC vocabulary.',
-      };
-    }
-
-    options.onProgress?.(100, 'COMPLETED');
-
+    params.onProgress?.(100, 'FINALIZING');
     return {
       ok: true,
       modelId: manifest.modelId,
       modelVersion: manifest.modelVersion,
-      tokenCount: vocabResult.tokenCount,
-      sampleAudioAvailable: Boolean(manifest.sampleWavUrl),
-      snapshot: manager.getSnapshot(),
+      tokenCount: vocabSaved.tokenCount,
     };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return failure(
-      manager,
-      'BROWSER_MODEL_INSTALL_FAILED',
-      message,
-      signal?.aborted,
-    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      errorMessageFa: `خطا در نصب خودکار مدل فارسی: ${msg}`,
+      errorMessageEn: `Failed to install browser Persian model: ${msg}`,
+    };
   }
 }
 
 export async function fetchBundledBrowserSampleWav(options?: {
-  readonly fetchFn?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly basePath?: string;
 }): Promise<{
-  readonly filename: string;
-  readonly mimeType: 'audio/wav';
   readonly wavBytes: Uint8Array;
+  readonly filename: string;
+  readonly mimeType: string;
 }> {
-  const fetchImpl = options?.fetchFn ?? fetch;
   const basePath = (options?.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, '');
-  const response = await fetchImpl(`${basePath}/sample.wav`, {
-    method: 'GET',
-    signal: options?.signal,
-  });
-
-  if (!response.ok) {
-    throw new Error(`SAMPLE_WAV_HTTP_${response.status}`);
+  const res = await fetch(`${basePath}/sample.wav`, { signal: options?.signal });
+  if (!res.ok) {
+    throw new Error(`FAILED_TO_FETCH_BUNDLED_SAMPLE_WAV (HTTP ${res.status})`);
   }
-
-  const wavBytes = new Uint8Array(await response.arrayBuffer());
-
-  if (
-    wavBytes.byteLength < 44 ||
-    wavBytes[0] !== 0x52 ||
-    wavBytes[1] !== 0x49 ||
-    wavBytes[2] !== 0x46 ||
-    wavBytes[3] !== 0x46
-  ) {
-    throw new Error('INVALID_SAMPLE_WAV_HEADER: Expected RIFF audio/wav payload.');
-  }
-
+  const wavBytes = new Uint8Array(await res.arrayBuffer());
   return {
+    wavBytes,
     filename: 'shenava-sample-fa.wav',
     mimeType: 'audio/wav',
-    wavBytes,
   };
 }

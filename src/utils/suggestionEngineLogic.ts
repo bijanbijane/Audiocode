@@ -34,6 +34,37 @@ export interface SuggestionEditPlan {
   invalidRangeCount: number;
 }
 
+export function computeDeduplicatedDurationSec(
+  intervals: readonly { startSec: number; endSec: number }[],
+): number {
+  const valid = intervals
+    .filter(
+      (interval) =>
+        Number.isFinite(interval.startSec) &&
+        Number.isFinite(interval.endSec) &&
+        interval.endSec > interval.startSec,
+    )
+    .sort((a, b) => a.startSec - b.startSec);
+
+  if (valid.length === 0) return 0;
+  let total = 0;
+  let currentStart = valid[0].startSec;
+  let currentEnd = valid[0].endSec;
+
+  for (let index = 1; index < valid.length; index++) {
+    const interval = valid[index];
+    if (interval.startSec <= currentEnd) {
+      currentEnd = Math.max(currentEnd, interval.endSec);
+    } else {
+      total += currentEnd - currentStart;
+      currentStart = interval.startSec;
+      currentEnd = interval.endSec;
+    }
+  }
+
+  return Number((total + currentEnd - currentStart).toFixed(4));
+}
+
 function classifyCategory(rec: SmartRecommendation): SuggestionCategory4 {
   switch (rec.kind) {
     case 'long-pause':
@@ -117,96 +148,7 @@ export function analyzeSuggestionsForReview(params: {
     }
   }
 
-<<<<<<< HEAD
-  return result;
-}
-
-/**
- * Computes deduplicated union duration across a list of [startSec, endSec] intervals.
- */
-export function computeDeduplicatedDurationSec(
-  intervals: readonly { startSec: number; endSec: number }[],
-): number {
-  const valid = intervals
-    .filter((iv) => Number.isFinite(iv.startSec) && Number.isFinite(iv.endSec) && iv.endSec > iv.startSec)
-    .sort((a, b) => a.startSec - b.startSec);
-
-  if (valid.length === 0) return 0;
-  let total = 0;
-  let curStart = valid[0].startSec;
-  let curEnd = valid[0].endSec;
-
-  for (let i = 1; i < valid.length; i++) {
-    const iv = valid[i];
-    if (iv.startSec <= curEnd) {
-      if (iv.endSec > curEnd) curEnd = iv.endSec;
-    } else {
-      total += curEnd - curStart;
-      curStart = iv.startSec;
-      curEnd = iv.endSec;
-    }
-  }
-  total += curEnd - curStart;
-  return Number(total.toFixed(4));
-}
-
-/**
- * Builds a validated Edit Plan summary for all user-approved suggestions.
- * Automatically excludes stale, conflicted, invalid-range, and already-applied items.
- */
-export function buildSuggestionEditPlan(
-  analyzed: readonly AnalyzedSuggestionItem[],
-  approvedIds: ReadonlySet<string>,
-): SuggestionEditPlanSummary {
-  let conflictCount = 0;
-  let staleCount = 0;
-  let alreadyAppliedCount = 0;
-  let invalidRangeCount = 0;
-  const applicableItems: AnalyzedSuggestionItem[] = [];
-
-  for (const item of analyzed) {
-    if (!approvedIds.has(item.recommendation.id)) continue;
-    if (!item.isRangeValid) {
-      invalidRangeCount++;
-      continue;
-    }
-    if (item.lifecycle === 'applied') {
-      alreadyAppliedCount++;
-      continue;
-    }
-    if (item.lifecycle === 'stale') {
-      staleCount++;
-      continue;
-    }
-    if (item.lifecycle === 'conflict') {
-      conflictCount++;
-      continue;
-    }
-    if (item.lifecycle === 'approved') {
-      applicableItems.push(item);
-    }
-  }
-
-  // Sort applicable edits in DESCENDING timeline order so sequential ripple cuts preserve earlier timestamps!
-  const sortedApplicable = [...applicableItems].sort((a, b) => b.startSec - a.startSec);
-  const rippleIntervals = sortedApplicable
-    .filter((item) => item.recommendation.recommendedMode === 'sync-locked-ripple-cut')
-    .map((item) => ({ startSec: item.startSec, endSec: item.endSec }));
-  const totalRemovalSec = computeDeduplicatedDurationSec(rippleIntervals);
-
-  return {
-    approvedCount: approvedIds.size,
-    applicableItems: sortedApplicable,
-    conflictCount,
-    staleCount,
-    alreadyAppliedCount,
-    invalidRangeCount,
-    totalRemovalSec,
-    canExecute: sortedApplicable.length > 0,
-  };
-=======
   return items;
->>>>>>> d2a184be07ed18170ae2cddade95244decd2d9fb
 }
 
 export function filterAndSortAnalyzedSuggestions(
@@ -253,7 +195,10 @@ export function buildSuggestionEditPlan(
   const applicableItems = selected.filter(
     (i) => i.lifecycle === 'approved' && i.isRangeValid && i.conflictingIds.length === 0,
   );
-  const totalRemovalSec = applicableItems.reduce((sum, i) => sum + i.durationSec, 0);
+  const rippleIntervals = applicableItems
+    .filter((item) => item.recommendation.recommendedMode === 'sync-locked-ripple-cut')
+    .map((item) => ({ startSec: item.startSec, endSec: item.endSec }));
+  const totalRemovalSec = computeDeduplicatedDurationSec(rippleIntervals);
 
   return {
     applicableItems,
