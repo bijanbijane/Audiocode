@@ -77,6 +77,7 @@ jobs:
 
       - name: Upload lockfile and diagnostics
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: platform-api-lock-and-diagnostics

@@ -55,6 +55,14 @@ interface InternalJobEntry {
   record: CompanionJobRecord;
   abortController: AbortController;
   readonly ownerId: string;
+  readonly projectId: string;
+}
+
+interface DurableCompanionJobRecord {
+  readonly schemaVersion: '1.0.0';
+  readonly ownerId: string;
+  readonly projectId: string;
+  readonly record: CompanionJobRecord;
 }
 
 const ALLOWED_AUDIO_EXTENSIONS = new Set([
@@ -111,6 +119,27 @@ export function validateLocalAudioFilePath(rawPath: unknown): {
   readonly code?: string;
   readonly message?: string;
 } {
+  const opened = openValidatedLocalAudioFile(rawPath);
+  if (!opened.ok) return opened;
+  fs.closeSync(opened.fd);
+  return { ok: true, resolvedPath: opened.resolvedPath };
+}
+
+type OpenValidatedLocalAudioFileResult =
+  | {
+      readonly ok: true;
+      readonly resolvedPath: string;
+      readonly fd: number;
+      readonly stat: fs.Stats;
+      readonly extension: string;
+    }
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+    };
+
+function openValidatedLocalAudioFile(rawPath: unknown): OpenValidatedLocalAudioFileResult {
   if (typeof rawPath !== 'string' || rawPath.trim().length === 0) {
     return { ok: false, code: 'INVALID_FILE_PATH', message: 'Audio filePath must be a non-empty string.' };
   }
@@ -122,8 +151,8 @@ export function validateLocalAudioFilePath(rawPath: unknown): {
     return { ok: false, code: 'PATH_TRAVERSAL_REJECTED', message: 'Relative parent-directory traversal (..) is forbidden.' };
   }
 
-  const resolved = path.resolve(rawPath);
-  const ext = path.extname(resolved).toLowerCase();
+  const requestedPath = path.resolve(rawPath);
+  const ext = path.extname(requestedPath).toLowerCase();
   if (!ALLOWED_AUDIO_EXTENSIONS.has(ext)) {
     return {
       ok: false,
@@ -132,24 +161,68 @@ export function validateLocalAudioFilePath(rawPath: unknown): {
     };
   }
 
+  let fd = -1;
+  let resolvedPath: string;
   let stat: fs.Stats;
   try {
-    stat = fs.statSync(resolved);
+    const requestedStat = fs.lstatSync(requestedPath);
+    if (requestedStat.isSymbolicLink()) {
+      return { ok: false, code: 'PATH_SYMLINK_REJECTED', message: 'Symlinked local audio files are not permitted.' };
+    }
+    if (!requestedStat.isFile()) {
+      return { ok: false, code: 'NOT_A_REGULAR_FILE', message: 'Audio path must point to a regular file.' };
+    }
+    if (
+      !Number.isFinite(requestedStat.dev) ||
+      !Number.isFinite(requestedStat.ino) ||
+      requestedStat.ino === 0
+    ) {
+      return {
+        ok: false,
+        code: 'FILE_IDENTITY_UNAVAILABLE',
+        message: 'Platform cannot securely verify the opened audio file identity.',
+      };
+    }
+    resolvedPath = fs.realpathSync(requestedPath);
+    const pathStat = fs.statSync(resolvedPath);
+    const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+    fd = fs.openSync(resolvedPath, fs.constants.O_RDONLY | noFollow);
+    stat = fs.fstatSync(fd);
+    if (
+      requestedStat.dev !== pathStat.dev ||
+      requestedStat.ino !== pathStat.ino ||
+      pathStat.dev !== stat.dev ||
+      pathStat.ino !== stat.ino ||
+      requestedStat.size !== stat.size ||
+      requestedStat.mtimeMs !== stat.mtimeMs ||
+      requestedStat.ctimeMs !== stat.ctimeMs
+    ) {
+      fs.closeSync(fd);
+      return {
+        ok: false,
+        code: 'AUDIO_FILE_CHANGED',
+        message: 'Audio file changed while it was being validated.',
+      };
+    }
   } catch {
+    if (fd >= 0) fs.closeSync(fd);
     return { ok: false, code: 'AUDIO_FILE_NOT_FOUND', message: 'Specified local audio file does not exist or is unreadable.' };
   }
 
   if (!stat.isFile()) {
+    fs.closeSync(fd);
     return { ok: false, code: 'NOT_A_REGULAR_FILE', message: 'Audio path must point to a regular file.' };
   }
   if (stat.size <= 0) {
+    fs.closeSync(fd);
     return { ok: false, code: 'EMPTY_AUDIO_FILE', message: 'Audio file is empty (0 bytes).' };
   }
   if (stat.size > 1024 * 1024 * 1024) {
+    fs.closeSync(fd);
     return { ok: false, code: 'AUDIO_FILE_TOO_LARGE', message: 'Audio file exceeds 1 GiB safety bound.' };
   }
 
-  return { ok: true, resolvedPath: resolved };
+  return { ok: true, resolvedPath, fd, stat, extension: ext };
 }
 
 interface StagedAudioUpload {
@@ -215,6 +288,12 @@ export class LocalCompanionService {
   private readonly handshakeTimestampsMs: number[] = [];
   private readonly maxRetainedJobs: number;
   private readonly maxConcurrentJobs: number;
+  private readonly maxAggregateStagedBytes = 256 * 1024 * 1024;
+  private readonly maxPerOwnerStagedBytes = 64 * 1024 * 1024;
+  private aggregateStagedBytes = 0;
+  private readonly stagedBytesByOwner = new Map<string, number>();
+  private readonly jobStateDir: string;
+  private readonly jobStateFilePath: string;
 
   constructor(options?: {
     readonly neuralEngine?: LocalSherpaNeuralEngine;
@@ -227,6 +306,7 @@ export class LocalCompanionService {
     readonly maxTransferBytes?: number;
     readonly maxTotalStagingBytes?: number;
     readonly maxConcurrentTransfers?: number;
+    readonly jobStateDir?: string;
   }) {
     this.ipcBridge = new CompanionIpcBridge();
     this.auditionAdapter = new AdobeAuditionHostAdapter();
@@ -245,6 +325,11 @@ export class LocalCompanionService {
       maxTotalStagingBytes: options?.maxTotalStagingBytes,
       maxConcurrentTransfers: options?.maxConcurrentTransfers,
     });
+    this.jobStateDir = path.resolve(
+      options?.jobStateDir ?? path.join(os.homedir(), '.avapardaz', 'companion-jobs'),
+    );
+    this.jobStateFilePath = path.join(this.jobStateDir, 'jobs.json');
+    this.loadDurableJobs();
     this.uploadStagingDir = path.resolve(
       options?.transferStagingDir
         ? path.join(options.transferStagingDir, 'uploads')
@@ -350,15 +435,99 @@ export class LocalCompanionService {
     };
   }
 
+  private persistDurableJobs(): void {
+    fs.mkdirSync(this.jobStateDir, { recursive: true, mode: 0o700 });
+    const payload = {
+      schemaVersion: '1.0.0',
+      updatedAtIso: new Date().toISOString(),
+      jobs: Array.from(this.jobs.values()).map((entry) => ({
+        schemaVersion: '1.0.0',
+        ownerId: entry.ownerId,
+        projectId: entry.projectId,
+        record: entry.record,
+      })),
+    };
+    const tmpPath = `${this.jobStateFilePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, this.jobStateFilePath);
+  }
+
+  private loadDurableJobs(): void {
+    if (!fs.existsSync(this.jobStateFilePath)) return;
+    let parsed: unknown;
+    try {
+      const fd = fs.openSync(this.jobStateFilePath, 'r', 0o600);
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > 1024 * 1024) {
+          throw new Error('COMPANION_JOB_STATE_TOO_LARGE');
+        }
+        const bytes = Buffer.allocUnsafe(stat.size);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const read = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+          if (read <= 0) throw new Error('COMPANION_JOB_STATE_READ_INCOMPLETE');
+          offset += read;
+        }
+        parsed = JSON.parse(bytes.toString('utf8'));
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      throw new Error('COMPANION_JOB_STATE_CORRUPTED');
+    }
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      (parsed as { schemaVersion?: unknown }).schemaVersion !== '1.0.0'
+    ) {
+      throw new Error('COMPANION_JOB_STATE_UNSUPPORTED_SCHEMA');
+    }
+    const jobs = (parsed as { jobs?: unknown }).jobs;
+    if (!Array.isArray(jobs)) throw new Error('COMPANION_JOB_STATE_CORRUPTED');
+    for (const item of jobs) {
+      if (!item || typeof item !== 'object') throw new Error('COMPANION_JOB_STATE_CORRUPTED');
+      const durable = item as Partial<DurableCompanionJobRecord>;
+      if (
+        durable.schemaVersion !== '1.0.0' ||
+        typeof durable.ownerId !== 'string' ||
+        typeof durable.projectId !== 'string' ||
+        !durable.record ||
+        typeof durable.record.jobId !== 'string'
+      ) {
+        throw new Error('COMPANION_JOB_STATE_CORRUPTED');
+      }
+      let record = durable.record;
+      if (record.status === 'RUNNING' || record.status === 'QUEUED') {
+        record = {
+          ...record,
+          status: 'FAILED',
+          errorCode: 'PROCESS_INTERRUPTED',
+          errorMessage: 'Companion process interrupted before transcription could complete.',
+          updatedAtIso: new Date().toISOString(),
+        };
+      }
+      this.jobs.set(record.jobId, {
+        record,
+        abortController: new AbortController(),
+        ownerId: durable.ownerId,
+        projectId: durable.projectId,
+      });
+    }
+    this.persistDurableJobs();
+  }
+
   private trimOldJobs(): void {
     while (this.jobs.size > this.maxRetainedJobs) {
-      const oldestKey = this.jobs.keys().next().value;
-      if (!oldestKey) break;
-      const entry = this.jobs.get(oldestKey);
-      if (entry && (entry.record.status === 'RUNNING' || entry.record.status === 'QUEUED')) {
-        break;
+      let evictKey: string | null = null;
+      for (const [key, entry] of this.jobs.entries()) {
+        if (entry.record.status !== 'RUNNING' && entry.record.status !== 'QUEUED') {
+          evictKey = key;
+          break;
+        }
       }
-      this.jobs.delete(oldestKey);
+      if (!evictKey) break;
+      this.jobs.delete(evictKey);
     }
   }
 
@@ -374,12 +543,22 @@ export class LocalCompanionService {
     }
   }
 
+  private releaseStagedBytes(ownerId: string, bytes: number): void {
+    if (bytes <= 0) return;
+    this.aggregateStagedBytes = Math.max(0, this.aggregateStagedBytes - bytes);
+    const ownerBytes = this.stagedBytesByOwner.get(ownerId) ?? 0;
+    const ownerNext = Math.max(0, ownerBytes - bytes);
+    if (ownerNext === 0) this.stagedBytesByOwner.delete(ownerId);
+    else this.stagedBytesByOwner.set(ownerId, ownerNext);
+  }
+
   private sweepExpiredUploads(): void {
     const now = Date.now();
     for (const [id, up] of this.stagedUploads.entries()) {
       if (now - up.createdAtMs > STAGED_UPLOAD_TTL_MS) {
         this.stagedUploads.delete(id);
         this.closeUploadFd(up);
+        this.releaseStagedBytes(up.ownerId, up.receivedBytes);
         try {
           fs.rmSync(up.tempPath, { force: true });
         } catch {
@@ -465,11 +644,20 @@ export class LocalCompanionService {
         message: 'Staged audio upload exceeds 64 MiB limit.',
       };
     }
+    if (this.aggregateStagedBytes + bytes.byteLength > this.maxAggregateStagedBytes) {
+      return { ok: false, statusCode: 507, code: 'AGGREGATE_STAGING_QUOTA_EXCEEDED', message: 'Aggregate staged upload quota exceeded.' };
+    }
+    const ownerBytes = this.stagedBytesByOwner.get(ownerId.trim()) ?? 0;
+    if (ownerBytes + bytes.byteLength > this.maxPerOwnerStagedBytes) {
+      return { ok: false, statusCode: 507, code: 'OWNER_STAGING_QUOTA_EXCEEDED', message: 'Per-owner staged upload quota exceeded.' };
+    }
     if (entry.writeFd === null) {
       return { ok: false, statusCode: 409, code: 'UPLOAD_CLOSED', message: 'Staged upload is already closed.' };
     }
     fs.writeSync(entry.writeFd, bytes, 0, bytes.byteLength, entry.receivedBytes);
     entry.receivedBytes += bytes.byteLength;
+    this.aggregateStagedBytes += bytes.byteLength;
+    this.stagedBytesByOwner.set(ownerId.trim(), (this.stagedBytesByOwner.get(ownerId.trim()) ?? 0) + bytes.byteLength);
     return { ok: true, statusCode: 200, receivedBytes: entry.receivedBytes };
   }
 
@@ -485,10 +673,68 @@ export class LocalCompanionService {
     if (!entry) return;
     this.stagedUploads.delete(uploadId);
     this.closeUploadFd(entry);
+    this.releaseStagedBytes(entry.ownerId, entry.receivedBytes);
     try {
       fs.rmSync(entry.tempPath, { force: true });
     } catch {
       // ignore
+    }
+  }
+
+  private async stageOpenedAudioFile(fd: number, expected: fs.Stats, extension: string): Promise<string> {
+    fs.mkdirSync(this.uploadStagingDir, { recursive: true, mode: 0o700 });
+    const stagingStat = fs.lstatSync(this.uploadStagingDir);
+    if (stagingStat.isSymbolicLink() || !stagingStat.isDirectory() || (stagingStat.mode & 0o077) !== 0) {
+      throw new Error('COMPANION_STAGING_DIRECTORY_UNSAFE');
+    }
+
+    const stagingDir = fs.realpathSync(this.uploadStagingDir);
+    const stagedPath = path.join(stagingDir, `source_${crypto.randomBytes(12).toString('hex')}${extension}`);
+    const targetFd = fs.openSync(stagedPath, 'wx', 0o600);
+    const buffer = Buffer.allocUnsafe(256 * 1024);
+    let offset = 0;
+    let succeeded = false;
+    try {
+      const before = fs.fstatSync(fd);
+      if (
+        before.dev !== expected.dev ||
+        before.ino !== expected.ino ||
+        before.size !== expected.size ||
+        before.mtimeMs !== expected.mtimeMs ||
+        before.ctimeMs !== expected.ctimeMs
+      ) {
+        throw new Error('AUDIO_FILE_CHANGED');
+      }
+
+      while (offset < expected.size) {
+        const bytesRead = fs.readSync(fd, buffer, 0, Math.min(buffer.length, expected.size - offset), offset);
+        if (bytesRead === 0) throw new Error('AUDIO_FILE_CHANGED');
+        let written = 0;
+        while (written < bytesRead) {
+          written += fs.writeSync(targetFd, buffer, written, bytesRead - written);
+        }
+        offset += bytesRead;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      const after = fs.fstatSync(fd);
+      if (
+        after.dev !== expected.dev ||
+        after.ino !== expected.ino ||
+        after.size !== expected.size ||
+        after.mtimeMs !== expected.mtimeMs ||
+        after.ctimeMs !== expected.ctimeMs
+      ) {
+        throw new Error('AUDIO_FILE_CHANGED');
+      }
+      succeeded = true;
+      return stagedPath;
+    } finally {
+      try {
+        fs.closeSync(targetFd);
+      } finally {
+        if (!succeeded) fs.rmSync(stagedPath, { force: true });
+      }
     }
   }
 
@@ -571,6 +817,10 @@ export class LocalCompanionService {
     let audioBytes: Buffer | undefined;
     let acquiredTransferSource: import('./CompanionAudioTransfer').CompanionAudioSource | undefined;
     let stagedTempPathToCleanOnFinish: string | undefined;
+    let stagedSourcePathToCleanOnFinish: string | undefined;
+    let openedSourceFd: number | undefined;
+    let openedSourceStat: fs.Stats | undefined;
+    let openedSourceExtension: string | undefined;
     let sourceName =
       typeof params.filename === 'string' && params.filename.trim()
         ? path.basename(params.filename.trim())
@@ -578,8 +828,8 @@ export class LocalCompanionService {
     let mergedSourceIdentity: CompanionSourceIdentity | undefined = params.sourceIdentity;
 
     if (params.filePath !== undefined) {
-      const pathCheck = validateLocalAudioFilePath(params.filePath);
-      if (!pathCheck.ok || !pathCheck.resolvedPath) {
+      const pathCheck = openValidatedLocalAudioFile(params.filePath);
+      if (!pathCheck.ok) {
         return {
           ok: false,
           statusCode: pathCheck.code === 'PATH_TRAVERSAL_REJECTED' ? 403 : 400,
@@ -588,6 +838,9 @@ export class LocalCompanionService {
         };
       }
       resolvedPath = pathCheck.resolvedPath;
+      openedSourceFd = pathCheck.fd;
+      openedSourceStat = pathCheck.stat;
+      openedSourceExtension = pathCheck.extension;
       sourceName = path.basename(resolvedPath);
     } else if (typeof params.transferId === 'string' && params.transferId.trim().length > 0) {
       if (typeof params.ownerId !== 'string' || params.ownerId.trim().length === 0) {
@@ -696,8 +949,19 @@ export class LocalCompanionService {
       record: initialRecord,
       abortController,
       ownerId: params.ownerId.trim(),
+      projectId: 'companion-local',
     };
     this.jobs.set(jobId, entry);
+    try {
+      this.persistDurableJobs();
+    } catch (error) {
+      if (openedSourceFd !== undefined) {
+        const sourceFd = openedSourceFd;
+        openedSourceFd = undefined;
+        fs.closeSync(sourceFd);
+      }
+      throw error;
+    }
     this.trimOldJobs();
     this.syncLifecycleState();
 
@@ -707,6 +971,21 @@ export class LocalCompanionService {
       let finalTransferState: 'COMPLETED' | 'CANCELLED' | 'FAILED' = 'COMPLETED';
       try {
         let targetFilePath = resolvedPath;
+        if (
+          openedSourceFd !== undefined &&
+          openedSourceStat !== undefined &&
+          openedSourceExtension !== undefined
+        ) {
+          stagedSourcePathToCleanOnFinish = await this.stageOpenedAudioFile(
+            openedSourceFd,
+            openedSourceStat,
+            openedSourceExtension,
+          );
+          const sourceFd = openedSourceFd;
+          openedSourceFd = undefined;
+          fs.closeSync(sourceFd);
+          targetFilePath = stagedSourcePathToCleanOnFinish;
+        }
         if (acquiredTransferSource) {
           const prepared = await acquiredTransferSource.prepareWavFileStreaming({
             signal: abortController.signal,
@@ -730,12 +1009,13 @@ export class LocalCompanionService {
               ...entry.record,
               status: 'RUNNING',
               progressPct: prog.percent,
-              currentChunk: prog.currentChunk,
-              totalChunks: prog.totalChunks,
-              elapsedMs: prog.elapsedMs,
-              partialText: prog.partialText,
+              currentChunk: prog.currentChunk ?? entry.record.currentChunk,
+              totalChunks: prog.totalChunks ?? entry.record.totalChunks,
+              elapsedMs: prog.elapsedMs ?? entry.record.elapsedMs,
+              partialText: prog.partialText ?? entry.record.partialText,
               updatedAtIso: new Date().toISOString(),
             };
+            this.persistDurableJobs();
           },
         });
 
@@ -752,6 +1032,7 @@ export class LocalCompanionService {
           result,
           updatedAtIso: new Date().toISOString(),
         };
+        this.persistDurableJobs();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (
@@ -768,6 +1049,7 @@ export class LocalCompanionService {
             errorMessage: 'Transcription job cancelled by user.',
             updatedAtIso: new Date().toISOString(),
           };
+          this.persistDurableJobs();
           return;
         }
         finalTransferState = 'FAILED';
@@ -780,9 +1062,18 @@ export class LocalCompanionService {
           errorMessage: sanitizeDiagnosticString(msg).slice(0, 320),
           updatedAtIso: new Date().toISOString(),
         };
+        this.persistDurableJobs();
       } finally {
+        if (openedSourceFd !== undefined) {
+          const sourceFd = openedSourceFd;
+          openedSourceFd = undefined;
+          fs.closeSync(sourceFd);
+        }
         if (acquiredTransferSource) {
           await acquiredTransferSource.close(finalTransferState).catch(() => {});
+        }
+        if (stagedSourcePathToCleanOnFinish) {
+          fs.rmSync(stagedSourcePathToCleanOnFinish, { force: true });
         }
         if (stagedTempPathToCleanOnFinish) {
           try {

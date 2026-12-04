@@ -2,7 +2,7 @@
  * AVAPARDAZ — ADOBE AUDITION CEP PANEL CLIENT (v1.0.0)
  *
  * Strictly communicates with the single AVAPARDAZ Local Companion Service over
- * loopback HMAC-authenticated IPC v1.0.0. Zero ASR inference logic is duplicated here.
+ * loopback HMAC-authenticated IPC v2.0.0 with P-256 handshakes. Zero ASR inference logic is duplicated here.
  * Security: uses textContent / DOM construction only (never innerHTML with transcript data).
  */
 (function () {
@@ -14,7 +14,7 @@
     companionUrl: "http://127.0.0.1:47291/api/v2/companion",
     sessionId: null,
     sessionToken: null,
-    clientInstanceId: null,
+    cryptoIdentity: null,
     auditionHostVersion: null,
     cepTranscriptSchemaVersion: null,
     activeJobId: null,
@@ -119,28 +119,98 @@
     $("btnRedo").disabled = state.redoStack.length === 0;
   }
 
-  function getClientInstanceId() {
-    if (state.clientInstanceId) return state.clientInstanceId;
-    var storageKey = "avp_cep_client_instance_v1";
+  function bytesToBase64(bytes) {
+    var binary = "";
+    for (var i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+
+  function makeHandshakeNonce() {
+    if (!window.crypto || typeof window.crypto.getRandomValues !== "function") {
+      throw new Error("Secure random generator is unavailable for Companion IPC v2.");
+    }
+    var bytes = new Uint8Array(32);
+    window.crypto.getRandomValues(bytes);
+    var binary = "";
+    for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  }
+
+  function openIdentityDatabase() {
+    if (!window.indexedDB) return Promise.reject(new Error("IndexedDB is unavailable; persistent Companion identity cannot be initialized."));
+    return new Promise(function (resolve, reject) {
+      var request;
+      try {
+        request = window.indexedDB.open("avapardaz-companion-identity-v2", 1);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      request.onupgradeneeded = function () {
+        var db = request.result;
+        if (!db.objectStoreNames.contains("identity")) db.createObjectStore("identity");
+      };
+      request.onerror = function () {
+        reject(request.error || new Error("IndexedDB open failed."));
+      };
+      request.onblocked = function () {
+        reject(new Error("IndexedDB open is blocked."));
+      };
+      request.onsuccess = function () { resolve(request.result); };
+    });
+  }
+
+  function idbGet(db, key) {
+    return new Promise(function (resolve, reject) {
+      var tx;
+      try { tx = db.transaction("identity", "readonly"); }
+      catch (err) { reject(err); return; }
+      var request = tx.objectStore("identity").get(key);
+      request.onsuccess = function () { resolve(request.result); };
+      request.onerror = function () { reject(request.error || new Error("IndexedDB read failed.")); };
+    });
+  }
+
+  function idbPut(db, key, value) {
+    return new Promise(function (resolve, reject) {
+      var tx;
+      try { tx = db.transaction("identity", "readwrite"); }
+      catch (err) { reject(err); return; }
+      var request = tx.objectStore("identity").put(value, key);
+      request.onsuccess = function () { resolve(); };
+      request.onerror = function () { reject(request.error || new Error("IndexedDB write failed.")); };
+    });
+  }
+
+  async function getCryptographicIdentity() {
+    if (state.cryptoIdentity) return state.cryptoIdentity;
+    if (!window.crypto || !window.crypto.subtle || typeof window.crypto.getRandomValues !== "function") {
+      throw new Error("Secure Web Crypto is unavailable; Companion IPC v2 cannot authenticate.");
+    }
+    var db = await openIdentityDatabase();
     try {
-      var saved = localStorage.getItem(storageKey);
-      if (typeof saved === "string" && /^[a-f0-9]{64}$/i.test(saved)) {
-        state.clientInstanceId = saved.toLowerCase();
-        return state.clientInstanceId;
+      var pair = await idbGet(db, "ecdsa-p256-pair");
+      if (pair && (typeof pair !== "object" || !pair.privateKey || !pair.publicKey)) {
+        throw new Error("Stored Companion identity is corrupt or incompatible.");
       }
-      if (!window.crypto || typeof window.crypto.getRandomValues !== "function") {
-        throw new Error("Secure random generator is unavailable");
+      if (!pair) {
+        pair = await window.crypto.subtle.generateKey(
+          { name: "ECDSA", namedCurve: "P-256" },
+          false,
+          ["sign", "verify"]
+        );
+        if (pair.privateKey.extractable) {
+          throw new Error("Generated Companion private key was unexpectedly extractable.");
+        }
+        await idbPut(db, "ecdsa-p256-pair", pair);
+      } else if (pair.privateKey.extractable) {
+        throw new Error("Stored Companion private key is extractable and unsafe.");
       }
-      var bytes = new Uint8Array(32);
-      window.crypto.getRandomValues(bytes);
-      var id = Array.prototype.map.call(bytes, function (byte) {
-        return byte.toString(16).padStart(2, "0");
-      }).join("");
-      localStorage.setItem(storageKey, id);
-      state.clientInstanceId = id;
-      return id;
-    } catch (err) {
-      throw new Error("امکان ذخیره هویت امن پنل برای بازیابی پردازش وجود ندارد: " + err.message);
+      var spki = await window.crypto.subtle.exportKey("spki", pair.publicKey);
+      state.cryptoIdentity = { privateKey: pair.privateKey, publicKey: pair.publicKey, spki: new Uint8Array(spki) };
+      return state.cryptoIdentity;
+    } finally {
+      db.close();
     }
   }
 
@@ -186,19 +256,52 @@
   async function ensureHandshake() {
     if (state.sessionId && state.sessionToken) return;
     var hostVersion = await getAuditionHostVersion();
+    var identity = await getCryptographicIdentity();
+    var nonce = makeHandshakeNonce();
+    var timestampMs = Date.now();
+    var fingerprintBytes = await window.crypto.subtle.digest("SHA-256", identity.spki);
+    var fingerprint = Array.prototype.map.call(new Uint8Array(fingerprintBytes), function (byte) {
+      return byte.toString(16).padStart(2, "0");
+    }).join("");
+    var fields = [
+      "audiocode-companion-handshake-v2",
+      "2.0.0",
+      "adobe-audition",
+      hostVersion,
+      "1.0.0",
+      "1.0.0",
+      "2.0.0",
+      "2.0.0",
+      "1.0.0",
+      nonce,
+      timestampMs,
+      fingerprint,
+    ];
+    var message = new TextEncoder().encode(JSON.stringify(fields));
+    var signature = new Uint8Array(await window.crypto.subtle.sign(
+      { name: "ECDSA", hash: "SHA-256" },
+      identity.privateKey,
+      message
+    ));
+    if (signature.length !== 64) {
+      throw new Error("Web Crypto returned a signature that is not 64-byte IEEE-P1363 encoding.");
+    }
     var resp = await fetch(state.companionUrl + "/handshake", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        ipc_protocol_version: "1.0.0",
+        ipc_protocol_version: "2.0.0",
         host_id: "adobe-audition",
-        client_instance_id: getClientInstanceId(),
         host_version: hostVersion,
         panel_version: "1.0.0",
         host_adapter_version: "1.0.0",
         expected_contract_version: "2.0.0",
         expected_asr_contract_version: "2.0.0",
         expected_cep_transcript_schema_version: "1.0.0",
+        public_key_spki: bytesToBase64(identity.spki),
+        signature: bytesToBase64(signature),
+        handshake_nonce: nonce,
+        timestamp_ms: timestampMs,
       }),
     });
     var data = await resp.json();
@@ -222,7 +325,7 @@
         Authorization: "Bearer " + state.sessionToken,
       },
       body: JSON.stringify({
-        ipc_protocol_version: "1.0.0",
+        ipc_protocol_version: "2.0.0",
         session_id: state.sessionId,
         nonce: makeNonce(),
         request_id: makeNonce(),

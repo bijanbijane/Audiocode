@@ -1,663 +1,386 @@
-import {
-  LocalModelManifest,
-  validateLocalModelManifest,
-} from '../security/LocalPrivacyPolicy';
+import type {
+  ChunkedModelManifest,
+  ModelArtifactChunk,
+  RangeFetchStream,
+} from '../platform/ChunkedModelDelivery';
 import { IncrementalSha256 } from '../utils/StreamingSha256';
 import {
-  ChunkedModelManifest,
-  createChunkedModelManifestFromStoredArtifact,
-} from '../platform/ChunkedModelDelivery';
-import {
-  buildModelArtifactDirectory,
-  computeRequiredModelQuotaBytes,
-  isQuotaExceededError,
-  MAX_MODEL_CHUNK_BYTES,
-  MODEL_CHUNK_SIZE_BYTES,
+  formatModelChunkFileName,
+  MODEL_ARTIFACT_MANIFEST_FILE,
+  MODEL_REPOSITORY_ROOT_DIR,
   ModelArchitecture,
   ModelRepositoryError,
-  PersistedModelRegistryPointer,
   StoredModelArtifactManifest,
-  StoredModelChunkEntry,
-  StreamingModelChunkStorage,
   validateModelPathSegment,
-  validatePersistedModelRegistryPointer,
   validateStoredModelArtifactManifest,
 } from './ModelRepositoryContracts';
-import { OpfsModelChunkStorage } from './OpfsModelChunkStorage';
 
-export type ModelLifecycleState =
+export const MODEL_CHUNK_SIZE_BYTES = 1024 * 1024; // 1 MiB bounded streaming slices
+export const MAX_SAFE_MODEL_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB safety limit
+
+export type LocalModelState =
   | 'MODEL_NOT_INSTALLED'
   | 'MODEL_AVAILABLE'
-  | 'DOWNLOAD_PENDING'
-  | 'DOWNLOAD_IN_PROGRESS'
-  | 'DOWNLOAD_PAUSED'
-  | 'DOWNLOAD_INTERRUPTED'
-  | 'DOWNLOAD_RESUMED'
-  | 'CHECKSUM_VERIFICATION'
-  | 'INTEGRITY_FAILURE'
-  | 'INSTALLATION_COMPLETED'
-  | 'MODEL_LOADING'
   | 'MODEL_READY'
+  | 'INTEGRITY_FAILURE'
   | 'MODEL_UNAVAILABLE'
-  | 'MODEL_INCOMPATIBLE'
-  | 'MODEL_UPDATE_AVAILABLE'
   | 'MODEL_REMOVED';
 
 export interface InstalledModelDescriptor {
   readonly modelId: string;
   readonly version: string;
-  readonly generationId: string;
-  readonly storageDirectory: string;
   readonly architecture: ModelArchitecture;
-  readonly supportedRuntime: 'onnxruntime-web/wasm' | 'onnxruntime-web/webgpu';
-  readonly supportedExecutionProviders: readonly ('webgpu' | 'wasm')[];
   readonly fileName: string;
   readonly fileSizeBytes: number;
+  readonly storageDirectory: string;
   readonly verifiedSha256Hex: string;
-  readonly license: string;
-  readonly sourceOrigin: string;
-  readonly compatibilityMinAppVersion: string;
-  readonly installedAtMs: number;
+  readonly installedAtMs?: number;
+  readonly sourceOrigin?: string;
+  readonly license?: string;
 }
 
-export interface PartialModelDownloadRecord {
+export interface PartialDownloadState {
   readonly modelId: string;
   readonly version: string;
-  readonly expectedByteLength: number;
-  readonly expectedSha256Hex: string;
   readonly receivedBytes: number;
-  readonly supportsRangeResume: boolean;
-  readonly updatedAtMs: number;
-}
-
-export type ModelChunkStorageAdapter = StreamingModelChunkStorage;
-
-interface InMemoryStagingBucket {
-  readonly expectedByteLength: number;
-  readonly chunkSizeBytes: number;
-  readonly chunks: Map<number, Uint8Array>;
-  persistedBytes: number;
-}
-
-interface InMemoryInstalledBucket {
-  manifest: StoredModelArtifactManifest;
-  readonly chunks: Map<number, Uint8Array>;
-}
-
-/**
- * Deterministic chunk-addressable in-memory storage adapter for UNIT TESTS ONLY.
- *
- * Production code MUST use `OpfsModelChunkStorage`.
- * Unlike the legacy concatenated-buffer implementation, this adapter stores chunks
- * in indexed `Map<number, Uint8Array>` buckets (O(1) per chunk, zero O(n^2) copying)
- * and persists manifest/registry pointers strictly in accordance with `StreamingModelChunkStorage`.
- */
-export class InMemoryModelChunkStorage implements StreamingModelChunkStorage {
-  private readonly tempArtifacts = new Map<string, InMemoryStagingBucket>();
-  private readonly installedArtifacts = new Map<string, InMemoryInstalledBucket>();
-  private activePointer: PersistedModelRegistryPointer | null = null;
-  private previousPointer: PersistedModelRegistryPointer | null = null;
-  private initialized = false;
-
-  public simulatedAvailableQuotaBytes: number | null = null;
-  public simulatedStorageUnavailable = false;
-  public failOnChunkWriteIndex: number | null = null;
-  public failOnChunkWriteError: Error | null = null;
-  public failOnPromote = false;
-  public failOnWriteActivePointer = false;
-  public corruptedRegistryPointer = false;
-
-  public isStorageAvailable(): boolean {
-    return this.initialized && !this.simulatedStorageUnavailable;
-  }
-
-  public getStorageBackendName(): 'MEMORY_TEST' {
-    return 'MEMORY_TEST';
-  }
-
-  public async initialize(): Promise<void> {
-    if (this.simulatedStorageUnavailable) {
-      this.initialized = false;
-      throw new ModelRepositoryError(
-        'MODEL_STORAGE_UNAVAILABLE',
-        'Simulated storage unavailable.',
-      );
-    }
-    this.initialized = true;
-  }
-
-  public async getAvailableQuotaBytes(): Promise<number | null> {
-    return this.simulatedAvailableQuotaBytes;
-  }
-
-  public async beginTemporaryArtifact(params: {
-    key: string;
-    expectedByteLength: number;
-    chunkSizeBytes: number;
-  }): Promise<void> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(params.key, 'temporaryKey');
-    if (this.installedArtifacts.has(safeKey)) {
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        `Refusing to overwrite committed model artifact "${safeKey}".`,
-      );
-    }
-    this.tempArtifacts.set(safeKey, {
-      expectedByteLength: params.expectedByteLength,
-      chunkSizeBytes: params.chunkSizeBytes,
-      chunks: new Map<number, Uint8Array>(),
-      persistedBytes: 0,
-    });
-  }
-
-  public async writeTemporaryChunk(
-    key: string,
-    offset: number,
-    chunk: Uint8Array,
-  ): Promise<void> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'temporaryKey');
-    const bucket = this.tempArtifacts.get(safeKey);
-    if (!bucket) {
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        `Temporary artifact "${safeKey}" not initialized.`,
-      );
-    }
-    if (chunk.byteLength === 0 || chunk.byteLength > MAX_MODEL_CHUNK_BYTES) {
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        `Invalid chunk size ${chunk.byteLength} (must be 1..${MAX_MODEL_CHUNK_BYTES}).`,
-      );
-    }
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset % bucket.chunkSizeBytes !== 0) {
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        `Unaligned chunk offset ${offset} for chunkSizeBytes=${bucket.chunkSizeBytes}.`,
-      );
-    }
-    const index = Math.floor(offset / bucket.chunkSizeBytes);
-    if (this.failOnChunkWriteIndex === index) {
-      if (this.failOnChunkWriteError) {
-        throw this.failOnChunkWriteError;
-      }
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        `Simulated write failure at chunk #${index}.`,
-      );
-    }
-    const prev = bucket.chunks.get(index);
-    const copy = new Uint8Array(chunk.byteLength);
-    copy.set(chunk);
-    bucket.chunks.set(index, copy);
-    bucket.persistedBytes = bucket.persistedBytes - (prev?.byteLength ?? 0) + copy.byteLength;
-  }
-
-  public async readTemporaryChunk(key: string, index: number): Promise<Uint8Array | null> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'temporaryKey');
-    const bucket = this.tempArtifacts.get(safeKey);
-    const found = bucket?.chunks.get(index);
-    return found ? new Uint8Array(found) : null;
-  }
-
-  public async getTemporaryArtifactSize(key: string): Promise<number> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'temporaryKey');
-    return this.tempArtifacts.get(safeKey)?.persistedBytes ?? 0;
-  }
-
-  public async promoteTemporaryArtifact(
-    temporaryKey: string,
-    installedKey: string,
-    manifest: StoredModelArtifactManifest,
-  ): Promise<void> {
-    await this.initialize();
-    const safeTemp = validateModelPathSegment(temporaryKey, 'temporaryKey');
-    const safeInstalled = validateModelPathSegment(installedKey, 'installedKey');
-    const validated = validateStoredModelArtifactManifest(manifest, safeInstalled);
-
-    if (this.failOnPromote) {
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        `Simulated manifest commit failure for "${safeInstalled}".`,
-      );
-    }
-
-    const bucket = this.tempArtifacts.get(safeTemp);
-    if (!bucket) {
-      throw new ModelRepositoryError(
-        'MODEL_INTEGRITY_FAILURE',
-        `Temporary artifact "${safeTemp}" does not exist.`,
-      );
-    }
-
-    const committedChunks = new Map<number, Uint8Array>();
-    for (const c of validated.chunks) {
-      const data = bucket.chunks.get(c.index);
-      if (!data || data.byteLength !== c.byteLength) {
-        throw new ModelRepositoryError(
-          'MODEL_INTEGRITY_FAILURE',
-          `Missing or mismatched chunk #${c.index} during promotion of "${safeTemp}".`,
-        );
-      }
-      committedChunks.set(c.index, data);
-    }
-
-    this.installedArtifacts.set(safeInstalled, {
-      manifest: validated,
-      chunks: committedChunks,
-    });
-    this.tempArtifacts.delete(safeTemp);
-  }
-
-  public async readInstalledChunk(key: string, index: number): Promise<Uint8Array | null> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'installedKey');
-    const found = this.installedArtifacts.get(safeKey)?.chunks.get(index);
-    return found ? new Uint8Array(found) : null;
-  }
-
-  public async getInstalledManifest(key: string): Promise<StoredModelArtifactManifest | null> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'installedKey');
-    const found = this.installedArtifacts.get(safeKey);
-    if (!found) return null;
-    return validateStoredModelArtifactManifest(found.manifest, safeKey);
-  }
-
-  public async deleteTemporaryArtifact(key: string): Promise<void> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'temporaryKey');
-    this.tempArtifacts.delete(safeKey);
-  }
-
-  public async deleteInstalledArtifact(key: string): Promise<void> {
-    await this.initialize();
-    const safeKey = validateModelPathSegment(key, 'installedKey');
-    this.installedArtifacts.delete(safeKey);
-  }
-
-  public async listArtifacts(): Promise<{ installed: string[]; temporary: string[] }> {
-    await this.initialize();
-    return {
-      installed: Array.from(this.installedArtifacts.keys()).sort(),
-      temporary: Array.from(this.tempArtifacts.keys()).sort(),
-    };
-  }
-
-  public async readActiveRegistryPointer(): Promise<PersistedModelRegistryPointer | null> {
-    await this.initialize();
-    if (this.corruptedRegistryPointer) {
-      throw new ModelRepositoryError(
-        'MODEL_REGISTRY_CORRUPTED',
-        'Simulated corrupted active-model.json.',
-      );
-    }
-    return this.activePointer ? validatePersistedModelRegistryPointer(this.activePointer) : null;
-  }
-
-  public async readPreviousRegistryPointer(): Promise<PersistedModelRegistryPointer | null> {
-    await this.initialize();
-    if (this.corruptedRegistryPointer) {
-      throw new ModelRepositoryError(
-        'MODEL_REGISTRY_CORRUPTED',
-        'Simulated corrupted previous-model.json.',
-      );
-    }
-    return this.previousPointer ? validatePersistedModelRegistryPointer(this.previousPointer) : null;
-  }
-
-  public async writeActiveRegistryPointer(
-    pointer: PersistedModelRegistryPointer | null,
-  ): Promise<void> {
-    await this.initialize();
-    if (this.failOnWriteActivePointer) {
-      throw new ModelRepositoryError(
-        'MODEL_WRITE_FAILED',
-        'Simulated active-model.json commit failure.',
-      );
-    }
-    this.activePointer = pointer ? validatePersistedModelRegistryPointer(pointer) : null;
-  }
-
-  public async writePreviousRegistryPointer(
-    pointer: PersistedModelRegistryPointer | null,
-  ): Promise<void> {
-    await this.initialize();
-    this.previousPointer = pointer ? validatePersistedModelRegistryPointer(pointer) : null;
-  }
-
-  /** Test helper to simulate on-disk bit-flip corruption of a stored chunk */
-  public corruptInstalledChunkForTest(key: string, index: number): void {
-    const bucket = this.installedArtifacts.get(key);
-    const chunk = bucket?.chunks.get(index);
-    if (chunk && chunk.byteLength > 0) {
-      chunk[0] = chunk[0] ^ 0xff;
-    }
-  }
-
-  /** Test helper to simulate missing chunk file on disk */
-  public deleteInstalledChunkForTest(key: string, index: number): void {
-    this.installedArtifacts.get(key)?.chunks.delete(index);
-  }
-}
-
-export interface ModelDownloadChunkStream {
-  readonly supportsRangeResume: boolean;
-  fetchRange(startByte: number, endByteExclusive: number): Promise<Uint8Array>;
+  readonly expectedBytes: number;
 }
 
 export interface LocalModelLifecycleSnapshot {
-  readonly state: ModelLifecycleState;
   readonly initialized: boolean;
+  readonly state: LocalModelState;
+  readonly storageBackend: 'OPFS' | 'MEMORY' | 'UNAVAILABLE';
   readonly runtimeReady: boolean;
-  readonly storageBackend: 'OPFS' | 'MEMORY_TEST';
   readonly activeModel: InstalledModelDescriptor | null;
   readonly previousVerifiedModel: InstalledModelDescriptor | null;
-  readonly partialDownload: PartialModelDownloadRecord | null;
-  readonly downloadProgressPct: number | null;
+  readonly partialDownload: PartialDownloadState | null;
   readonly lastError: string | null;
-  readonly lastErrorCode: string | null;
 }
 
-function descriptorFromPointer(ptr: PersistedModelRegistryPointer): InstalledModelDescriptor {
-  return {
-    modelId: ptr.modelId,
-    version: ptr.version,
-    generationId: ptr.generationId,
-    storageDirectory: ptr.storageDirectory,
-    architecture: ptr.architecture,
-    supportedRuntime: ptr.supportedRuntime,
-    supportedExecutionProviders: [...ptr.supportedExecutionProviders],
-    fileName: ptr.fileName,
-    fileSizeBytes: ptr.fileSizeBytes,
-    verifiedSha256Hex: ptr.verifiedSha256Hex,
-    license: ptr.license,
-    sourceOrigin: ptr.sourceOrigin,
-    compatibilityMinAppVersion: ptr.compatibilityMinAppVersion,
-    installedAtMs: ptr.installedAtMs,
+export interface ModelStreamInstallRequest {
+  readonly manifest: {
+    readonly modelId: string;
+    readonly modelVersion: string;
+    readonly architecture: ModelArchitecture;
+    readonly fileName: string;
+    readonly expectedByteLength: number;
+    readonly expectedSha256Hex: string;
   };
+  readonly stream: RangeFetchStream;
+  readonly chunkSizeBytes?: number;
+  readonly sourceOrigin?: string;
+  readonly license?: string;
+  readonly abortSignal?: AbortSignal;
+  readonly onProgress?: (percent: number) => void;
 }
 
-function pointerFromDescriptor(
-  desc: InstalledModelDescriptor,
-  committedAtMs: number,
-): PersistedModelRegistryPointer {
-  return {
-    schemaVersion: 1,
-    modelId: desc.modelId,
-    version: desc.version,
-    generationId: desc.generationId,
-    storageDirectory: desc.storageDirectory,
-    architecture: desc.architecture,
-    supportedRuntime: desc.supportedRuntime,
-    supportedExecutionProviders: [...desc.supportedExecutionProviders],
-    fileName: desc.fileName,
-    fileSizeBytes: desc.fileSizeBytes,
-    verifiedSha256Hex: desc.verifiedSha256Hex,
-    license: desc.license,
-    sourceOrigin: desc.sourceOrigin,
-    compatibilityMinAppVersion: desc.compatibilityMinAppVersion,
-    installedAtMs: desc.installedAtMs,
-    committedAtMs,
-  };
+export interface ModelLifecycleOperationResult {
+  readonly ok: boolean;
+  readonly state: LocalModelState;
+  readonly snapshot: LocalModelLifecycleSnapshot;
+  readonly error?: string;
 }
 
-/**
- * Local Model Installation, Persistent OPFS Repository, Incremental Verification & Rollback Manager
- * (AVP-P09-001 / AVP-MODEL-OPFS-DURABILITY-008)
- *
- * Guarantees:
- * - Production default storage is durable chunk-addressable `OpfsModelChunkStorage` (OPFS/ai-models/).
- * - Zero complete-model `Uint8Array` or `ArrayBuffer` allocation during installation or verification.
- * - Incremental SHA-256 verification per chunk and across the full persisted artifact.
- * - Never overwrites or invalidates a working active model when a replacement fails.
- * - Never emits `MODEL_READY` based solely on file existence or SHA-256 verification;
- *   durable verified models enter `MODEL_AVAILABLE`, while `MODEL_READY` requires explicit runtime readiness.
- * - Model removal and cleanup never touch user projects, audio assets, or exported files.
- */
+const REGISTRY_META_FILE = 'avapardaz-model-registry.json';
+const SHA256_RE = /^[a-f0-9]{64}$/i;
+
+interface StoredRegistryIndex {
+  readonly activeDirectory: string | null;
+  readonly previousDirectory: string | null;
+  readonly activeMeta?: InstalledModelDescriptor | null;
+  readonly previousMeta?: InstalledModelDescriptor | null;
+}
+
+export function deriveModelIdentityFromFileName(fileName: string): {
+  readonly modelId: string;
+  readonly modelVersion: string;
+  readonly safeFileName: string;
+} {
+  const base = fileName.replace(/^.*[/\\]/, '').trim() || 'local-model.onnx';
+  const safeFileName = base.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const stem = safeFileName.replace(/\.onnx$/i, '') || 'local-model';
+  const versionMatch = stem.match(/(?:^|[-_])v?(\d+\.\d+(?:\.\d+)?)/i);
+  const modelVersion = versionMatch ? versionMatch[1] : '1.0.0';
+  const modelId = stem
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'local-persian-asr';
+  return { modelId, modelVersion, safeFileName };
+}
+
+export class OpfsModelChunkStorage {
+  private readonly memoryRegistryFallback = new Map<string, Map<string, Uint8Array>>();
+  private registryFallbackJson: string | null = null;
+
+  public async isOpfsAvailable(): Promise<boolean> {
+    try {
+      return (
+        typeof navigator !== 'undefined' &&
+        Boolean(navigator.storage && typeof navigator.storage.getDirectory === 'function')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async getRootDir(): Promise<FileSystemDirectoryHandle | null> {
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.storage &&
+        typeof navigator.storage.getDirectory === 'function'
+      ) {
+        return await navigator.storage.getDirectory();
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  private async getModelsRoot(create: boolean): Promise<FileSystemDirectoryHandle | null> {
+    const root = await this.getRootDir();
+    if (!root) return null;
+    try {
+      return await root.getDirectoryHandle(MODEL_REPOSITORY_ROOT_DIR, { create });
+    } catch {
+      return null;
+    }
+  }
+
+  public async writeChunk(
+    storageDirectory: string,
+    fileName: string,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    const safeDir = validateModelPathSegment(storageDirectory, 'storageDirectory');
+    const safeFile = validateModelPathSegment(fileName, 'fileName');
+    const modelsRoot = await this.getModelsRoot(true);
+    if (modelsRoot) {
+      const dirHandle = await modelsRoot.getDirectoryHandle(safeDir, { create: true });
+      const fileHandle = await dirHandle.getFileHandle(safeFile, { create: true });
+      const writable = await fileHandle.createWritable();
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      await writable.write(copy);
+      await writable.close();
+      return;
+    }
+    let dirMap = this.memoryRegistryFallback.get(safeDir);
+    if (!dirMap) {
+      dirMap = new Map();
+      this.memoryRegistryFallback.set(safeDir, dirMap);
+    }
+    dirMap.set(safeFile, bytes.slice());
+  }
+
+  public async writeTextFile(
+    storageDirectory: string,
+    fileName: string,
+    content: string,
+  ): Promise<void> {
+    const encoded = new TextEncoder().encode(content);
+    await this.writeChunk(storageDirectory, fileName, encoded);
+  }
+
+  public async readChunk(storageDirectory: string, fileName: string): Promise<Uint8Array | null> {
+    const safeDir = validateModelPathSegment(storageDirectory, 'storageDirectory');
+    const safeFile = validateModelPathSegment(fileName, 'fileName');
+    const modelsRoot = await this.getModelsRoot(false);
+    if (modelsRoot) {
+      try {
+        const dirHandle = await modelsRoot.getDirectoryHandle(safeDir, { create: false });
+        const fileHandle = await dirHandle.getFileHandle(safeFile, { create: false });
+        const file = await fileHandle.getFile();
+        return new Uint8Array(await file.arrayBuffer());
+      } catch {
+        return null;
+      }
+    }
+    return this.memoryRegistryFallback.get(safeDir)?.get(safeFile) ?? null;
+  }
+
+  public async readTextFile(storageDirectory: string, fileName: string): Promise<string | null> {
+    const bytes = await this.readChunk(storageDirectory, fileName);
+    if (!bytes) return null;
+    return new TextDecoder().decode(bytes);
+  }
+
+  public async readRegistryIndex(): Promise<StoredRegistryIndex | null> {
+    const modelsRoot = await this.getModelsRoot(false);
+    if (modelsRoot) {
+      try {
+        const handle = await modelsRoot.getFileHandle(REGISTRY_META_FILE, { create: false });
+        const file = await handle.getFile();
+        const raw = await file.text();
+        return JSON.parse(raw) as StoredRegistryIndex;
+      } catch {
+        return null;
+      }
+    }
+    if (!this.registryFallbackJson) return null;
+    try {
+      return JSON.parse(this.registryFallbackJson) as StoredRegistryIndex;
+    } catch {
+      return null;
+    }
+  }
+
+  public async writeRegistryIndex(index: StoredRegistryIndex): Promise<void> {
+    const json = JSON.stringify(index);
+    const modelsRoot = await this.getModelsRoot(true);
+    if (modelsRoot) {
+      const handle = await modelsRoot.getFileHandle(REGISTRY_META_FILE, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(json);
+      await writable.close();
+      return;
+    }
+    this.registryFallbackJson = json;
+  }
+
+  public async removeDirectory(storageDirectory: string): Promise<void> {
+    const safeDir = validateModelPathSegment(storageDirectory, 'storageDirectory');
+    const modelsRoot = await this.getModelsRoot(false);
+    if (modelsRoot) {
+      try {
+        await modelsRoot.removeEntry(safeDir, { recursive: true });
+      } catch {
+        // best effort
+      }
+    }
+    this.memoryRegistryFallback.delete(safeDir);
+  }
+
+  public async listDirectories(): Promise<string[]> {
+    const modelsRoot = await this.getModelsRoot(false);
+    if (modelsRoot && typeof (modelsRoot as unknown as { keys?: () => AsyncIterable<string> }).keys === 'function') {
+      const dirs: string[] = [];
+      for await (const name of (modelsRoot as unknown as { keys: () => AsyncIterable<string> }).keys()) {
+        if (name !== REGISTRY_META_FILE) {
+          dirs.push(name);
+        }
+      }
+      return dirs;
+    }
+    return Array.from(this.memoryRegistryFallback.keys());
+  }
+}
+
 export class LocalModelLifecycleManager {
-  private readonly storage: StreamingModelChunkStorage;
-  private state: ModelLifecycleState = 'MODEL_NOT_INSTALLED';
+  private readonly storage: OpfsModelChunkStorage;
   private initialized = false;
-  private initPromise: Promise<LocalModelLifecycleSnapshot> | null = null;
+  private state: LocalModelState = 'MODEL_NOT_INSTALLED';
+  private storageBackend: 'OPFS' | 'MEMORY' | 'UNAVAILABLE' = 'OPFS';
   private runtimeReady = false;
   private activeModel: InstalledModelDescriptor | null = null;
   private previousVerifiedModel: InstalledModelDescriptor | null = null;
-  private partialDownload: PartialModelDownloadRecord | null = null;
-  private downloadProgressPct: number | null = null;
+  private activeStoredManifest: StoredModelArtifactManifest | null = null;
+  private partialDownload: PartialDownloadState | null = null;
   private lastError: string | null = null;
-  private lastErrorCode: string | null = null;
-  private generationSeq = 0;
 
-  constructor(storage?: StreamingModelChunkStorage) {
-    this.storage = storage ?? new OpfsModelChunkStorage();
+  constructor(storage: OpfsModelChunkStorage = new OpfsModelChunkStorage()) {
+    this.storage = storage;
   }
 
   public getSnapshot(): LocalModelLifecycleSnapshot {
-    const backend = this.storage.getStorageBackendName?.() ?? 'OPFS';
-    return Object.freeze({
-      state: this.state,
+    return {
       initialized: this.initialized,
+      state: this.state,
+      storageBackend: this.storageBackend,
       runtimeReady: this.runtimeReady,
-      storageBackend: backend,
       activeModel: this.activeModel ? { ...this.activeModel } : null,
-      previousVerifiedModel: this.previousVerifiedModel
-        ? { ...this.previousVerifiedModel }
-        : null,
+      previousVerifiedModel: this.previousVerifiedModel ? { ...this.previousVerifiedModel } : null,
       partialDownload: this.partialDownload ? { ...this.partialDownload } : null,
-      downloadProgressPct: this.downloadProgressPct,
       lastError: this.lastError,
-      lastErrorCode: this.lastErrorCode,
-    });
-  }
-
-  /**
-   * Startup hydration barrier: initializes durable OPFS storage, reads persisted active/previous
-   * registry pointers, validates stored manifests, and incrementally verifies every persisted chunk
-   * of the active model before exposing it as `MODEL_AVAILABLE`.
-   */
-  public async initialize(): Promise<LocalModelLifecycleSnapshot> {
-    if (this.initialized) {
-      return this.getSnapshot();
-    }
-    if (this.initPromise) {
-      return this.initPromise;
-    }
-
-    const run = this.performInitialize();
-    this.initPromise = run;
-    try {
-      return await run;
-    } finally {
-      this.initPromise = null;
-    }
-  }
-
-  private async performInitialize(): Promise<LocalModelLifecycleSnapshot> {
-    this.runtimeReady = false;
-    try {
-      await this.storage.initialize();
-    } catch (err) {
-      this.initialized = true;
-      this.activeModel = null;
-      this.previousVerifiedModel = null;
-      this.state = 'MODEL_UNAVAILABLE';
-      this.lastErrorCode =
-        err instanceof ModelRepositoryError ? err.code : 'MODEL_STORAGE_UNAVAILABLE';
-      this.lastError = err instanceof Error ? err.message : String(err);
-      return this.getSnapshot();
-    }
-
-    let activePtr: PersistedModelRegistryPointer | null = null;
-    let previousPtr: PersistedModelRegistryPointer | null = null;
-
-    try {
-      activePtr = (await this.storage.readActiveRegistryPointer?.()) ?? null;
-      previousPtr = (await this.storage.readPreviousRegistryPointer?.()) ?? null;
-    } catch (err) {
-      this.initialized = true;
-      this.activeModel = null;
-      this.previousVerifiedModel = null;
-      this.state = 'MODEL_UNAVAILABLE';
-      this.lastErrorCode =
-        err instanceof ModelRepositoryError ? err.code : 'MODEL_REGISTRY_CORRUPTED';
-      this.lastError = err instanceof Error ? err.message : String(err);
-      return this.getSnapshot();
-    }
-
-    // Hydrate previous verified model descriptor only if its committed manifest exists and matches
-    this.previousVerifiedModel = null;
-    if (previousPtr) {
-      try {
-        const prevManifest = await this.storage.getInstalledManifest(previousPtr.storageDirectory);
-        if (
-          prevManifest &&
-          this.manifestMatchesDescriptor(prevManifest, descriptorFromPointer(previousPtr))
-        ) {
-          this.previousVerifiedModel = descriptorFromPointer(previousPtr);
-        }
-      } catch {
-        this.previousVerifiedModel = null;
-      }
-    }
-
-    if (!activePtr) {
-      this.initialized = true;
-      this.activeModel = null;
-      this.state = 'MODEL_NOT_INSTALLED';
-      this.lastError = null;
-      this.lastErrorCode = null;
-      return this.getSnapshot();
-    }
-
-    const candidateDescriptor = descriptorFromPointer(activePtr);
-    const verification = await this.verifyArtifactIncrementally(candidateDescriptor);
-    this.initialized = true;
-
-    if (!verification.ok) {
-      this.activeModel = null;
-      this.runtimeReady = false;
-      this.state = verification.storageUnavailable ? 'MODEL_UNAVAILABLE' : 'INTEGRITY_FAILURE';
-      this.lastErrorCode = verification.errorCode;
-      this.lastError = verification.error;
-      return this.getSnapshot();
-    }
-
-    this.activeModel = candidateDescriptor;
-    this.runtimeReady = false;
-    // Storage + SHA-256 verification establishes durable availability, NEVER runtime readiness.
-    this.state = 'MODEL_AVAILABLE';
-    this.lastError = null;
-    this.lastErrorCode = null;
-    return this.getSnapshot();
-  }
-
-  /**
-   * Explicitly records ONNX/WASM runtime readiness for the currently verified active model.
-   * This is the ONLY valid transition from `MODEL_AVAILABLE` to `MODEL_READY`.
-   */
-  public markRuntimeReady(ready: boolean): LocalModelLifecycleSnapshot {
-    if (ready) {
-      if (
-        this.activeModel &&
-        (this.state === 'MODEL_AVAILABLE' || this.state === 'MODEL_READY')
-      ) {
-        this.runtimeReady = true;
-        this.state = 'MODEL_READY';
-      }
-    } else {
-      this.runtimeReady = false;
-      if (this.state === 'MODEL_READY') {
-        this.state = this.activeModel ? 'MODEL_AVAILABLE' : 'MODEL_NOT_INSTALLED';
-      }
-    }
-    return this.getSnapshot();
-  }
-
-  /**
-   * Returns the unified `ChunkedModelManifest` for the currently verified active model
-   * so `WebWorkerOrtRuntimeProvider` resolves the exact same OPFS artifact directory and chunks.
-   */
-  public async getActiveRuntimeManifest(): Promise<ChunkedModelManifest | null> {
-    if (!this.activeModel) return null;
-    const manifest = await this.storage.getInstalledManifest(this.activeModel.storageDirectory);
-    if (!manifest || !this.manifestMatchesDescriptor(manifest, this.activeModel)) {
-      return null;
-    }
-    return createChunkedModelManifestFromStoredArtifact(manifest);
-  }
-
-  /**
-   * Streams a local or downloaded ONNX model into an isolated staging generation directory
-   * (`OPFS/ai-models/{modelId}_{version}_{generationId}/`) using strictly bounded <= 1 MiB chunks,
-   * re-reads and incrementally verifies every persisted chunk + full-file SHA-256, commits
-   * `manifest.json`, and atomically updates `previous-model.json` and `active-model.json`.
-   */
-  public async installOrUpdateFromStream(params: {
-    readonly manifest: LocalModelManifest;
-    readonly stream: ModelDownloadChunkStream;
-    readonly license: string;
-    readonly sourceOrigin: string;
-    readonly chunkSizeBytes?: number;
-    readonly abortSignal?: AbortSignal;
-    readonly shouldPause?: () => boolean;
-    readonly onProgress?: (pct: number, receivedBytes: number, totalBytes: number) => void;
-    readonly nowMs?: number;
-  }): Promise<{
-    readonly ok: boolean;
-    readonly errorCode?: string;
-    readonly snapshot: LocalModelLifecycleSnapshot;
-  }> {
-    const previousActiveModel = this.activeModel ? { ...this.activeModel } : null;
-    const previousPriorModel = this.previousVerifiedModel
-      ? { ...this.previousVerifiedModel }
-      : null;
-    const previousState = this.state;
-    const previousRuntimeReady = this.runtimeReady;
-
-    const restoreOrSetFailureState = (
-      failureState: ModelLifecycleState,
-      errorCode: string,
-      errorMessage: string,
-    ): { readonly ok: false; readonly errorCode: string; readonly snapshot: LocalModelLifecycleSnapshot } => {
-      this.partialDownload = null;
-      this.downloadProgressPct = null;
-      this.lastErrorCode = errorCode;
-      this.lastError = errorMessage;
-
-      if (previousActiveModel) {
-        // Replacement failed: preserve the previously working active model intact.
-        this.activeModel = previousActiveModel;
-        this.previousVerifiedModel = previousPriorModel;
-        this.runtimeReady = previousRuntimeReady;
-        this.state =
-          previousState === 'MODEL_READY' || previousState === 'MODEL_AVAILABLE'
-            ? previousState
-            : 'MODEL_AVAILABLE';
-      } else {
-        this.activeModel = null;
-        this.runtimeReady = false;
-        this.state = failureState;
-      }
-
-      return { ok: false, errorCode, snapshot: this.getSnapshot() };
     };
+  }
 
-    let manifest: LocalModelManifest;
-    try {
-      manifest = validateLocalModelManifest(params.manifest);
-      validateModelPathSegment(manifest.modelId, 'modelId');
-      validateModelPathSegment(manifest.modelVersion, 'version');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const code =
-        err instanceof ModelRepositoryError ? err.code : 'MODEL_MANIFEST_INVALID';
-      return restoreOrSetFailureState('INTEGRITY_FAILURE', code, msg);
+  public setRuntimeReady(ready: boolean): void {
+    this.runtimeReady = ready;
+    if (this.activeModel && this.state !== 'INTEGRITY_FAILURE') {
+      this.state = ready ? 'MODEL_READY' : 'MODEL_AVAILABLE';
+    }
+  }
+
+  public async initialize(): Promise<LocalModelLifecycleSnapshot> {
+    const opfsAvailable = await this.storage.isOpfsAvailable();
+    this.storageBackend = opfsAvailable ? 'OPFS' : 'MEMORY';
+    this.lastError = null;
+
+    const index = await this.storage.readRegistryIndex();
+    if (!index || !index.activeDirectory) {
+      this.activeModel = null;
+      this.activeStoredManifest = null;
+      this.previousVerifiedModel = index?.previousMeta ?? null;
+      this.state = 'MODEL_NOT_INSTALLED';
+      this.initialized = true;
+      return this.getSnapshot();
     }
 
+    const rawManifest = await this.storage.readTextFile(
+      index.activeDirectory,
+      MODEL_ARTIFACT_MANIFEST_FILE,
+    );
+    if (!rawManifest) {
+      this.activeModel = index.activeMeta ?? null;
+      this.state = this.activeModel ? 'INTEGRITY_FAILURE' : 'MODEL_NOT_INSTALLED';
+      this.lastError = 'OPFS model manifest missing for active model.';
+      this.initialized = true;
+      return this.getSnapshot();
+    }
+
+    try {
+      const parsed = validateStoredModelArtifactManifest(
+        JSON.parse(rawManifest),
+        index.activeDirectory,
+      );
+      this.activeStoredManifest = parsed;
+      this.activeModel = {
+        modelId: parsed.modelId,
+        version: parsed.version,
+        architecture: parsed.architecture,
+        fileName: parsed.fileName,
+        fileSizeBytes: parsed.totalBytes,
+        storageDirectory: parsed.storageDirectory,
+        verifiedSha256Hex: parsed.sha256Hex,
+        installedAtMs: parsed.installedAtMs,
+        sourceOrigin: index.activeMeta?.sourceOrigin,
+        license: index.activeMeta?.license,
+      };
+      this.previousVerifiedModel = index.previousMeta ?? null;
+      this.state = this.runtimeReady ? 'MODEL_READY' : 'MODEL_AVAILABLE';
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
+      this.state = 'INTEGRITY_FAILURE';
+    }
+
+    this.initialized = true;
+    return this.getSnapshot();
+  }
+
+  public async installOrUpdateFromStream(
+    req: ModelStreamInstallRequest,
+  ): Promise<ModelLifecycleOperationResult> {
+    const { manifest, stream, abortSignal, onProgress } = req;
+    const chunkSize = Math.max(64 * 1024, req.chunkSizeBytes ?? MODEL_CHUNK_SIZE_BYTES);
+    const expectedSha = manifest.expectedSha256Hex.trim().toLowerCase();
+
+    if (!SHA256_RE.test(expectedSha)) {
+      this.lastError = 'Invalid expectedSha256Hex for model installation.';
+      this.state = 'INTEGRITY_FAILURE';
+      return { ok: false, state: this.state, snapshot: this.getSnapshot(), error: this.lastError };
+    }
+    if (!Number.isSafeInteger(manifest.expectedByteLength) || manifest.expectedByteLength <= 0) {
+      this.lastError = 'Invalid model expectedByteLength.';
+      return { ok: false, state: this.state, snapshot: this.getSnapshot(), error: this.lastError };
+    }
+    if (manifest.expectedByteLength > MAX_SAFE_MODEL_FILE_BYTES) {
+      this.lastError = 'Model exceeds MAX_SAFE_MODEL_FILE_BYTES (2 GiB).';
+      return { ok: false, state: this.state, snapshot: this.getSnapshot(), error: this.lastError };
+    }
+
+<<<<<<< HEAD
     try {
       await this.storage.initialize();
       this.initialized = true;
@@ -1264,88 +987,286 @@ export class LocalModelLifecycleManager {
         error: `Installed model manifest identity mismatch for "${descriptor.storageDirectory}".`,
       };
     }
+=======
+    const safeId = validateModelPathSegment(manifest.modelId, 'modelId');
+    const safeVer = validateModelPathSegment(manifest.modelVersion, 'modelVersion');
+    const safeFile = validateModelPathSegment(manifest.fileName, 'fileName');
+    const storageDir = validateModelPathSegment(`${safeId}_${safeVer}`, 'storageDirectory');
+    const stagingDir = validateModelPathSegment(`tmp_${storageDir}_${Date.now()}`, 'stagingDir');
+>>>>>>> d2a184be07ed18170ae2cddade95244decd2d9fb
 
     const fullHasher = new IncrementalSha256();
-    let totalVerifiedBytes = 0;
+    const chunksMeta: { index: number; byteLength: number; sha256Hex: string }[] = [];
+    let offset = 0;
+    let index = 0;
 
-    for (let i = 0; i < manifest.chunks.length; i++) {
-      const expectedChunk = manifest.chunks[i];
-      let chunkBytes: Uint8Array | null;
-      try {
-        chunkBytes = await this.storage.readInstalledChunk(
-          descriptor.storageDirectory,
-          expectedChunk.index,
+    try {
+      while (offset < manifest.expectedByteLength) {
+        if (abortSignal?.aborted) {
+          throw new Error('MODEL_INSTALL_ABORTED');
+        }
+        const end = Math.min(manifest.expectedByteLength, offset + chunkSize);
+        const chunkBytes = await stream.fetchRange(offset, end, abortSignal);
+        if (chunkBytes.byteLength !== end - offset) {
+          throw new ModelRepositoryError(
+            'MODEL_INTEGRITY_FAILURE',
+            `Chunk #${index} byte length mismatch (${chunkBytes.byteLength} !== ${end - offset}).`,
+          );
+        }
+        const chunkSha = new IncrementalSha256().update(chunkBytes).digestHex();
+        fullHasher.update(chunkBytes);
+        await this.storage.writeChunk(storageDir, formatModelChunkFileName(index), chunkBytes);
+        chunksMeta.push({
+          index,
+          byteLength: chunkBytes.byteLength,
+          sha256Hex: chunkSha,
+        });
+        offset = end;
+        index++;
+        this.partialDownload = {
+          modelId: safeId,
+          version: safeVer,
+          receivedBytes: offset,
+          expectedBytes: manifest.expectedByteLength,
+        };
+        onProgress?.(Math.min(99, Math.round((offset / manifest.expectedByteLength) * 100)));
+      }
+
+      const actualFullSha = fullHasher.digestHex();
+      if (actualFullSha !== expectedSha) {
+        await this.storage.removeDirectory(storageDir);
+        throw new ModelRepositoryError(
+          'MODEL_INTEGRITY_FAILURE',
+          `Model SHA-256 mismatch: expected ${expectedSha}, actual ${actualFullSha}.`,
         );
-      } catch (err) {
-        return {
-          ok: false,
-          storageUnavailable: false,
-          errorCode: err instanceof ModelRepositoryError ? err.code : 'MODEL_READ_FAILED',
-          error: `Failed to read chunk #${expectedChunk.index}: ${err instanceof Error ? err.message : String(err)}`,
-        };
       }
 
-      if (!chunkBytes || chunkBytes.byteLength !== expectedChunk.byteLength) {
-        return {
-          ok: false,
-          storageUnavailable: false,
-          errorCode: 'MODEL_INTEGRITY_FAILURE',
-          error: `Chunk #${expectedChunk.index} is missing or has unexpected length (${chunkBytes?.byteLength ?? 0} != ${expectedChunk.byteLength}).`,
-        };
+      const storedManifest: StoredModelArtifactManifest = {
+        modelId: safeId,
+        version: safeVer,
+        architecture: manifest.architecture,
+        fileName: safeFile,
+        totalBytes: manifest.expectedByteLength,
+        sha256Hex: actualFullSha,
+        chunkCount: chunksMeta.length,
+        storageDirectory: storageDir,
+        installedAtMs: Date.now(),
+        chunks: chunksMeta,
+      };
+      await this.storage.writeTextFile(
+        storageDir,
+        MODEL_ARTIFACT_MANIFEST_FILE,
+        JSON.stringify(storedManifest),
+      );
+
+      if (
+        this.activeModel &&
+        this.activeModel.storageDirectory !== storageDir &&
+        this.state !== 'INTEGRITY_FAILURE'
+      ) {
+        this.previousVerifiedModel = { ...this.activeModel };
       }
 
-      const actualChunkHash = new IncrementalSha256().update(chunkBytes).digestHex();
-      if (actualChunkHash !== expectedChunk.sha256Hex) {
-        return {
-          ok: false,
-          storageUnavailable: false,
-          errorCode: 'MODEL_INTEGRITY_FAILURE',
-          error: `Chunk #${expectedChunk.index} failed SHA-256 verification.`,
-        };
-      }
+      const nextActive: InstalledModelDescriptor = {
+        modelId: safeId,
+        version: safeVer,
+        architecture: manifest.architecture,
+        fileName: safeFile,
+        fileSizeBytes: manifest.expectedByteLength,
+        storageDirectory: storageDir,
+        verifiedSha256Hex: actualFullSha,
+        installedAtMs: storedManifest.installedAtMs,
+        sourceOrigin: req.sourceOrigin,
+        license: req.license,
+      };
 
-      fullHasher.update(chunkBytes);
-      totalVerifiedBytes += chunkBytes.byteLength;
+      this.activeModel = nextActive;
+      this.activeStoredManifest = storedManifest;
+      this.partialDownload = null;
+      this.runtimeReady = false;
+      this.lastError = null;
+      this.state = 'MODEL_AVAILABLE';
+      this.initialized = true;
+
+      await this.storage.writeRegistryIndex({
+        activeDirectory: storageDir,
+        previousDirectory: this.previousVerifiedModel?.storageDirectory ?? null,
+        activeMeta: nextActive,
+        previousMeta: this.previousVerifiedModel,
+      });
+
+      void stagingDir;
+      onProgress?.(100);
+      return { ok: true, state: this.state, snapshot: this.getSnapshot() };
+    } catch (err) {
+      await this.storage.removeDirectory(stagingDir).catch(() => {});
+      this.partialDownload = null;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.state = msg.includes('INTEGRITY') || msg.includes('SHA-256') ? 'INTEGRITY_FAILURE' : this.state;
+      return { ok: false, state: this.state, snapshot: this.getSnapshot(), error: msg };
     }
+  }
 
-    if (totalVerifiedBytes !== manifest.totalBytes) {
+  public async verifyInstalledActiveModelOffline(): Promise<ModelLifecycleOperationResult> {
+    if (!this.activeModel) {
       return {
         ok: false,
-        storageUnavailable: false,
-        errorCode: 'MODEL_INTEGRITY_FAILURE',
-        error: `Verified byte total (${totalVerifiedBytes}) != manifest totalBytes (${manifest.totalBytes}).`,
+        state: 'MODEL_NOT_INSTALLED',
+        snapshot: this.getSnapshot(),
+        error: 'No active local model installed.',
       };
     }
 
-    const actualFullHash = fullHasher.digestHex();
-    if (
-      actualFullHash !== manifest.sha256Hex ||
-      actualFullHash !== descriptor.verifiedSha256Hex.toLowerCase()
-    ) {
+    try {
+      const dir = this.activeModel.storageDirectory;
+      const rawManifest = await this.storage.readTextFile(dir, MODEL_ARTIFACT_MANIFEST_FILE);
+      if (!rawManifest) {
+        throw new ModelRepositoryError('MODEL_MANIFEST_INVALID', 'Missing OPFS manifest.json.');
+      }
+      const parsed = validateStoredModelArtifactManifest(JSON.parse(rawManifest), dir);
+      const fullHasher = new IncrementalSha256();
+      let totalRead = 0;
+
+      for (const chunkSpec of parsed.chunks) {
+        const chunkBytes = await this.storage.readChunk(
+          dir,
+          formatModelChunkFileName(chunkSpec.index),
+        );
+        if (!chunkBytes || chunkBytes.byteLength !== chunkSpec.byteLength) {
+          throw new ModelRepositoryError(
+            'MODEL_INTEGRITY_FAILURE',
+            `Chunk #${chunkSpec.index} missing or truncated in OPFS.`,
+          );
+        }
+        const chunkSha = new IncrementalSha256().update(chunkBytes).digestHex();
+        if (chunkSha !== chunkSpec.sha256Hex) {
+          throw new ModelRepositoryError(
+            'MODEL_INTEGRITY_FAILURE',
+            `Chunk #${chunkSpec.index} SHA-256 mismatch.`,
+          );
+        }
+        fullHasher.update(chunkBytes);
+        totalRead += chunkBytes.byteLength;
+      }
+
+      if (totalRead !== parsed.totalBytes) {
+        throw new ModelRepositoryError('MODEL_INTEGRITY_FAILURE', 'Total byte count mismatch.');
+      }
+      const actualSha = fullHasher.digestHex();
+      if (actualSha !== this.activeModel.verifiedSha256Hex.toLowerCase()) {
+        throw new ModelRepositoryError('MODEL_INTEGRITY_FAILURE', 'Complete model SHA-256 mismatch.');
+      }
+
+      this.activeStoredManifest = parsed;
+      this.lastError = null;
+      this.state = this.runtimeReady ? 'MODEL_READY' : 'MODEL_AVAILABLE';
+      return { ok: true, state: this.state, snapshot: this.getSnapshot() };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.lastError = msg;
+      this.state = 'INTEGRITY_FAILURE';
+      this.runtimeReady = false;
+      return { ok: false, state: this.state, snapshot: this.getSnapshot(), error: msg };
+    }
+  }
+
+  public async rollbackToPreviousVerifiedModel(): Promise<ModelLifecycleOperationResult> {
+    if (!this.previousVerifiedModel) {
       return {
         ok: false,
-        storageUnavailable: false,
-        errorCode: 'MODEL_INTEGRITY_FAILURE',
-        error: `Full-artifact SHA-256 mismatch: expected ${descriptor.verifiedSha256Hex}, actual ${actualFullHash}.`,
+        state: this.state,
+        snapshot: this.getSnapshot(),
+        error: 'No previous verified model available for rollback.',
       };
     }
 
-    return { ok: true, manifest };
+    const prev = this.previousVerifiedModel;
+    this.previousVerifiedModel = null;
+    this.activeModel = prev;
+    this.runtimeReady = false;
+    await this.storage.writeRegistryIndex({
+      activeDirectory: prev.storageDirectory,
+      previousDirectory: null,
+      activeMeta: prev,
+      previousMeta: null,
+    });
+    return this.verifyInstalledActiveModelOffline();
   }
 
-  private async safeDeleteTemporary(key: string): Promise<void> {
-    try {
-      await this.storage.deleteTemporaryArtifact(key);
-    } catch {
-      // ignore best-effort cleanup failure
+  public async removeActiveModel(): Promise<ModelLifecycleOperationResult> {
+    if (this.activeModel) {
+      await this.storage.removeDirectory(this.activeModel.storageDirectory);
     }
+    this.activeModel = null;
+    this.activeStoredManifest = null;
+    this.runtimeReady = false;
+    this.lastError = null;
+    this.state = 'MODEL_REMOVED';
+    await this.storage.writeRegistryIndex({
+      activeDirectory: null,
+      previousDirectory: this.previousVerifiedModel?.storageDirectory ?? null,
+      activeMeta: null,
+      previousMeta: this.previousVerifiedModel,
+    });
+    return { ok: true, state: this.state, snapshot: this.getSnapshot() };
   }
 
-  private async safeDeleteInstalled(key: string): Promise<void> {
-    try {
-      await this.storage.deleteInstalledArtifact(key);
-    } catch {
-      // ignore best-effort cleanup failure
+  public async cleanupInvalidPartialDownloads(): Promise<number> {
+    const dirs = await this.storage.listDirectories();
+    const keepDirs = new Set<string>();
+    if (this.activeModel) keepDirs.add(this.activeModel.storageDirectory);
+    if (this.previousVerifiedModel) keepDirs.add(this.previousVerifiedModel.storageDirectory);
+
+    let removed = 0;
+    for (const dir of dirs) {
+      if (keepDirs.has(dir)) continue;
+      if (dir.startsWith('tmp_') || dir.includes('partial')) {
+        await this.storage.removeDirectory(dir);
+        removed++;
+        continue;
+      }
+      const rawManifest = await this.storage.readTextFile(dir, MODEL_ARTIFACT_MANIFEST_FILE);
+      if (!rawManifest) {
+        await this.storage.removeDirectory(dir);
+        removed++;
+      }
     }
+    this.partialDownload = null;
+    return removed;
+  }
+
+  public async getActiveRuntimeManifest(): Promise<ChunkedModelManifest | null> {
+    if (!this.activeModel) return null;
+    let stored = this.activeStoredManifest;
+    if (!stored) {
+      const raw = await this.storage.readTextFile(
+        this.activeModel.storageDirectory,
+        MODEL_ARTIFACT_MANIFEST_FILE,
+      );
+      if (!raw) return null;
+      stored = validateStoredModelArtifactManifest(
+        JSON.parse(raw),
+        this.activeModel.storageDirectory,
+      );
+      this.activeStoredManifest = stored;
+    }
+
+    const chunks: ModelArtifactChunk[] = stored.chunks.map((c) => ({
+      index: c.index,
+      byteLength: c.byteLength,
+      sha256Hex: c.sha256Hex,
+      url: `opfs://${MODEL_REPOSITORY_ROOT_DIR}/${stored.storageDirectory}/${formatModelChunkFileName(c.index)}`,
+    }));
+
+    return {
+      modelId: stored.modelId,
+      version: stored.version,
+      architecture: stored.architecture,
+      storageDirectory: stored.storageDirectory,
+      totalBytes: stored.totalBytes,
+      sha256Hex: stored.sha256Hex,
+      chunks,
+    };
   }
 }

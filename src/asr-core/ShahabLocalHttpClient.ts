@@ -100,6 +100,74 @@ export interface ShahabServerTranscribeResponse {
   };
 }
 
+export function isValidShahabRuntimeStatusResponse(value: unknown): value is ShahabLocalRuntimeStatusResponse {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<ShahabLocalRuntimeStatusResponse>;
+  return (
+    typeof v.available === 'boolean' &&
+    typeof v.modelLoaded === 'boolean' &&
+    v.engine === 'SHAHAB_ZIPFORMER_TRANSDUCER' &&
+    typeof v.modelId === 'string' &&
+    typeof v.modelVersion === 'string' &&
+    typeof v.runtime === 'string' &&
+    v.runtime === 'shahab-zipformer-onnx-cpu' &&
+    v.offlineOnlyEnforced === true &&
+    Array.isArray(v.missingFiles) &&
+    v.missingFiles.every((item) => typeof item === 'string') &&
+    typeof v.sampleAudioAvailable === 'boolean' &&
+    typeof v.activeJobCount === 'number' &&
+    Number.isFinite(v.activeJobCount)
+  );
+}
+
+export function isValidShahabTranscribeResponse(value: unknown): value is ShahabServerTranscribeResponse {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<ShahabServerTranscribeResponse>;
+  const transcript = v.transcript;
+  const metrics = v.metrics;
+  if (v.ok !== true || !transcript || !metrics) return false;
+  if (
+    transcript.schemaVersion !== 'avp.transcript.v1' ||
+    typeof transcript.transcriptVersion !== 'string' ||
+    typeof transcript.sourceAudioId !== 'string' ||
+    typeof transcript.sourceAudioHash !== 'string' ||
+    !Number.isFinite(transcript.sampleRate) ||
+    !Number.isSafeInteger(transcript.totalSourceSamples) ||
+    !['fa', 'en', 'fa-en'].includes(transcript.language) ||
+    typeof transcript.rawText !== 'string' ||
+    typeof transcript.normalizedText !== 'string' ||
+    !Array.isArray(transcript.tokens) ||
+    !['WORD', 'SEGMENT', 'TOKEN', 'NONE'].includes(transcript.timestampGranularity) ||
+    !Number.isFinite(transcript.realTimeFactor) ||
+    !Number.isFinite(transcript.processingTimeMs) ||
+    transcript.offlineVerified !== true
+  ) return false;
+  for (const token of transcript.tokens) {
+    if (
+      !token ||
+      typeof token.tokenId !== 'string' ||
+      typeof token.rawText !== 'string' ||
+      typeof token.normalizedText !== 'string' ||
+      !Number.isSafeInteger(token.startSample) ||
+      !Number.isSafeInteger(token.endSample) ||
+      !Number.isFinite(token.startSec) ||
+      !Number.isFinite(token.endSec) ||
+      !(token.confidence === null || (typeof token.confidence === 'number' && Number.isFinite(token.confidence))) ||
+      !['WORD', 'SEGMENT_ESTIMATED'].includes(token.timestampGranularity)
+    ) return false;
+  }
+  return (
+    typeof metrics.modelId === 'string' &&
+    typeof metrics.upstreamModelId === 'string' &&
+    typeof metrics.runtime === 'string' &&
+    Number.isFinite(metrics.durationSec) &&
+    Number.isFinite(metrics.processingTimeMs) &&
+    Number.isFinite(metrics.realTimeFactor) &&
+    Number.isSafeInteger(metrics.tokenCount) &&
+    metrics.offlineVerified === true
+  );
+}
+
 function isJsonContentType(contentType: string | null): boolean {
   return Boolean(contentType && contentType.toLowerCase().includes('application/json'));
 }
@@ -362,7 +430,7 @@ export async function fetchShahabRuntimeStatusProbe(
         };
       }
       const data = (await res.json()) as ShahabLocalRuntimeStatusResponse;
-      if (typeof data?.available !== 'boolean') {
+      if (!isValidShahabRuntimeStatusResponse(data)) {
         return {
           status: null,
           errorFa: 'پاسخ وضعیت موتور شهاب ساختار معتبر ندارد.',
@@ -610,7 +678,7 @@ async function computeFullPcmFingerprintHex(pcm: Float32Array, sampleRate: numbe
 async function postSingleWavChunkToShahab(params: {
   readonly wavBytes: Uint8Array;
   readonly filename: string;
-  readonly decodePolicy: 'SPEED' | 'BALANCED' | 'PRECISION' | 'VERBATIM';
+  readonly decodePolicy: 'SPEED' | 'BALANCED' | 'PRECISION' | 'VOCABULARY' | 'VERBATIM';
   readonly projectId?: string;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
@@ -700,6 +768,9 @@ async function postSingleWavChunkToShahab(params: {
     );
 
     if (parsed.kind === 'JSON') {
+      if (!isValidShahabTranscribeResponse(parsed.data)) {
+        throw new Error('اجرای موتور محلی شهاب پاسخ JSON ناقص یا نامعتبر برگرداند.');
+      }
       return parsed.data;
     }
 
@@ -734,7 +805,7 @@ export async function transcribePcmWithShahabLocal(params: {
   readonly speakerName: string;
   readonly filename?: string;
   readonly projectId?: string;
-  readonly decodePolicy?: 'SPEED' | 'BALANCED' | 'PRECISION' | 'VERBATIM';
+  readonly decodePolicy?: 'SPEED' | 'BALANCED' | 'PRECISION' | 'VOCABULARY' | 'VERBATIM';
   readonly transportEncoding?: 'float32' | 'pcm16';
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: {

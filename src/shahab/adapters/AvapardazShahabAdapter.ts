@@ -337,7 +337,7 @@ export class AvapardazShahabAdapter {
         totalAudioSec,
         fakePercentageDisplayed: false,
       });
-    });
+    }, selection.projectId);
 
     const sdkResult = await this.sdk.waitForFinalResult(sub.jobId, selection.projectId);
     unsub();

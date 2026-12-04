@@ -1,40 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface StudioToastItem {
-  id: number;
-  message: string;
-  tone?: 'info' | 'success' | 'warning' | 'danger';
+  readonly id: number;
+  readonly message: string;
 }
 
-export function useStudioToast(autoDismissMs = 5200) {
+export function useStudioToast(durationMs = 5200) {
   const [toast, setToast] = useState<StudioToastItem | null>(null);
   const [paused, setPaused] = useState(false);
   const seqRef = useRef(0);
-
-  const showToast = useCallback(
-    (message: string, tone: StudioToastItem['tone'] = 'info') => {
-      const trimmed = message.trim();
-      if (!trimmed) {
-        setToast(null);
-        return;
-      }
-      seqRef.current += 1;
-      setToast({ id: seqRef.current, message: trimmed, tone });
-    },
-    [],
-  );
 
   const dismissToast = useCallback(() => {
     setToast(null);
   }, []);
 
+  const showToast = useCallback((message: string) => {
+    const id = ++seqRef.current;
+    setToast({ id, message });
+  }, []);
+
   useEffect(() => {
-    if (!toast || paused || autoDismissMs <= 0) return;
+    if (!toast || paused) return;
     const timer = window.setTimeout(() => {
-      setToast((current) => (current?.id === toast.id ? null : current));
-    }, autoDismissMs);
+      setToast((cur) => (cur?.id === toast.id ? null : cur));
+    }, durationMs);
     return () => window.clearTimeout(timer);
-  }, [toast, paused, autoDismissMs]);
+  }, [toast, paused, durationMs]);
 
   return {
     toast,

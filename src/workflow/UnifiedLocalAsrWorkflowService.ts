@@ -1,288 +1,280 @@
-/**
- * AVP-P0-001 Work Package D — Unified Local ASR Workflow Service
- *
- * Single dependency-inverted orchestration layer invoked by `src/App.tsx` (`handleRunPersianAsr`).
- * - Resolves Browser Local Runtime (independent of Companion!) or optional Native Companion
- *   through `LocalAsrRuntimeResolver`.
- * - Enforces `LocalExecutionPolicy` (Cloud ASR permanently forbidden).
- * - Preserves model provenance, truthful readiness states, cancellation, and canonical
- *   `PersianWordToken[]` projection without duplicating any ASR engine logic.
- */
-
-import {
-  AsrModelLoadDescriptor,
+import type {
   AsrProgressEvent,
-  AsrRuntimeError,
   AvapardazTranscriptResult,
   LocalAsrRuntimeAdapter,
-  LocalAsrRuntimeResolver,
   LocalAsrRuntimeTarget,
-  RuntimeSelectionPreference,
 } from '../asr-core/UnifiedLocalAsrRuntime';
-import { LocalModelLifecycleManager } from '../lifecycle/LocalModelLifecycleManager';
-import { parseCtcTokensTxt } from '../lifecycle/CanonicalModelProvenance';
-import { buildCompanionTranscriptTokens } from '../utils/transcriptDisplay';
+import { AsrRuntimeError } from '../asr-core/UnifiedLocalAsrRuntime';
 import type { PersianWordToken } from '../contracts/v1_2';
+import { secondsToFlicks } from '../engine/timebase';
+import type { LocalModelLifecycleManager } from '../lifecycle/LocalModelLifecycleManager';
 
-const VOCAB_STORAGE_PREFIX = 'avapardaz.ctc_vocab.v1:';
+export type LocalAsrExecutionPreference =
+  | 'AUTO_LOCAL'
+  | 'BROWSER_ONLY'
+  | 'NATIVE_COMPANION_ONLY';
 
-export function saveModelCtcVocabulary(modelId: string, version: string, tokensTxt: string): {
-  readonly ok: boolean;
-  readonly tokenCount: number;
-  readonly error?: string;
-} {
-  let tokens: string[];
-  try {
-    tokens = parseCtcTokensTxt(tokensTxt);
-    if (tokens.length === 0) {
-      return { ok: false, tokenCount: 0, error: 'tokens.txt did not contain any valid vocabulary entries.' };
+const CTC_VOCAB_STORAGE_PREFIX = 'avapardaz:ctc-vocab:';
+const ctcVocabMemoryStore = new Map<string, string[]>();
+
+function vocabKey(modelId: string, version: string): string {
+  return `${modelId}@${version}`;
+}
+
+export function loadModelCtcVocabulary(modelId: string, version: string): string[] {
+  const key = vocabKey(modelId, version);
+  const mem = ctcVocabMemoryStore.get(key);
+  if (mem) return [...mem];
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(`${CTC_VOCAB_STORAGE_PREFIX}${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((v): v is string => typeof v === 'string');
+        }
+      }
+    } catch {
+      // ignore
     }
-  } catch (err) {
-    return {
-      ok: false,
-      tokenCount: 0,
-      error: err instanceof Error ? err.message : String(err),
-    };
   }
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(`${VOCAB_STORAGE_PREFIX}${modelId}@${version}`, JSON.stringify(tokens));
+  return [];
+}
+
+export function saveModelCtcVocabulary(
+  modelId: string,
+  version: string,
+  rawText: string,
+): { readonly ok: boolean; readonly tokenCount: number; readonly error?: string } {
+  const tokens = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/)[0] || '')
+    .filter(Boolean);
+
+  if (tokens.length === 0) {
+    return { ok: false, tokenCount: 0, error: 'Vocabulary list cannot be empty.' };
+  }
+
+  const key = vocabKey(modelId, version);
+  ctcVocabMemoryStore.set(key, tokens);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(`${CTC_VOCAB_STORAGE_PREFIX}${key}`, JSON.stringify(tokens));
+    } catch {
+      // ignore
     }
-  } catch {
-    // non-fatal when storage quota or headless node lacks localStorage
   }
   return { ok: true, tokenCount: tokens.length };
 }
 
-export function loadModelCtcVocabulary(modelId: string, version: string): string[] | undefined {
-  try {
-    if (typeof localStorage === 'undefined') return undefined;
-    const raw = localStorage.getItem(`${VOCAB_STORAGE_PREFIX}${modelId}@${version}`);
-    if (!raw) return undefined;
-    const arr = JSON.parse(raw);
-    if (Array.isArray(arr) && arr.length > 0 && arr.every((x) => typeof x === 'string')) {
-      return arr;
+export function convertAvapardazTranscriptToWordTokens(
+  result: AvapardazTranscriptResult,
+  trackId: string,
+  speakerName: string,
+): PersianWordToken[] {
+  const out: PersianWordToken[] = [];
+  let idx = 0;
+
+  for (const seg of result.segments) {
+    if (seg.words && seg.words.length > 0) {
+      for (const w of seg.words) {
+        const startSec = Math.max(0, w.startSec);
+        const endSec = Math.max(startSec + 0.04, w.endSec);
+        out.push({
+          id: `asr_tok_${idx++}`,
+          trackId,
+          speakerName,
+          originalText: w.word,
+          normalizedText: w.normalizedWord || w.word,
+          displayText: w.normalizedWord || w.word,
+          range: {
+            startFlicks: secondsToFlicks(startSec),
+            endFlicks: secondsToFlicks(endSec),
+          },
+          confidence: Number.isFinite(w.confidence) ? w.confidence : 0.85,
+          alignmentSource: 'ASR',
+          isDisfluency: false,
+          isCrosstalkSuppressed: false,
+        });
+      }
+    } else if (seg.rawText.trim().length > 0) {
+      const words = seg.rawText.trim().split(/\s+/).filter(Boolean);
+      const segDur = Math.max(0.1, seg.endSec - seg.startSec);
+      const step = segDur / Math.max(1, words.length);
+      for (let i = 0; i < words.length; i++) {
+        const startSec = Math.max(0, seg.startSec + i * step);
+        const endSec = Math.max(startSec + 0.04, seg.startSec + (i + 1) * step);
+        out.push({
+          id: `asr_tok_${idx++}`,
+          trackId,
+          speakerName,
+          originalText: words[i],
+          normalizedText: words[i],
+          displayText: words[i],
+          range: {
+            startFlicks: secondsToFlicks(startSec),
+            endFlicks: secondsToFlicks(endSec),
+          },
+          confidence: seg.confidence ?? 0.78,
+          alignmentSource: 'ASR',
+          isDisfluency: false,
+          isCrosstalkSuppressed: false,
+        });
+      }
     }
-  } catch {
-    return undefined;
   }
-  return undefined;
-}
 
-export interface StudioLocalAsrRunRequest {
-  readonly jobId: string;
-  readonly projectId: string;
-  readonly trackId: string;
-  readonly speakerName: string;
-  readonly sourceAssetId: string;
-  readonly sourceAssetSha256: string;
-  readonly fileName: string;
-  readonly sampleRate: number;
-  readonly totalSamples: number;
-  readonly readSourceRange: (startSample: number, count: number) => Promise<Float32Array>;
-  readonly preference: RuntimeSelectionPreference;
-  readonly preferNativeCompanionWhenReady?: boolean;
-  readonly requestedCloudMode?: boolean;
-  readonly languageHint?: 'fa' | 'en' | 'fa-en' | 'auto';
-  readonly explicitModelDescriptor?: AsrModelLoadDescriptor;
-  readonly signal?: AbortSignal;
-  readonly onProgress?: (event: AsrProgressEvent) => void;
-}
-
-export interface StudioLocalAsrRunOutcome {
-  readonly ok: boolean;
-  readonly runtimeTarget: LocalAsrRuntimeTarget | null;
-  readonly result: AvapardazTranscriptResult | null;
-  readonly tokens: PersianWordToken[];
-  readonly errorCode?: string;
-  readonly errorTitleFa?: string;
-  readonly errorMessageFa?: string;
-  readonly errorMessageEn?: string;
+  return out;
 }
 
 export class UnifiedLocalAsrWorkflowService {
-  private readonly resolver: LocalAsrRuntimeResolver;
-  private readonly modelManager?: LocalModelLifecycleManager;
-  private activeAdapter: LocalAsrRuntimeAdapter | null = null;
-  private activeJobId: string | null = null;
+  private readonly browserAdapter: LocalAsrRuntimeAdapter;
+  private readonly nativeCompanionAdapter: LocalAsrRuntimeAdapter;
+  private readonly modelManager: LocalModelLifecycleManager;
 
-  constructor(params: {
-    readonly browserAdapter?: LocalAsrRuntimeAdapter;
-    readonly nativeCompanionAdapter?: LocalAsrRuntimeAdapter;
-    readonly modelManager?: LocalModelLifecycleManager;
+  constructor(options: {
+    readonly browserAdapter: LocalAsrRuntimeAdapter;
+    readonly nativeCompanionAdapter: LocalAsrRuntimeAdapter;
+    readonly modelManager: LocalModelLifecycleManager;
   }) {
-    this.resolver = new LocalAsrRuntimeResolver({
-      browser: params.browserAdapter,
-      nativeCompanion: params.nativeCompanionAdapter,
-    });
-    this.modelManager = params.modelManager;
+    this.browserAdapter = options.browserAdapter;
+    this.nativeCompanionAdapter = options.nativeCompanionAdapter;
+    this.modelManager = options.modelManager;
   }
 
-  public async cancelActiveJob(): Promise<void> {
-    if (this.activeAdapter && this.activeJobId) {
-      await this.activeAdapter.cancel(this.activeJobId);
-    }
-  }
-
-  public async runTranscription(request: StudioLocalAsrRunRequest): Promise<StudioLocalAsrRunOutcome> {
-    if (request.requestedCloudMode) {
+  public async runTranscription(params: {
+    readonly jobId: string;
+    readonly projectId: string;
+    readonly trackId: string;
+    readonly speakerName: string;
+    readonly sourceAssetId: string;
+    readonly sourceAssetSha256: string;
+    readonly fileName: string;
+    readonly sampleRate: number;
+    readonly totalSamples: number;
+    readonly readSourceRange: (startSample: number, count: number) => Promise<Float32Array>;
+    readonly preference?: LocalAsrExecutionPreference;
+    readonly preferNativeCompanionWhenReady?: boolean;
+    readonly requestedCloudMode?: boolean;
+    readonly languageHint?: 'fa' | 'en' | 'fa-en' | 'auto';
+    readonly signal?: AbortSignal;
+    readonly onProgress?: (event: AsrProgressEvent) => void;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly result?: AvapardazTranscriptResult;
+    readonly tokens: PersianWordToken[];
+    readonly runtimeTarget?: LocalAsrRuntimeTarget;
+    readonly errorCode?: string;
+    readonly errorTitleFa?: string;
+    readonly errorMessageFa?: string;
+    readonly errorMessageEn?: string;
+  }> {
+    if (params.requestedCloudMode) {
       return {
         ok: false,
-        runtimeTarget: null,
-        result: null,
         tokens: [],
-        errorCode: 'LOCAL_ONLY_CLOUD_ASR_BLOCKED',
-        errorTitleFa: 'پردازش ابری غیرفعال است (حالت ۱۰۰٪ محلی)',
-        errorMessageFa:
-          'آواپرداز بر اساس سیاست حریم خصوصی، هیچ فایل صوتی را به سرور ابری ارسال نمی‌کند. لطفاً از اجرای محلی مرورگر (ONNX/OPFS) یا سرویس Native Companion استفاده کنید.',
-        errorMessageEn: 'Cloud ASR is permanently disabled by AVAPARDAZ Local-Only Execution Policy.',
+        errorCode: 'CLOUD_FORBIDDEN',
+        errorTitleFa: 'پردازش ابری در حالت محلی مجاز نیست',
+        errorMessageFa: 'سیاست حریم خصوصی محلی اجازه ارسال صوت به سرور ابری را نمی‌دهد.',
+        errorMessageEn: 'Cloud ASR is disabled under local-first policy.',
       };
     }
 
-    const installedActive = this.modelManager?.getSnapshot().activeModel ?? null;
-    const hasBrowserInstalledModel = Boolean(request.explicitModelDescriptor || installedActive);
-
-    const resolution = await this.resolver.resolve({
-      preference: request.preference,
-      requestedCloudMode: false,
-      preferBrowserWhenModelInstalled: true,
-      preferNativeCompanionWhenReady: request.preferNativeCompanionWhenReady === true,
-      hasBrowserInstalledModel,
-    });
-
-    if (!resolution.selectedAdapter || !resolution.selectedTarget) {
-      return {
-        ok: false,
-        runtimeTarget: null,
-        result: null,
-        tokens: [],
-        errorCode: 'RUNTIME_UNAVAILABLE',
-        errorTitleFa: 'موتور محلی در دسترس نیست',
-        errorMessageFa: `هیچ موتور محلی آماده اجرا یافت نشد (${resolution.reason}).`,
-        errorMessageEn: `No local ASR runtime available (${resolution.reason}).`,
-      };
-    }
-
-    const adapter = resolution.selectedAdapter;
-    let modelDescriptor = request.explicitModelDescriptor;
-
-    if (!modelDescriptor && adapter.runtimeTarget !== 'NATIVE_COMPANION_CPU') {
-      if (!installedActive) {
-        return {
-          ok: false,
-          runtimeTarget: adapter.runtimeTarget,
-          result: null,
-          tokens: [],
-          errorCode: 'MODEL_NOT_INSTALLED',
-          errorTitleFa: 'مدل فارسی محلی نصب نشده است',
-          errorMessageFa:
-            'برای اجرای رونویسی مستقل درون مرورگر (بدون نیاز به Companion یا اینترنت)، ابتدا فایل مدل .onnx و فایل واژگان tokens.txt را از بخش «مدیریت چرخه حیات و مدل‌ها» وارد کنید.',
-          errorMessageEn: 'No verified Persian ASR model is installed in local OPFS storage.',
-        };
-      }
-
-      if (this.modelManager) {
-        const integrity = await this.modelManager.verifyInstalledActiveModelOffline();
-        if (!integrity.ok) {
-          return {
-            ok: false,
-            runtimeTarget: adapter.runtimeTarget,
-            result: null,
-            tokens: [],
-            errorCode: 'MODEL_INTEGRITY_FAILURE',
-            errorTitleFa: 'اصالت فایل مدل محلی تأیید نشد',
-            errorMessageFa:
-              integrity.error ??
-              'تطابق SHA-256 فایل وزن محلی (.onnx) شکست خورد؛ لطفاً فایل مدل را مجدداً نصب کنید.',
-            errorMessageEn: integrity.error ?? 'Installed ONNX model failed offline SHA-256 verification.',
-          };
+    let adapter: LocalAsrRuntimeAdapter = this.browserAdapter;
+    if (params.preference === 'NATIVE_COMPANION_ONLY') {
+      adapter = this.nativeCompanionAdapter;
+    } else if (
+      params.preference !== 'BROWSER_ONLY' &&
+      params.preferNativeCompanionWhenReady
+    ) {
+      try {
+        const nativeCap = await this.nativeCompanionAdapter.probeCapabilities();
+        if (nativeCap.available) {
+          adapter = this.nativeCompanionAdapter;
         }
+      } catch {
+        adapter = this.browserAdapter;
       }
-
-      const ctcVocabulary = loadModelCtcVocabulary(installedActive.modelId, installedActive.version);
-      modelDescriptor = {
-        modelId: installedActive.modelId,
-        modelVersion: installedActive.version,
-        architecture: installedActive.architecture,
-        verifiedSha256Hex: installedActive.verifiedSha256Hex,
-        ctcVocabulary,
-        executionProviders: ['wasm'],
-      };
     }
 
-    this.activeAdapter = adapter;
-    this.activeJobId = request.jobId;
+    const snap = this.modelManager.getSnapshot();
+    const activeModel = snap.activeModel;
+    const ctcVocabulary = activeModel
+      ? loadModelCtcVocabulary(activeModel.modelId, activeModel.version)
+      : undefined;
 
     try {
+      if (adapter === this.browserAdapter) {
+        if (!activeModel) {
+          return {
+            ok: false,
+            tokens: [],
+            errorCode: 'MODEL_NOT_INSTALLED',
+            errorTitleFa: 'مدل فارسی محلی نصب نشده است',
+            errorMessageFa:
+              'برای اجرای رونویسی در مرورگر ابتدا مدل فارسی محلی (مانند شناوا ریزه) را نصب یا وارد کنید.',
+            errorMessageEn: 'No verified local browser ASR model is installed.',
+          };
+        }
+        await this.browserAdapter.loadModel({
+          modelId: activeModel.modelId,
+          modelVersion: activeModel.version,
+          architecture: activeModel.architecture,
+          verifiedSha256Hex: activeModel.verifiedSha256Hex,
+          ctcVocabulary: ctcVocabulary && ctcVocabulary.length > 0 ? ctcVocabulary : undefined,
+        });
+      }
+
       const result = await adapter.transcribe({
-        jobId: request.jobId,
-        projectId: request.projectId,
-        trackId: request.trackId,
-        sourceAssetId: request.sourceAssetId,
-        sourceAssetSha256: request.sourceAssetSha256,
-        fileName: request.fileName,
-        sampleRate: request.sampleRate,
-        totalSamples: request.totalSamples,
-        readSourceRange: request.readSourceRange,
-        languageHint: request.languageHint ?? 'fa',
-        modelDescriptor,
-        signal: request.signal,
-        onProgress: request.onProgress,
+        jobId: params.jobId,
+        projectId: params.projectId,
+        trackId: params.trackId,
+        sourceAssetId: params.sourceAssetId,
+        sourceAssetSha256: params.sourceAssetSha256,
+        fileName: params.fileName,
+        sampleRate: params.sampleRate,
+        totalSamples: params.totalSamples,
+        readSourceRange: params.readSourceRange,
+        languageHint: params.languageHint ?? 'fa',
+        signal: params.signal,
+        onProgress: params.onProgress,
       });
 
-      const tokens = buildCompanionTranscriptTokens({
-        segments: result.segments.map((seg, idx) => ({
-          id: seg.id,
-          index: seg.index ?? idx,
-          startSec: seg.startSec,
-          endSec: seg.endSec,
-          text: seg.normalizedText || seg.rawText,
-          language: seg.language,
-          timestampGranularity: seg.timestampGranularity,
-          words: seg.words.map((w) => ({
-            word: w.normalizedWord || w.word,
-            startSec: w.startSec,
-            endSec: w.endSec,
-            confidence: w.confidence,
-          })),
-        })),
-        trackId: request.trackId,
-        speakerName: request.speakerName,
-      });
+      const tokens = convertAvapardazTranscriptToWordTokens(
+        result,
+        params.trackId,
+        params.speakerName,
+      );
 
       return {
         ok: true,
-        runtimeTarget: result.runtimeTarget,
         result,
         tokens,
+        runtimeTarget: result.runtimeTarget,
       };
     } catch (err) {
-      const asrErr = err instanceof AsrRuntimeError ? err : null;
-      const code = asrErr?.code ?? 'INFERENCE_FAILED';
-      const msgEn = err instanceof Error ? err.message : String(err);
-      const isVocabMissing = code === 'MODEL_INCOMPATIBLE' && /ctcVocabulary|tokens\.txt/i.test(msgEn);
+      if (err instanceof AsrRuntimeError) {
+        return {
+          ok: false,
+          tokens: [],
+          errorCode: err.code,
+          errorTitleFa:
+            err.code === 'MODEL_NOT_INSTALLED'
+              ? 'مدل محلی یافت نشد'
+              : 'خطا در اجرای موتور محلی',
+          errorMessageFa: err.message,
+          errorMessageEn: err.message,
+        };
+      }
+      const message = err instanceof Error ? err.message : String(err);
       return {
         ok: false,
-        runtimeTarget: adapter.runtimeTarget,
-        result: null,
         tokens: [],
-        errorCode: code,
-        errorTitleFa:
-          code === 'JOB_CANCELLED'
-            ? 'رونویسی محلی لغو شد'
-            : isVocabMissing
-              ? 'فایل واژگان مدل (tokens.txt) بارگذاری نشده است'
-              : code === 'MODEL_INTEGRITY_FAILURE'
-                ? 'اصالت فایل مدل محلی تأیید نشد'
-                : 'خطا در اجرای موتور محلی رونویسی',
-        errorMessageFa: isVocabMissing
-          ? 'مدل FastConformer CTC نصب شده اما فایل واژگان tokens.txt همراه آن بارگذاری نشده است. لطفاً فایل tokens.txt را در بخش «مدیریت مدل» وارد کنید.'
-          : msgEn,
-        errorMessageEn: msgEn,
+        errorCode: 'INFERENCE_FAILED',
+        errorTitleFa: 'خطا در رونویسی محلی',
+        errorMessageFa: message,
+        errorMessageEn: message,
       };
-    } finally {
-      this.activeAdapter = null;
-      this.activeJobId = null;
     }
   }
 }

@@ -1,115 +1,75 @@
-import type {
-  InteractionMode,
-  InteractionOperation,
-  InteractionPermissionContext,
-  InteractionPermissionResult,
-  InteractionModeTransition,
-} from './InteractionModeTypes';
+import type { WordInteractionMode } from './WordDeletionTypes';
+
+export type InteractionAction =
+  | 'WORD_DELETE'
+  | 'WORD_RESTORE'
+  | 'BATCH_DELETE'
+  | 'NAVIGATE';
+
+export interface InteractionPermissionContext {
+  readonly projectAvailable: boolean;
+  readonly transcriptAvailable: boolean;
+  readonly operationInProgress: boolean;
+  readonly hasUndo?: boolean;
+  readonly hasRedo?: boolean;
+  readonly targetDeleted?: boolean;
+}
 
 export class InteractionModeController {
-  private mode: InteractionMode = 'NAVIGATION';
-  private revision = 0;
+  private mode: WordInteractionMode = 'NAVIGATION';
   private projectId: string | null = null;
-  private lastTransitionAtMs = 0;
 
-  public getMode(): InteractionMode {
+  public getMode(): WordInteractionMode {
     return this.mode;
   }
 
-  public getRevision(): number {
-    return this.revision;
-  }
-
-  public getProjectId(): string | null {
-    return this.projectId;
-  }
-
-  public reset(params: { projectId: string | null; nowMs?: number }): InteractionModeTransition {
-    const previous = this.mode;
-    this.projectId = params.projectId;
+  public reset(opts?: { readonly projectId?: string }): {
+    readonly fromMode: WordInteractionMode;
+    readonly toMode: WordInteractionMode;
+  } {
+    const fromMode = this.mode;
     this.mode = 'NAVIGATION';
-    this.revision++;
-    this.lastTransitionAtMs = params.nowMs ?? Date.now();
-    return {
-      fromMode: previous,
-      toMode: 'NAVIGATION',
-      revision: this.revision,
-      timestampMs: this.lastTransitionAtMs,
-      projectId: this.projectId,
-    };
+    this.projectId = opts?.projectId ?? null;
+    return { fromMode, toMode: this.mode };
   }
 
   public setMode(
-    nextMode: InteractionMode,
-    params: { projectId: string | null; transcriptAvailable: boolean; nowMs?: number },
-  ): InteractionModeTransition | null {
-    if (nextMode !== 'NAVIGATION' && nextMode !== 'EDIT') return null;
-    if (nextMode === 'EDIT' && (!params.projectId || !params.transcriptAvailable)) return null;
-
-    if (this.mode === nextMode) {
-      this.projectId = params.projectId;
+    nextMode: WordInteractionMode,
+    opts?: { readonly projectId?: string; readonly transcriptAvailable?: boolean },
+  ): { readonly fromMode: WordInteractionMode; readonly toMode: WordInteractionMode } | null {
+    if (nextMode === 'EDIT' && opts?.transcriptAvailable === false) {
       return null;
     }
-
-    const previous = this.mode;
-    this.projectId = params.projectId;
+    const fromMode = this.mode;
     this.mode = nextMode;
-    this.revision++;
-    this.lastTransitionAtMs = params.nowMs ?? Date.now();
-    return {
-      fromMode: previous,
-      toMode: nextMode,
-      revision: this.revision,
-      timestampMs: this.lastTransitionAtMs,
-      projectId: this.projectId,
-    };
+    if (opts?.projectId) {
+      this.projectId = opts.projectId;
+    }
+    return { fromMode, toMode: this.mode };
   }
 
   public canPerform(
-    operation: InteractionOperation,
+    action: InteractionAction,
     context: InteractionPermissionContext,
-  ): InteractionPermissionResult {
+  ): { readonly allowed: boolean; readonly reason?: string } {
     if (!context.projectAvailable) {
-      return { allowed: false, reason: 'NO_PROJECT' };
-    }
-    if (operation === 'TRANSCRIPT_SELECT' || operation === 'TRANSCRIPT_NAVIGATE' ||
-      operation === 'TIMELINE_SEEK' || operation === 'PLAYBACK_START' ||
-      operation === 'PLAYBACK_STOP' || operation === 'QUALITY_INSPECT') {
-      if (!context.transcriptAvailable && operation === 'QUALITY_INSPECT') {
-        return { allowed: false, reason: 'NO_TRANSCRIPT' };
-      }
-      return { allowed: true, reason: 'ALLOWED' };
-    }
-    if (operation === 'UNDO') {
-      return context.hasUndo
-        ? { allowed: true, reason: 'ALLOWED' }
-        : { allowed: false, reason: 'NO_HISTORY' };
-    }
-    if (operation === 'REDO') {
-      return context.hasRedo
-        ? { allowed: true, reason: 'ALLOWED' }
-        : { allowed: false, reason: 'NO_HISTORY' };
+      return { allowed: false, reason: 'پروژه‌ای بارگذاری نشده است.' };
     }
     if (context.operationInProgress) {
-      return { allowed: false, reason: 'OPERATION_BUSY' };
+      return { allowed: false, reason: 'عملیات دیگری در حال انجام است.' };
+    }
+    if (action === 'NAVIGATE') {
+      return { allowed: true };
     }
     if (!context.transcriptAvailable) {
-      return { allowed: false, reason: 'NO_TRANSCRIPT' };
+      return { allowed: false, reason: 'متنی برای ویرایش وجود ندارد.' };
     }
     if (this.mode !== 'EDIT') {
-      return { allowed: false, reason: 'MODE_DENIED' };
+      return { allowed: false, reason: 'ابتدا حالت ویرایش را فعال کنید.' };
     }
-    if (operation === 'WORD_RESTORE' && context.targetDeleted !== true) {
-      return { allowed: false, reason: 'INVALID_STATE' };
+    if (action === 'WORD_RESTORE' && context.targetDeleted === false) {
+      return { allowed: false, reason: 'این واژه در حال حاضر حذف نشده است.' };
     }
-    if (operation === 'WORD_DELETE' || operation === 'WORD_RESTORE' ||
-      operation === 'BATCH_DELETE' || operation === 'PREVIEW') {
-      return { allowed: true, reason: 'ALLOWED' };
-    }
-    return { allowed: false, reason: 'INVALID_STATE' };
-  }
-
-  public isIdempotentTransition(nextMode: InteractionMode): boolean {
-    return this.mode === nextMode;
+    return { allowed: true };
   }
 }

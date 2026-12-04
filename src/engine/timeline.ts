@@ -1,4 +1,4 @@
-import {
+import type {
   EditTransaction,
   FlickRange,
   PersianWordToken,
@@ -9,14 +9,7 @@ import {
 } from '../contracts/v1_2';
 import { flicksToSamples, msToFlicks, rangeDurationFlicks, rangesOverlap } from './timebase';
 
-/**
- * Multi-Track Sync-Locked Non-Destructive Timeline Engine (v1.2 Spec Sections 24 & 25)
- * - Enforces Sync-Lock Protection: Ripple Cut only shifts time when ALL synced tracks are silent in [start, end).
- * - Automatically falls back to In-Place Range Suppression (Room Tone Fill) when another track has active speech.
- * - Synchronizes PersianWordToken timestamps and SmartRecommendation ranges across all edits and Undo/Redo.
- */
-
-export function cloneTracks(tracks: Track[]): Track[] {
+export function cloneTracks(tracks: readonly Track[]): Track[] {
   return tracks.map((t) => ({
     ...t,
     clips: t.clips.map((c) => ({
@@ -26,14 +19,16 @@ export function cloneTracks(tracks: Track[]): Track[] {
   }));
 }
 
-export function cloneTokens(tokens: PersianWordToken[]): PersianWordToken[] {
+export function cloneTokens(tokens: readonly PersianWordToken[]): PersianWordToken[] {
   return tokens.map((tok) => ({
     ...tok,
     range: { ...tok.range },
+    characterSpans: tok.characterSpans ? tok.characterSpans.map((s) => ({ ...s })) : undefined,
+    nBestAlternatives: tok.nBestAlternatives ? tok.nBestAlternatives.map((a) => ({ ...a })) : undefined,
   }));
 }
 
-export function cloneRecommendations(recs: SmartRecommendation[]): SmartRecommendation[] {
+export function cloneRecommendations(recs: readonly SmartRecommendation[]): SmartRecommendation[] {
   return recs.map((r) => ({
     ...r,
     range: { ...r.range },
@@ -607,341 +602,469 @@ export function computeMultiWordCutRange(
   };
 }
 
-export function computeTimelineDurationFlicks(tracks: Track[]): number {
+export function computeTimelineDurationFlicks(tracks: readonly Track[]): number {
   let maxEnd = 0;
-  for (const t of tracks) {
-    for (const c of t.clips) {
-      if (c.timelineRange.endFlicks > maxEnd) {
-        maxEnd = c.timelineRange.endFlicks;
+  for (const track of tracks) {
+    for (const clip of track.clips) {
+      if (clip.timelineRange.endFlicks > maxEnd) {
+        maxEnd = clip.timelineRange.endFlicks;
       }
     }
   }
   return maxEnd;
 }
 
-/**
- * Applies all eligible pending SmartRecommendations sequentially in a single atomic batch,
- * projecting tracks, tokens, and subsequent recommendation ranges at every step so a single
- * Undo restores the entire batch cleanly.
- */
-export function applyBatchRecommendationsAtomically(params: {
-  tracks: Track[];
-  tokens: PersianWordToken[];
-  recommendations: SmartRecommendation[];
-  targetRecIds?: readonly string[];
-  pcmSources?: Record<string, Float32Array>;
-  sampleRate?: number;
-}): {
-  tracks: Track[];
-  tokens: PersianWordToken[];
-  recommendations: SmartRecommendation[];
-  appliedCount: number;
-  rippleCutCount: number;
-  roomToneCount: number;
-} {
-  let currentTracks = cloneTracks(params.tracks);
-  let currentTokens = cloneTokens(params.tokens);
-  let currentRecs = cloneRecommendations(params.recommendations);
+export function computeMultiWordCutRange(
+  tokens: readonly PersianWordToken[],
+  selectedTokenIds: readonly string[],
+): {
+  readonly trackId: string;
+  readonly range: FlickRange;
+  readonly combinedText: string;
+} | null {
+  if (selectedTokenIds.length === 0) return null;
+  const idSet = new Set(selectedTokenIds);
+  const selected = tokens
+    .filter((t) => idSet.has(t.id))
+    .sort((a, b) => a.range.startFlicks - b.range.startFlicks);
+  if (selected.length === 0) return null;
 
-  const explicitSet = params.targetRecIds ? new Set(params.targetRecIds) : null;
-
-  const isEligibleForAutoBatch = (r: SmartRecommendation): boolean => {
-    if (r.status !== 'Pending') return false;
-    if (explicitSet) return explicitSet.has(r.id);
-    // Do not auto-delete valid content words that only carry an Ezafe caution notice
-    if (r.id.startsWith('rec-ezafe-') || r.relatedText.startsWith('بررسی کسره اضافه')) {
-      return false;
-    }
-    if (r.boundary.trailingEzafeRisk && r.kind === 'repetition') {
-      return false;
-    }
-    return true;
+  const trackId = selected[0].trackId;
+  let minStart = Infinity;
+  let maxEnd = 0;
+  for (const t of selected) {
+    if (t.range.startFlicks < minStart) minStart = t.range.startFlicks;
+    if (t.range.endFlicks > maxEnd) maxEnd = t.range.endFlicks;
+  }
+  if (!Number.isFinite(minStart) || maxEnd <= minStart) return null;
+  return {
+    trackId,
+    range: { startFlicks: minStart, endFlicks: maxEnd },
+    combinedText: selected.map((t) => t.displayText || t.originalText).join(' '),
   };
+}
 
+export function determineSyncSafeEditMode(
+  tracks: readonly Track[],
+  targetTrackId: string,
+  cutRange: FlickRange,
+  tokens: readonly PersianWordToken[],
+  _pcmSources?: Record<string, Float32Array>,
+  _sampleRate?: number,
+): { readonly mode: RecommendationActionMode; readonly reasonFa: string } {
+  const targetTrack = tracks.find((t) => t.id === targetTrackId);
+  if (!targetTrack || !targetTrack.syncGroupId) {
+    return {
+      mode: 'sync-locked-ripple-cut',
+      reasonFa: 'برش همگام روی تایم‌لاین تک‌ترک ایمن است.',
+    };
+  }
+
+  const peerActiveSpeech = tokens.some(
+    (tok) =>
+      tok.trackId !== targetTrackId &&
+      tok.range.endFlicks > cutRange.startFlicks &&
+      tok.range.startFlicks < cutRange.endFlicks,
+  );
+  if (peerActiveSpeech) {
+    return {
+      mode: 'in-place-room-tone-suppression',
+      reasonFa: 'گوینده هم‌گروه در این بازه در حال صحبت است؛ جایگزینی درجا با Room Tone انجام می‌شود.',
+    };
+  }
+  return {
+    mode: 'sync-locked-ripple-cut',
+    reasonFa: 'هم‌زمانی تمام ترک‌های هم‌گروه با برش Ripple حفظ می‌شود.',
+  };
+}
+
+function cutClipsInRange(
+  clips: readonly TimelineClip[],
+  cutRange: FlickRange,
+  mode: RecommendationActionMode,
+): TimelineClip[] {
+  const cutStart = cutRange.startFlicks;
+  const cutEnd = cutRange.endFlicks;
+  const cutLen = cutEnd - cutStart;
+  if (cutLen <= 0) return clips.map((c) => ({ ...c, timelineRange: { ...c.timelineRange } }));
+
+  const out: TimelineClip[] = [];
+  for (const clip of clips) {
+    const cs = clip.timelineRange.startFlicks;
+    const ce = clip.timelineRange.endFlicks;
+
+    if (mode === 'in-place-room-tone-suppression') {
+      if (ce <= cutStart || cs >= cutEnd) {
+        out.push({ ...clip, timelineRange: { ...clip.timelineRange } });
+        continue;
+      }
+      if (cs < cutStart) {
+        out.push({
+          ...clip,
+          id: `${clip.id}_l`,
+          timelineRange: { startFlicks: cs, endFlicks: cutStart },
+        });
+      }
+      const rtStart = Math.max(cs, cutStart);
+      const rtEnd = Math.min(ce, cutEnd);
+      if (rtEnd > rtStart) {
+        out.push({
+          ...clip,
+          id: `${clip.id}_rt_${rtStart}`,
+          kind: 'room-tone-fill',
+          timelineRange: { startFlicks: rtStart, endFlicks: rtEnd },
+          sourceStartFlicks: clip.sourceStartFlicks + (rtStart - cs),
+          fadeInMs: 10,
+          fadeOutMs: 10,
+        });
+      }
+      if (ce > cutEnd) {
+        out.push({
+          ...clip,
+          id: `${clip.id}_r`,
+          timelineRange: { startFlicks: cutEnd, endFlicks: ce },
+          sourceStartFlicks: clip.sourceStartFlicks + (cutEnd - cs),
+        });
+      }
+    } else {
+      // sync-locked-ripple-cut
+      if (ce <= cutStart) {
+        out.push({ ...clip, timelineRange: { ...clip.timelineRange } });
+      } else if (cs >= cutEnd) {
+        out.push({
+          ...clip,
+          timelineRange: { startFlicks: cs - cutLen, endFlicks: ce - cutLen },
+        });
+      } else {
+        if (cs < cutStart) {
+          out.push({
+            ...clip,
+            id: `${clip.id}_l`,
+            timelineRange: { startFlicks: cs, endFlicks: cutStart },
+            fadeOutMs: Math.max(clip.fadeOutMs, 8),
+          });
+        }
+        if (ce > cutEnd) {
+          out.push({
+            ...clip,
+            id: `${clip.id}_r`,
+            timelineRange: { startFlicks: cutStart, endFlicks: ce - cutLen },
+            sourceStartFlicks: clip.sourceStartFlicks + (cutEnd - cs),
+            fadeInMs: Math.max(clip.fadeInMs, 8),
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function applySyncSafeCut(
+  tracks: readonly Track[],
+  targetTrackId: string,
+  cutRange: FlickRange,
+  mode: RecommendationActionMode,
+): Track[] {
+  const targetTrack = tracks.find((t) => t.id === targetTrackId);
+  const syncGroupId = targetTrack?.syncGroupId ?? null;
+
+  return tracks.map((trk) => {
+    const affected =
+      mode === 'sync-locked-ripple-cut'
+        ? trk.id === targetTrackId || (syncGroupId !== null && trk.syncGroupId === syncGroupId)
+        : trk.id === targetTrackId;
+
+    if (!affected) {
+      return { ...trk, clips: trk.clips.map((c) => ({ ...c, timelineRange: { ...c.timelineRange } })) };
+    }
+    return {
+      ...trk,
+      clips: cutClipsInRange(trk.clips, cutRange, mode),
+    };
+  });
+}
+
+export function projectTokensAfterCut(
+  tokens: readonly PersianWordToken[],
+  tracksBefore: readonly Track[],
+  targetTrackId: string,
+  cutRange: FlickRange,
+  mode: RecommendationActionMode,
+): PersianWordToken[] {
+  if (mode === 'in-place-room-tone-suppression') {
+    return cloneTokens(tokens);
+  }
+  const targetTrack = tracksBefore.find((t) => t.id === targetTrackId);
+  const syncGroupId = targetTrack?.syncGroupId ?? null;
+  const affectedTrackIds = new Set(
+    tracksBefore
+      .filter(
+        (t) => t.id === targetTrackId || (syncGroupId !== null && t.syncGroupId === syncGroupId),
+      )
+      .map((t) => t.id),
+  );
+
+  const cutStart = cutRange.startFlicks;
+  const cutEnd = cutRange.endFlicks;
+  const cutLen = cutEnd - cutStart;
+  if (cutLen <= 0) return cloneTokens(tokens);
+
+  const next: PersianWordToken[] = [];
+  for (const tok of tokens) {
+    if (!affectedTrackIds.has(tok.trackId)) {
+      next.push({ ...tok, range: { ...tok.range } });
+      continue;
+    }
+    const ts = tok.range.startFlicks;
+    const te = tok.range.endFlicks;
+    if (te <= cutStart) {
+      next.push({ ...tok, range: { ...tok.range } });
+    } else if (ts >= cutEnd) {
+      next.push({
+        ...tok,
+        range: { startFlicks: ts - cutLen, endFlicks: te - cutLen },
+      });
+    } else if (ts < cutStart && te > cutEnd) {
+      next.push({
+        ...tok,
+        range: { startFlicks: ts, endFlicks: te - cutLen },
+      });
+    }
+    // Tokens completely inside cutRange are removed from active timeline projection
+  }
+  return next;
+}
+
+export function projectRecommendationsAfterCut(
+  recommendations: readonly SmartRecommendation[],
+  tracksBefore: readonly Track[],
+  targetTrackId: string,
+  cutRange: FlickRange,
+  mode: RecommendationActionMode,
+  acceptedRecommendationId?: string,
+): SmartRecommendation[] {
+  const cutStart = cutRange.startFlicks;
+  const cutEnd = cutRange.endFlicks;
+  const cutLen = cutEnd - cutStart;
+  const targetTrack = tracksBefore.find((t) => t.id === targetTrackId);
+  const syncGroupId = targetTrack?.syncGroupId ?? null;
+
+  return recommendations.map((rec) => {
+    if (acceptedRecommendationId && rec.id === acceptedRecommendationId) {
+      return { ...rec, status: 'Accepted' };
+    }
+    if (mode !== 'sync-locked-ripple-cut' || cutLen <= 0) {
+      return { ...rec, range: { ...rec.range }, boundary: { ...rec.boundary } };
+    }
+    const recTrack = tracksBefore.find((t) => t.id === rec.trackId);
+    const sameSync =
+      rec.trackId === targetTrackId ||
+      (syncGroupId !== null && recTrack?.syncGroupId === syncGroupId);
+    if (!sameSync) {
+      return { ...rec, range: { ...rec.range }, boundary: { ...rec.boundary } };
+    }
+    const rs = rec.boundary.snappedRange.startFlicks;
+    const re = rec.boundary.snappedRange.endFlicks;
+    if (rs >= cutEnd) {
+      const shifted: FlickRange = { startFlicks: rs - cutLen, endFlicks: re - cutLen };
+      return {
+        ...rec,
+        range: shifted,
+        boundary: {
+          ...rec.boundary,
+          rawRange: {
+            startFlicks: Math.max(0, rec.boundary.rawRange.startFlicks - cutLen),
+            endFlicks: Math.max(0, rec.boundary.rawRange.endFlicks - cutLen),
+          },
+          snappedRange: shifted,
+        },
+      };
+    }
+    if (re > cutStart && rs < cutEnd && rec.status === 'Pending') {
+      return { ...rec, status: 'Invalidated' };
+    }
+    return { ...rec, range: { ...rec.range }, boundary: { ...rec.boundary } };
+  });
+}
+
+export function splitTrackClipsAtPlayhead(
+  tracks: readonly Track[],
+  playheadFlicks: number,
+): { readonly tracks: Track[]; readonly splitCount: number } {
+  let splitCount = 0;
+  const nextTracks = tracks.map((trk) => {
+    const nextClips: TimelineClip[] = [];
+    for (const clip of trk.clips) {
+      const s = clip.timelineRange.startFlicks;
+      const e = clip.timelineRange.endFlicks;
+      if (playheadFlicks > s + 10_000 && playheadFlicks < e - 10_000) {
+        splitCount++;
+        const offset = playheadFlicks - s;
+        nextClips.push({
+          ...clip,
+          id: `${clip.id}_spL_${playheadFlicks}`,
+          timelineRange: { startFlicks: s, endFlicks: playheadFlicks },
+          fadeOutMs: Math.max(clip.fadeOutMs, 6),
+        });
+        nextClips.push({
+          ...clip,
+          id: `${clip.id}_spR_${playheadFlicks}`,
+          timelineRange: { startFlicks: playheadFlicks, endFlicks: e },
+          sourceStartFlicks: clip.sourceStartFlicks + offset,
+          fadeInMs: Math.max(clip.fadeInMs, 6),
+        });
+      } else {
+        nextClips.push({ ...clip, timelineRange: { ...clip.timelineRange } });
+      }
+    }
+    return { ...trk, clips: nextClips };
+  });
+  return { tracks: nextTracks, splitCount };
+}
+
+export function applyBatchRecommendationsAtomically(params: {
+  readonly tracks: readonly Track[];
+  readonly tokens: readonly PersianWordToken[];
+  readonly recommendations: readonly SmartRecommendation[];
+  readonly pcmSources?: Record<string, Float32Array>;
+  readonly sampleRate?: number;
+}): {
+  readonly tracks: Track[];
+  readonly tokens: PersianWordToken[];
+  readonly recommendations: SmartRecommendation[];
+  readonly appliedCount: number;
+  readonly rippleCutCount: number;
+  readonly roomToneCount: number;
+} {
+  let curTracks = cloneTracks(params.tracks);
+  let curTokens = cloneTokens(params.tokens);
+  let curRecs = cloneRecommendations(params.recommendations);
   let appliedCount = 0;
   let rippleCutCount = 0;
   let roomToneCount = 0;
 
-  // Guard against infinite loops; at most currentRecs.length iterations
-  const maxSteps = currentRecs.length;
-  for (let step = 0; step < maxSteps; step++) {
-    // Pick the earliest eligible pending recommendation
-    const candidates = currentRecs
-      .filter(isEligibleForAutoBatch)
-      .sort((a, b) => a.boundary.snappedRange.startFlicks - b.boundary.snappedRange.startFlicks);
+  const pendingSorted = curRecs
+    .filter((r) => r.status === 'Pending')
+    .sort((a, b) => b.boundary.snappedRange.startFlicks - a.boundary.snappedRange.startFlicks);
 
-    if (candidates.length === 0) break;
-    const rec = candidates[0];
-    const cutRange = rec.boundary.snappedRange;
-
+  for (const rec of pendingSorted) {
+    const live = curRecs.find((r) => r.id === rec.id);
+    if (!live || live.status !== 'Pending') continue;
     const safety = determineSyncSafeEditMode(
-      currentTracks,
-      rec.trackId,
-      cutRange,
-      currentTokens,
+      curTracks,
+      live.trackId,
+      live.boundary.snappedRange,
+      curTokens,
       params.pcmSources,
       params.sampleRate,
     );
-    const effectiveMode: RecommendationActionMode =
-      rec.recommendedMode === 'in-place-room-tone-suppression'
+    const mode =
+      live.recommendedMode === 'in-place-room-tone-suppression' ||
+      safety.mode === 'in-place-room-tone-suppression'
         ? 'in-place-room-tone-suppression'
-        : safety.mode;
+        : 'sync-locked-ripple-cut';
 
-    const tracksBeforeStep = currentTracks;
-    currentTracks = applySyncSafeCut(tracksBeforeStep, rec.trackId, cutRange, effectiveMode);
-    currentTokens = projectTokensAfterCut(
-      currentTokens,
-      tracksBeforeStep,
-      rec.trackId,
-      cutRange,
-      effectiveMode,
+    const prevTracks = curTracks;
+    curTracks = applySyncSafeCut(prevTracks, live.trackId, live.boundary.snappedRange, mode);
+    curTokens = projectTokensAfterCut(curTokens, prevTracks, live.trackId, live.boundary.snappedRange, mode);
+    curRecs = projectRecommendationsAfterCut(
+      curRecs,
+      prevTracks,
+      live.trackId,
+      live.boundary.snappedRange,
+      mode,
+      live.id,
     );
-    currentRecs = projectRecommendationsAfterCut(
-      currentRecs,
-      tracksBeforeStep,
-      rec.trackId,
-      cutRange,
-      effectiveMode,
-      rec.id,
-    );
-
     appliedCount++;
-    if (effectiveMode === 'sync-locked-ripple-cut') {
-      rippleCutCount++;
-    } else {
-      roomToneCount++;
-    }
+    if (mode === 'sync-locked-ripple-cut') rippleCutCount++;
+    else roomToneCount++;
   }
 
   return {
-    tracks: currentTracks,
-    tokens: currentTokens,
-    recommendations: currentRecs,
+    tracks: curTracks,
+    tokens: curTokens,
+    recommendations: curRecs,
     appliedCount,
     rippleCutCount,
     roomToneCount,
   };
 }
 
-const DEFAULT_TIMELINE_HISTORY_PCM_BUDGET_BYTES = 128 * 1024 * 1024;
-
-function arePcmSourceSnapshotsEquivalent(
-  before: Record<string, Float32Array> | undefined,
-  after: Record<string, Float32Array> | undefined,
-): boolean {
-  if (before === undefined || after === undefined) return before === after;
-  const beforeKeys = Object.keys(before);
-  const afterKeys = Object.keys(after);
-  if (beforeKeys.length !== afterKeys.length) return false;
-  for (const key of beforeKeys) {
-    if (!(key in after) || before[key] !== after[key]) return false;
-  }
-  return true;
-}
-
-/**
- * Transaction History Stack with Gesture Coalescing support (Section 25).
- * Retains immutable PCM references only while the unique PCM backing-buffer budget permits.
- */
 export class TimelineHistoryManager {
   private undoStack: EditTransaction[] = [];
   private redoStack: EditTransaction[] = [];
-  private projectVersion = 1;
-  private readonly maxDepth: number;
-  private readonly maxRetainedPcmBytes: number;
-  private lastCommitRetained = true;
+  private txSeq = 0;
 
-  constructor(maxDepth = 100, maxRetainedPcmBytes = DEFAULT_TIMELINE_HISTORY_PCM_BUDGET_BYTES) {
-    if (!Number.isSafeInteger(maxRetainedPcmBytes) || maxRetainedPcmBytes < 0) {
-      throw new RangeError('maxRetainedPcmBytes must be a non-negative safe integer.');
-    }
-    this.maxDepth = Math.max(10, Math.trunc(maxDepth));
-    this.maxRetainedPcmBytes = maxRetainedPcmBytes;
-  }
-
-  /** Counts unique Float32Array backing stores retained by both Undo and Redo stacks. */
-  getRetainedPcmBytes(): number {
-    const seen = new Set<ArrayBufferLike>();
-    let total = 0;
-    for (const tx of [...this.undoStack, ...this.redoStack]) {
-      for (const sourceMap of [tx.beforePcmSources, tx.afterPcmSources]) {
-        if (!sourceMap) continue;
-        for (const pcm of Object.values(sourceMap)) {
-          if (pcm instanceof Float32Array && !seen.has(pcm.buffer)) {
-            seen.add(pcm.buffer);
-            total += pcm.buffer.byteLength;
-          }
-        }
-      }
-    }
-    return total;
-  }
-
-  getMaxRetainedPcmBytes(): number {
-    return this.maxRetainedPcmBytes;
-  }
-
-  /** False means the most recent edit was committed but its Undo snapshot exceeded the memory budget. */
-  wasLastCommitRetained(): boolean {
-    return this.lastCommitRetained;
-  }
-
-  private trimHistoryToMemoryBudget(preferredKeepOperationId: string): void {
-    while (this.getRetainedPcmBytes() > this.maxRetainedPcmBytes) {
-      const oldestUndo = this.undoStack[0];
-      const oldestRedo = this.redoStack[0];
-      if (!oldestUndo && !oldestRedo) break;
-
-      const removeUndo = Boolean(
-        oldestUndo && (!oldestRedo || oldestUndo.timestamp <= oldestRedo.timestamp),
-      );
-      const oldest = removeUndo ? oldestUndo! : oldestRedo!;
-      if (oldest.operationId === preferredKeepOperationId) {
-        // The newest transaction alone exceeds the budget. Clear stale history rather than
-        // retaining a multi-hundred-MiB PCM snapshot or exposing an incorrect Undo chain.
-        this.undoStack = [];
-        this.redoStack = [];
-        this.lastCommitRetained = false;
-        return;
-      }
-      if (removeUndo) this.undoStack.shift();
-      else this.redoStack.shift();
-    }
-  }
-
-  commitTransaction(
-    params: Omit<EditTransaction, 'operationId' | 'projectVersion' | 'commitStatus' | 'timestamp'>,
+  public commitTransaction(
+    tx: Omit<EditTransaction, 'operationId' | 'projectVersion' | 'timestamp' | 'commitStatus'>,
   ): EditTransaction {
-    // If coalescingKey matches top of undoStack within 1.5s, merge instead of spamming stack
-    const prev = this.undoStack[this.undoStack.length - 1];
-    const now = Date.now();
-    if (
-      prev &&
-      prev.coalescingKey === params.coalescingKey &&
-      params.coalescingKey !== '' &&
-      now - prev.timestamp < 1500
-    ) {
-      prev.afterTracks = cloneTracks(params.afterTracks);
-      if (params.afterTokens) prev.afterTokens = cloneTokens(params.afterTokens);
-      if (params.afterRecommendations) {
-        prev.afterRecommendations = cloneRecommendations(params.afterRecommendations);
-      }
-      if (params.afterDsp) prev.afterDsp = { ...params.afterDsp };
-      if (params.afterPcmSources) prev.afterPcmSources = { ...params.afterPcmSources };
-      if (arePcmSourceSnapshotsEquivalent(prev.beforePcmSources, prev.afterPcmSources)) {
-        prev.beforePcmSources = undefined;
-        prev.afterPcmSources = undefined;
-      }
-      if (params.afterAssets) prev.afterAssets = { ...params.afterAssets };
-      if (params.afterEqResponseCurveDb !== undefined) {
-        prev.afterEqResponseCurveDb = params.afterEqResponseCurveDb
-          ? params.afterEqResponseCurveDb.map((p) => ({ ...p }))
-          : null;
-      }
-      prev.description = params.description;
-      prev.timestamp = now;
-      this.redoStack = [];
-      this.lastCommitRetained = true;
-      this.trimHistoryToMemoryBudget(prev.operationId);
-      return prev;
-    }
-
-    const tx: EditTransaction = {
-      ...params,
-      operationId: `tx-${++this.projectVersion}-${now}`,
-      projectVersion: this.projectVersion,
-      timestamp: now,
-      beforeTracks: cloneTracks(params.beforeTracks),
-      afterTracks: cloneTracks(params.afterTracks),
-      beforeTokens: params.beforeTokens ? cloneTokens(params.beforeTokens) : undefined,
-      afterTokens: params.afterTokens ? cloneTokens(params.afterTokens) : undefined,
-      beforeRecommendations: params.beforeRecommendations
-        ? cloneRecommendations(params.beforeRecommendations)
-        : undefined,
-      afterRecommendations: params.afterRecommendations
-        ? cloneRecommendations(params.afterRecommendations)
-        : undefined,
-      beforeDsp: params.beforeDsp ? { ...params.beforeDsp } : undefined,
-      afterDsp: params.afterDsp ? { ...params.afterDsp } : undefined,
-      beforePcmSources: params.beforePcmSources ? { ...params.beforePcmSources } : undefined,
-      afterPcmSources: params.afterPcmSources ? { ...params.afterPcmSources } : undefined,
-      beforeAssets: params.beforeAssets ? { ...params.beforeAssets } : undefined,
-      afterAssets: params.afterAssets ? { ...params.afterAssets } : undefined,
-      beforeEqResponseCurveDb:
-        params.beforeEqResponseCurveDb === undefined
-          ? undefined
-          : params.beforeEqResponseCurveDb
-            ? params.beforeEqResponseCurveDb.map((p) => ({ ...p }))
-            : null,
-      afterEqResponseCurveDb:
-        params.afterEqResponseCurveDb === undefined
-          ? undefined
-          : params.afterEqResponseCurveDb
-            ? params.afterEqResponseCurveDb.map((p) => ({ ...p }))
-            : null,
+    const fullTx: EditTransaction = {
+      ...tx,
+      operationId: `tx_${Date.now()}_${++this.txSeq}`,
+      projectVersion: this.txSeq,
+      timestamp: Date.now(),
       commitStatus: 'committed',
     };
 
-    if (arePcmSourceSnapshotsEquivalent(tx.beforePcmSources, tx.afterPcmSources)) {
-      tx.beforePcmSources = undefined;
-      tx.afterPcmSources = undefined;
-    }
-    this.undoStack.push(tx);
-    if (this.undoStack.length > this.maxDepth) {
-      this.undoStack.splice(0, this.undoStack.length - this.maxDepth);
+    if (
+      tx.coalescingKey &&
+      this.undoStack.length > 0 &&
+      this.undoStack[this.undoStack.length - 1].coalescingKey === tx.coalescingKey
+    ) {
+      const prev = this.undoStack[this.undoStack.length - 1];
+      this.undoStack[this.undoStack.length - 1] = {
+        ...fullTx,
+        beforeTracks: prev.beforeTracks,
+        beforeTokens: prev.beforeTokens,
+        beforeRecommendations: prev.beforeRecommendations,
+        beforeDsp: prev.beforeDsp,
+        beforePcmSources: prev.beforePcmSources,
+        beforeAssets: prev.beforeAssets,
+        beforeEqResponseCurveDb: prev.beforeEqResponseCurveDb,
+      };
+    } else {
+      this.undoStack.push(fullTx);
     }
     this.redoStack = [];
-    this.lastCommitRetained = true;
-    this.trimHistoryToMemoryBudget(tx.operationId);
-    return tx;
+    return fullTx;
   }
 
-  undo(): EditTransaction | null {
-    const tx = this.undoStack.pop();
-    if (!tx) return null;
-    tx.commitStatus = 'reverted';
-    this.redoStack.push(tx);
-    return tx;
-  }
-
-  redo(): EditTransaction | null {
-    const tx = this.redoStack.pop();
-    if (!tx) return null;
-    tx.commitStatus = 'committed';
-    this.undoStack.push(tx);
-    return tx;
-  }
-
-  getHistory(): EditTransaction[] {
-    return [...this.undoStack].reverse();
-  }
-
-  getUndoStack(): EditTransaction[] {
-    return this.undoStack.map((tx) => structuredClone(tx));
-  }
-
-  getRedoStack(): EditTransaction[] {
-    return this.redoStack.map((tx) => structuredClone(tx));
-  }
-
-  restoreHistory(
-    undo: readonly EditTransaction[],
-    redo: readonly EditTransaction[],
-  ): void {
-    this.undoStack = undo.map((tx) => structuredClone(tx)).slice(-this.maxDepth);
-    this.redoStack = redo.map((tx) => structuredClone(tx)).slice(-this.maxDepth);
-  }
-
-  canUndo(): boolean {
+  public canUndo(): boolean {
     return this.undoStack.length > 0;
   }
 
-  canRedo(): boolean {
+  public canRedo(): boolean {
     return this.redoStack.length > 0;
   }
 
-  getProjectVersion(): number {
-    return this.projectVersion;
+  public undo(): EditTransaction | null {
+    const tx = this.undoStack.pop();
+    if (!tx) return null;
+    this.redoStack.push({ ...tx, commitStatus: 'reverted' });
+    return tx;
+  }
+
+  public redo(): EditTransaction | null {
+    const tx = this.redoStack.pop();
+    if (!tx) return null;
+    this.undoStack.push({ ...tx, commitStatus: 'committed' });
+    return tx;
+  }
+
+  public getHistory(): EditTransaction[] {
+    return [...this.undoStack];
+  }
+
+  public getUndoStack(): EditTransaction[] {
+    return [...this.undoStack];
+  }
+
+  public getRedoStack(): EditTransaction[] {
+    return [...this.redoStack];
+  }
+
+  public restoreHistory(undo: readonly EditTransaction[], redo: readonly EditTransaction[]): void {
+    this.undoStack = [...undo];
+    this.redoStack = [...redo];
   }
 }
-

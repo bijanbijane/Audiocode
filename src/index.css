@@ -1,791 +1,364 @@
 @import "tailwindcss";
+@import "@fontsource/vazirmatn/400.css";
+@import "@fontsource/vazirmatn/500.css";
+@import "@fontsource/vazirmatn/600.css";
+@import "@fontsource/vazirmatn/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ==========================================================================
-   AVAPARDAZ — SELF-HOSTED TYPOGRAPHY (Offline-First / Zero External Requests)
-   ========================================================================== */
+:root {
+  --avp-bg: #fafbfc;
+  --avp-bg-subtle: #f3f5f8;
+  --avp-surface: #ffffff;
+  --avp-surface-2: #f5f7fa;
+  --avp-surface-secondary: #eef2f6;
+  --avp-surface-shell: #f8fafc;
+  --avp-surface-hover: #edf1f7;
+  --avp-surface-floating: #ffffff;
+  --avp-hover: #e9eef5;
 
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-arabic-400-normal.woff2') format('woff2');
-  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200E, U+2010-2019, U+2026;
+  --avp-text: #172029;
+  --avp-text-secondary: #415060;
+  --avp-text-muted: #5d6c7c;
+  --avp-text-subtle: #697888;
+  --avp-text-faint: #8694a3;
+
+  --avp-border: #dce2ea;
+  --avp-border-subtle: #e7ecf2;
+  --avp-border-strong: #c2ccd8;
+
+  --avp-brand: #16816f;
+  --avp-brand-solid: #16816f;
+  --avp-brand-ink: #0f5f52;
+  --avp-brand-soft: rgba(22, 129, 111, 0.11);
+  --avp-brand-text: #0f6859;
+  --avp-on-brand: #ffffff;
+
+  --avp-accent: #16816f;
+  --avp-accent-hover: #126c5d;
+  --avp-accent-soft: rgba(22, 129, 111, 0.12);
+  --avp-accent-text: #0f6859;
+
+  --avp-success: #15803d;
+  --avp-success-soft: rgba(21, 128, 61, 0.11);
+  --avp-success-text: #166534;
+  --avp-ready-bg: rgba(21, 128, 61, 0.12);
+  --avp-ready-text: #166534;
+
+  --avp-warning: #b45309;
+  --avp-warning-soft: rgba(180, 83, 9, 0.12);
+  --avp-warning-text: #92400e;
+
+  --avp-danger: #c81e1e;
+  --avp-danger-soft: rgba(200, 30, 30, 0.1);
+  --avp-danger-text: #9b1c1c;
+  --avp-error: #c81e1e;
+  --avp-error-soft: rgba(200, 30, 30, 0.1);
+
+  --avp-track-host: #16816f;
+  --avp-track-guest: #2563eb;
+
+  --avp-wave-bg: #f4f7fa;
+  --avp-wave-surface: #ffffff;
+  --avp-wave-stroke: #16816f;
+  --avp-wave-stroke-secondary: #2563eb;
+  --avp-wave-selection: rgba(22, 129, 111, 0.16);
+
+  --avp-header-h: 48px;
+  --avp-ctrl-sm: 28px;
+  --avp-ctrl-md: 34px;
+  --avp-radius-xs: 4px;
+  --avp-radius-sm: 6px;
+  --avp-radius-md: 10px;
+  --avp-radius-lg: 14px;
+
+  --avp-shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --avp-shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.07);
+  --avp-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.12);
+
+  --avp-z-sticky: 20;
+  --avp-z-transport: 30;
+  --avp-z-popover: 40;
+  --avp-z-modal: 50;
+  --avp-z-confirm: 60;
 }
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-latin-400-normal.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+FEFF, U+FFFD;
+
+.dark,
+[data-theme="dark"] {
+  --avp-bg: #101720;
+  --avp-bg-subtle: #141d28;
+  --avp-surface: #16202c;
+  --avp-surface-2: #1b2736;
+  --avp-surface-secondary: #1e2b3b;
+  --avp-surface-shell: #131c27;
+  --avp-surface-hover: #243345;
+  --avp-surface-floating: #1a2533;
+  --avp-hover: #243345;
+
+  --avp-text: #edf2f5;
+  --avp-text-secondary: #bac6d3;
+  --avp-text-muted: #8b9bae;
+  --avp-text-subtle: #7a8ba0;
+  --avp-text-faint: #5e6f84;
+
+  --avp-border: #263445;
+  --avp-border-subtle: #1e2b3a;
+  --avp-border-strong: #34465c;
+
+  --avp-brand: #43c7a7;
+  --avp-brand-solid: #2aa98b;
+  --avp-brand-ink: #6ee7cb;
+  --avp-brand-soft: rgba(67, 199, 167, 0.14);
+  --avp-brand-text: #5cd9bc;
+  --avp-on-brand: #08201b;
+
+  --avp-accent: #43c7a7;
+  --avp-accent-hover: #58d4b7;
+  --avp-accent-soft: rgba(67, 199, 167, 0.16);
+  --avp-accent-text: #6de0c4;
+
+  --avp-success: #34d399;
+  --avp-success-soft: rgba(52, 211, 153, 0.14);
+  --avp-success-text: #6ee7b7;
+  --avp-ready-bg: rgba(52, 211, 153, 0.14);
+  --avp-ready-text: #6ee7b7;
+
+  --avp-warning: #fbbf24;
+  --avp-warning-soft: rgba(251, 191, 36, 0.14);
+  --avp-warning-text: #fcd34d;
+
+  --avp-danger: #f87171;
+  --avp-danger-soft: rgba(248, 113, 113, 0.14);
+  --avp-danger-text: #fca5a5;
+  --avp-error: #f87171;
+  --avp-error-soft: rgba(248, 113, 113, 0.14);
+
+  --avp-track-host: #43c7a7;
+  --avp-track-guest: #60a5fa;
+
+  --avp-wave-bg: #0f161f;
+  --avp-wave-surface: #15202b;
+  --avp-wave-stroke: #43c7a7;
+  --avp-wave-stroke-secondary: #60a5fa;
+  --avp-wave-selection: rgba(67, 199, 167, 0.18);
+
+  --avp-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --avp-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --avp-shadow-md: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
+
+html,
+body {
+  font-family: "Vazirmatn", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background-color: var(--avp-bg);
+  color: var(--avp-text);
+}
+
+.font-mono,
+code,
+pre,
+.avp-bidi-num {
+  font-family: "JetBrains Mono", "Vazirmatn", ui-monospace, monospace;
+}
+
+.avp-bidi-num {
+  font-variant-numeric: tabular-nums;
+  unicode-bidi: isolate;
+}
+
+.avp-skip-link {
+  position: absolute;
+  inset-inline-start: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.5rem 1rem;
+  background: var(--avp-brand-solid);
+  color: var(--avp-on-brand);
+  border-radius: var(--avp-radius-sm);
+}
+
+.avp-skip-link:focus {
+  inset-inline-start: 0.75rem;
+  top: 0.5rem;
+}
+
+.avp-pane {
+  background: var(--avp-surface);
+  border: 1px solid var(--avp-border);
+  border-radius: var(--avp-radius-md);
+}
+
+.avp-pane-shell {
+  background: var(--avp-surface-shell);
+  border: 1px solid var(--avp-border);
+}
+
+.avp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: var(--avp-ctrl-md);
+  padding: 0 0.75rem;
+  border-radius: var(--avp-radius-sm);
+  font-size: 0.75rem;
   font-weight: 500;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-arabic-500-normal.woff2') format('woff2');
-  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200E, U+2010-2019, U+2026;
-}
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-latin-500-normal.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-arabic-600-normal.woff2') format('woff2');
-  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200E, U+2010-2019, U+2026;
-}
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-latin-600-normal.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+FEFF, U+FFFD;
-}
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-arabic-700-normal.woff2') format('woff2');
-  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200E, U+2010-2019, U+2026;
-}
-@font-face {
-  font-family: 'Vazirmatn';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/fonts/vazirmatn-latin-700-normal.woff2') format('woff2');
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+FEFF, U+FFFD;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+  white-space: nowrap;
 }
 
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-latin-600-normal.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url('/fonts/jetbrains-mono-latin-700-normal.woff2') format('woff2');
+.avp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
-/* ==========================================================================
-   AVAPARDAZ — UNIFIED DESIGN SYSTEM (Studio v2)
-   4-Layer Surface Architecture (L0 Shell -> L1 Canvas -> L2 Waveform -> L3 Float)
-   Strict 60-30-10 Color Discipline · Single-Elevation · 4-Tier Button System
-   ========================================================================== */
-
-@layer base {
-  :root {
-    --font-sans: 'Vazirmatn', 'Vazir', 'IRANSansX', 'Tahoma', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    color-scheme: light;
-
-    /* --- 1. Surface Layers (Light-First, <5% cool neutral tint) --- */
-    --avp-bg: #F5F6F8;
-    --avp-bg-subtle: #EEF1F4;
-    --avp-surface-shell: #F5F6F8;       /* L0: Top bar, side rails, secondary chrome */
-    --avp-surface: #FFFFFF;             /* L1: Primary editorial canvas & active panels */
-    --avp-surface-2: #EEF1F4;           /* L1b: Subtle inset / segmented track */
-    --avp-surface-secondary: #EEF1F4;
-    --avp-hover: #E6EBF0;               /* Hover tint for borderless ghost controls */
-    --avp-surface-hover: #E6EBF0;
-    --avp-surface-floating: #FFFFFF;    /* L3: Popovers, menus, modals */
-
-    /* --- 2. Hairline Dividers & Borders --- */
-    --avp-border: #E2E7EC;
-    --avp-border-subtle: #EDF0F4;
-    --avp-border-strong: #C9D3DC;
-
-    /* --- 3. Typography & Ink Hierarchy (WCAG AA Verified >= 4.5:1) --- */
-    --avp-text: #141C24;
-    --avp-text-secondary: #424E5B;
-    --avp-text-muted: #576370;
-    --avp-text-faint: #6D7986;
-
-    /* --- 4. Semantic Brand & State Tokens (10% Accent Budget · WCAG AA >= 4.5:1) --- */
-    --avp-brand: #0F766E;
-    --avp-brand-solid: #0F766E;
-    --avp-brand-solid-hover: #0C625B;
-    --avp-brand-hover: #0C625B;
-    --avp-brand-ink: #0F6254;
-    --avp-brand-soft: #E5F4F0;
-    --avp-on-brand: #FFFFFF;
-    --avp-accent: #0F766E;
-    --avp-accent-hover: #0C625B;
-    --avp-accent-soft: #E5F4F0;
-    --avp-accent-text: #0F6254;
-    --avp-ready-bg: #DDF4E7;
-    --avp-ready-text: #0F6254;
-    --avp-success: #15803D;
-    --avp-success-soft: #DCFCE7;
-    --avp-success-text: #14532D;
-
-    --avp-warning: #D98A1C;
-    --avp-warning-soft: #FEF5E6;
-    --avp-warning-text: #8A5309;
-
-    --avp-error: #C83742;
-    --avp-error-soft: #FDEEEF;
-    --avp-danger: #C83742;
-    --avp-danger-soft: #FDEEEF;
-    --avp-danger-text: #9F1F2B;
-
-    /* --- 5. Acoustic Stage (L2: Always Deep Navy for Signal Precision) --- */
-    --avp-wave-bg: #0D1520;
-    --avp-waveform-bg: #0D1520;
-    --avp-wave-surface: #131E2D;
-    --avp-wave-stroke: #1FA38B;
-    --avp-wave-stroke-secondary: #38BDF8;
-    --avp-wave-selection: #E5A13B;
-    --avp-wave-grid: rgba(148, 163, 184, 0.18);
-    --avp-wave-playhead: #F43F5E;
-    --avp-track-host: #0F766E;
-    --avp-track-guest: #0284C7;
-
-    /* --- 6. Elevation & Shadows (L3 Only) --- */
-    --avp-shadow-xs: 0 1px 1px rgba(15, 23, 42, 0.04);
-    --avp-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-    --avp-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.10);
-
-    /* --- 7. Layout, Spacing, Control Heights, Hit Targets & Radii --- */
-    --avp-header-h: 48px;
-    --avp-transport-h: 56px;
-    --avp-rail-w: 232px;
-    --avp-rail-dsp-w: 264px;
-    --avp-rail-collapsed-w: 48px;
-    --avp-inspector-w: 348px;
-    --avp-track-header-w: 120px;
-
-    --avp-space-1: 4px;
-    --avp-space-2: 8px;
-    --avp-space-3: 12px;
-    --avp-space-4: 16px;
-    --avp-space-5: 20px;
-    --avp-space-6: 24px;
-
-    --avp-ctrl-sm: 28px;
-    --avp-ctrl-md: 32px;
-    --avp-ctrl-lg: 36px;
-    --avp-hit-desktop: 24px;
-    --avp-hit-mobile: 44px;
-
-    --avp-radius-xs: 4px;
-    --avp-radius-sm: 6px;
-    --avp-radius-md: 8px;
-    --avp-radius-lg: 10px;
-    --avp-radius-xl: 14px;
-
-    /* --- 8. Typography Scale (Strict >= 11px Floor) --- */
-    --avp-fs-micro: 11px;
-    --avp-fs-caption: 12px;
-    --avp-transcript-size: 15.5px;
-    --avp-transcript-lh: 2.05;
-
-    /* --- 9. Centralized Z-Index Layer Scale --- */
-    --avp-z-base: 10;
-    --avp-z-sticky: 20;
-    --avp-z-transport: 30;
-    --avp-z-popover: 40;
-    --avp-z-modal: 50;
-    --avp-z-confirm: 60;
-    --avp-z-toast: 70;
-    --avp-z-skip: 80;
-  }
-
-  html.dark {
-    color-scheme: dark;
-
-    /* --- 1. Surface Layers (Dark Parity, Delta <= 12%) --- */
-    --avp-bg: #0E141C;
-    --avp-bg-subtle: #17202B;
-    --avp-surface-shell: #0E141C;
-    --avp-surface: #131B24;
-    --avp-surface-2: #1B2531;
-    --avp-surface-secondary: #1B2531;
-    --avp-hover: #222F3E;
-    --avp-surface-hover: #222F3E;
-    --avp-surface-floating: #1A2430;
-
-    /* --- 2. Hairline Dividers & Borders --- */
-    --avp-border: #24303E;
-    --avp-border-subtle: #1C2632;
-    --avp-border-strong: #354556;
-
-    /* --- 3. Typography & Ink Hierarchy (Optical Dark Compensation) --- */
-    --avp-text: #EDF2F7;
-    --avp-text-secondary: #B0BECB;
-    --avp-text-muted: #93A2B2;
-    --avp-text-faint: #788898;
-
-    /* --- 4. Semantic Brand & State Tokens (Split Solid vs Ink for WCAG AA >= 4.5:1) --- */
-    --avp-brand: #34D3B7;              /* Ink / borders / icons on dark surface (~9.7:1) */
-    --avp-brand-ink: #34D3B7;
-    --avp-brand-solid: #0F7A6D;        /* Solid CTA fill with #FFFFFF text (~5.07:1 AA) */
-    --avp-brand-solid-hover: #0C675C;
-    --avp-brand-hover: #0C675C;
-    --avp-brand-soft: rgba(52, 211, 183, 0.16);
-    --avp-on-brand: #FFFFFF;
-    --avp-accent: #0F7A6D;
-    --avp-accent-hover: #0C675C;
-    --avp-accent-soft: rgba(52, 211, 183, 0.16);
-    --avp-accent-text: #5EE0C0;
-    --avp-ready-bg: rgba(52, 211, 183, 0.16);
-    --avp-ready-text: #6EE0C3;
-    --avp-success: #16A34A;
-    --avp-success-soft: rgba(52, 211, 153, 0.16);
-    --avp-success-text: #6EE7B7;
-
-    --avp-warning: #E8AB4A;
-    --avp-warning-soft: rgba(232, 171, 74, 0.15);
-    --avp-warning-text: #F2BE6A;
-
-    --avp-error: #E56F77;
-    --avp-error-soft: rgba(229, 111, 119, 0.16);
-    --avp-danger: #DC5C65;
-    --avp-track-host: #34D3B7;
-    --avp-track-guest: #38BDF8;
-    --avp-danger-soft: rgba(229, 111, 119, 0.16);
-    --avp-danger-text: #FDA4AF;
-
-    /* --- 5. Acoustic Stage --- */
-    --avp-wave-bg: #090F17;
-    --avp-waveform-bg: #090F17;
-    --avp-wave-surface: #111A26;
-    --avp-wave-stroke: #43C7A7;
-    --avp-wave-selection: #E8AB4A;
-
-    /* --- 6. Elevation & Shadows --- */
-    --avp-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-    --avp-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.30);
-    --avp-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
-  }
-
-  html[data-density="compact"] {
-    --avp-header-h: 44px;
-    --avp-transport-h: 48px;
-    --avp-ctrl-sm: 26px;
-    --avp-ctrl-md: 28px;
-    --avp-ctrl-lg: 32px;
-    --avp-space-3: 8px;
-    --avp-space-4: 12px;
-  }
-
-  html[data-font-scale="sm"] {
-    --avp-transcript-size: 14px;
-    --avp-transcript-lh: 1.95;
-  }
-  html[data-font-scale="md"] {
-    --avp-transcript-size: 16px;
-    --avp-transcript-lh: 2.1;
-  }
-  html[data-font-scale="lg"] {
-    --avp-transcript-size: 18px;
-    --avp-transcript-lh: 2.15;
-  }
-
-  html.avp-high-contrast {
-    --avp-bg-subtle: #E4E8EE;
-    --avp-border: #66727E;
-    --avp-border-strong: #3E4A56;
-    --avp-text-secondary: #222E39;
-    --avp-text-muted: #35414D;
-    --avp-text-faint: #465360;
-    --avp-brand: #0E695A;
-    --avp-accent: #0E695A;
-    --avp-danger-text: #8E1520;
-  }
-  html.dark.avp-high-contrast {
-    --avp-bg-subtle: #182230;
-    --avp-border: #7B8A97;
-    --avp-border-strong: #9BAAB7;
-    --avp-text-secondary: #DCE4ED;
-    --avp-text-muted: #C2D0DE;
-    --avp-text-faint: #9AA9B8;
-    --avp-brand: #25B398;
-    --avp-accent: #25B398;
-    --avp-danger-text: #FECDD3;
-  }
-
-  html {
-    font-family: var(--font-sans);
-    background-color: var(--avp-bg);
-    color: var(--avp-text);
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
-  body {
-    overflow-x: hidden;
-  }
-
-  .font-mono {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .tabular-nums {
-    font-variant-numeric: tabular-nums;
-  }
-
-  button,
-  a,
-  input,
-  select,
-  textarea {
-    transition-property: color, background-color, border-color, opacity, box-shadow;
-    transition-duration: 140ms;
-    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
-  button:focus-visible,
-  a:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 2px solid var(--avp-accent);
-    outline-offset: 2px;
-  }
+.avp-btn-sm {
+  height: var(--avp-ctrl-sm);
+  padding: 0 0.5rem;
+  font-size: 0.72rem;
 }
 
-/* ==========================================================================
-   DESIGN SYSTEM COMPONENT PRIMITIVES (@layer components)
-   Single Source of Truth for Buttons, Inputs, Segmented Controls & Panes
-   ========================================================================== */
-
-@layer components {
-  /* --- Surface Primitives --- */
-  .avp-pane {
-    background-color: var(--avp-surface);
-  }
-
-  .avp-pane-shell {
-    background-color: var(--avp-surface-shell);
-  }
-
-  .avp-panel {
-    background-color: var(--avp-surface);
-    border: 1px solid var(--avp-border);
-    border-radius: var(--avp-radius-xl);
-    box-shadow: var(--avp-shadow-sm);
-  }
-
-  .avp-divider-v {
-    width: 1px;
-    height: 18px;
-    background-color: var(--avp-border);
-    flex-shrink: 0;
-  }
-
-  .avp-divider-h {
-    height: 1px;
-    width: 100%;
-    background-color: var(--avp-border);
-  }
-
-  /* --- Interactive Horizontal Split Sash (6px Resize Handle between Timeline & Transcript) --- */
-  .avp-split-sash {
-    position: relative;
-    height: 6px;
-    width: 100%;
-    background-color: var(--avp-surface-shell);
-    border-top: 1px solid var(--avp-border);
-    border-bottom: 1px solid var(--avp-border);
-    cursor: row-resize;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    user-select: none;
-    z-index: 20;
-    transition: background-color 140ms ease, border-color 140ms ease;
-  }
-  .avp-split-sash:hover,
-  .avp-split-sash[data-dragging="true"] {
-    background-color: var(--avp-accent-soft);
-    border-color: var(--avp-accent);
-  }
-  .avp-split-sash-pill {
-    width: 36px;
-    height: 2px;
-    border-radius: 9999px;
-    background-color: var(--avp-border-strong);
-    transition: background-color 140ms ease, width 140ms ease;
-  }
-  .avp-split-sash:hover .avp-split-sash-pill,
-  .avp-split-sash[data-dragging="true"] .avp-split-sash-pill {
-    width: 48px;
-    background-color: var(--avp-accent);
-  }
-
-  /* --- BiDi-Isolated Tabular Number Wrapper (Hz, dB, ms, Timecodes) --- */
-  .avp-bidi-num {
-    direction: ltr;
-    unicode-bidi: isolate;
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* --- 4-Tier Button System --- */
-  .avp-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: var(--avp-ctrl-md);
-    padding: 0 12px;
-    border-radius: var(--avp-radius-md);
-    font-size: 12.5px;
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    user-select: none;
-  }
-  .avp-btn:disabled {
-    opacity: 0.38;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-
-  .avp-btn-sm {
-    height: var(--avp-ctrl-sm);
-    padding: 0 9px;
-    border-radius: var(--avp-radius-sm);
-    font-size: 11.5px;
-    gap: 5px;
-  }
-
-  .avp-btn-lg {
-    height: var(--avp-ctrl-lg);
-    padding: 0 16px;
-    border-radius: var(--avp-radius-lg);
-    font-size: 13px;
-    font-weight: 600;
-    gap: 7px;
-  }
-
-  /* Tier 1: Primary Solid — STRICT BUDGET (Max 2 visible in Studio: Play & Export) */
-  .avp-btn-primary {
-    background-color: var(--avp-brand-solid);
-    color: var(--avp-on-brand);
-    font-weight: 600;
-    border: 1px solid transparent;
-    box-shadow: var(--avp-shadow-sm);
-  }
-  .avp-btn-primary:hover:not(:disabled) {
-    background-color: var(--avp-brand-solid-hover);
-  }
-
-  /* Tier 2: Secondary Brand Tonal — Important panel actions without violating Primary CTA budget */
-  .avp-btn-secondary {
-    background-color: var(--avp-brand-soft);
-    color: var(--avp-accent-text);
-    font-weight: 600;
-    border: 1px solid color-mix(in srgb, var(--avp-brand) 32%, transparent);
-  }
-  .avp-btn-secondary:hover:not(:disabled) {
-    background-color: color-mix(in srgb, var(--avp-brand) 22%, transparent);
-  }
-
-  /* Tier 2b: Tonal Active — Soft accent surface, zero border noise */
-  .avp-btn-tonal {
-    background-color: var(--avp-accent-soft);
-    color: var(--avp-accent-text);
-    font-weight: 600;
-    border: 1px solid transparent;
-  }
-  .avp-btn-tonal:hover:not(:disabled) {
-    filter: brightness(0.96);
-  }
-  html.dark .avp-btn-tonal:hover:not(:disabled) {
-    filter: brightness(1.12);
-  }
-
-  /* Tier 3: Borderless Ghost — Default for ALL toolbar/header/icon actions */
-  .avp-btn-ghost {
-    background-color: transparent;
-    color: var(--avp-text-secondary);
-    border: 1px solid transparent;
-  }
-  .avp-btn-ghost:hover:not(:disabled) {
-    background-color: var(--avp-surface-hover);
-    color: var(--avp-text);
-  }
-
-  /* Tier 4: Subtle Outline — Reserved for deliberate secondary actions & batch bars */
-  .avp-btn-outline {
-    background-color: var(--avp-surface);
-    color: var(--avp-text);
-    border: 1px solid var(--avp-border);
-  }
-  .avp-btn-outline:hover:not(:disabled) {
-    background-color: var(--avp-surface-hover);
-    border-color: var(--avp-border-strong);
-  }
-
-  /* Semantic Danger & Warning Buttons */
-  .avp-btn-danger {
-    background-color: var(--avp-danger);
-    color: #FFFFFF;
-    font-weight: 600;
-    border: 1px solid transparent;
-  }
-  .avp-btn-danger:hover:not(:disabled) {
-    opacity: 0.92;
-  }
-
-  .avp-btn-danger-ghost {
-    background-color: transparent;
-    color: var(--avp-text-muted);
-    border: 1px solid transparent;
-  }
-  .avp-btn-danger-ghost:hover:not(:disabled) {
-    background-color: var(--avp-danger-soft);
-    color: var(--avp-danger);
-  }
-
-  .avp-btn-warning-tonal {
-    background-color: var(--avp-warning-soft);
-    color: var(--avp-warning-text);
-    font-weight: 600;
-    border: 1px solid color-mix(in srgb, var(--avp-warning) 35%, transparent);
-  }
-  html.dark .avp-btn-warning-tonal {
-    color: var(--avp-warning-text);
-  }
-
-  /* Square Icon Buttons (Ghost by default) */
-  .avp-btn-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--avp-ctrl-md);
-    height: var(--avp-ctrl-md);
-    padding: 0;
-    border-radius: var(--avp-radius-md);
-    background-color: transparent;
-    color: var(--avp-text-secondary);
-    border: 1px solid transparent;
-    flex-shrink: 0;
-    cursor: pointer;
-  }
-  .avp-btn-icon:hover:not(:disabled) {
-    background-color: var(--avp-surface-hover);
-    color: var(--avp-text);
-  }
-  .avp-btn-icon:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-
-  .avp-btn-icon-sm {
-    width: var(--avp-ctrl-sm);
-    height: var(--avp-ctrl-sm);
-    border-radius: var(--avp-radius-sm);
-  }
-
-  /* --- Neutral Segmented Control (Never competes with Primary Green!) --- */
-  .avp-segmented {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    height: var(--avp-ctrl-md);
-    border-radius: var(--avp-radius-md);
-    background-color: var(--avp-surface-secondary);
-    border: 1px solid var(--avp-border-subtle);
-  }
-  .avp-segmented-sm {
-    height: var(--avp-ctrl-sm);
-  }
-  .avp-segmented-item {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    height: 100%;
-    padding: 0 9px;
-    border-radius: calc(var(--avp-radius-md) - 2px);
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--avp-text-secondary);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .avp-segmented-item:hover {
-    color: var(--avp-text);
-  }
-  .avp-segmented-item[aria-pressed="true"],
-  .avp-segmented-item[aria-selected="true"] {
-    background-color: var(--avp-surface);
-    color: var(--avp-text);
-    font-weight: 600;
-    box-shadow: var(--avp-shadow-sm);
-  }
-
-  /* --- Unified Input & Select Controls --- */
-  .avp-input {
-    height: var(--avp-ctrl-md);
-    border-radius: var(--avp-radius-md);
-    border: 1px solid var(--avp-border);
-    background-color: var(--avp-surface);
-    color: var(--avp-text);
-    font-size: 12px;
-    padding: 0 10px;
-  }
-  .avp-input::placeholder {
-    color: var(--avp-text-faint);
-  }
-  .avp-input:hover {
-    border-color: var(--avp-border-strong);
-  }
-  .avp-input:focus {
-    border-color: var(--avp-accent);
-  }
-
-  .avp-select {
-    height: var(--avp-ctrl-sm);
-    border-radius: var(--avp-radius-sm);
-    border: 1px solid var(--avp-border);
-    background-color: var(--avp-surface);
-    color: var(--avp-text-secondary);
-    font-size: 11.5px;
-    padding: 0 8px;
-    cursor: pointer;
-  }
-  .avp-select:hover {
-    border-color: var(--avp-border-strong);
-    color: var(--avp-text);
-  }
-
-  /* --- Editorial Transcript Typography --- */
-  .avp-transcript-body {
-    font-size: var(--avp-transcript-size);
-    line-height: var(--avp-transcript-lh);
-  }
-
-  /* --- Accessible Skip-to-Main-Content Link (WCAG 2.4.1) --- */
-  .avp-skip-link {
-    position: fixed;
-    top: 8px;
-    inset-inline-start: 8px;
-    z-index: var(--avp-z-skip);
-    padding: 10px 16px;
-    border-radius: var(--avp-radius-md);
-    background-color: var(--avp-brand-solid);
-    color: var(--avp-on-brand);
-    font-size: 13px;
-    font-weight: 600;
-    box-shadow: var(--avp-shadow-md);
-    transform: translateY(-200%);
-    opacity: 0;
-    pointer-events: none;
-    transition: transform 0.14s ease, opacity 0.14s ease;
-  }
-  .avp-skip-link:focus,
-  .avp-skip-link:focus-visible {
-    transform: translateY(0);
-    opacity: 1;
-    pointer-events: auto;
-    outline: 2px solid var(--avp-on-brand);
-    outline-offset: 2px;
-  }
-
-  /* --- Responsive Pointer & Touch Target Enforcement (WCAG 2.2 SC 2.5.8 + 44px Touch) --- */
-  .avp-hit-desktop {
-    min-width: var(--avp-hit-desktop);
-    min-height: var(--avp-hit-desktop);
-  }
-  .avp-hit-touch,
-  .avp-touch-target {
-    min-width: var(--avp-ctrl-sm);
-    min-height: var(--avp-ctrl-sm);
-  }
-  .avp-touch-icon {
-    position: relative;
-    min-width: var(--avp-ctrl-sm);
-    min-height: var(--avp-ctrl-sm);
-  }
-  @media (max-width: 1023.98px), (pointer: coarse) {
-    .avp-hit-touch,
-    .avp-touch-target {
-      min-width: var(--avp-hit-mobile);
-      min-height: var(--avp-hit-mobile);
-    }
-    .avp-touch-icon {
-      min-width: var(--avp-hit-mobile);
-      min-height: var(--avp-hit-mobile);
-    }
-  }
+.avp-btn-lg {
+  height: 2.5rem;
+  padding: 0 1rem;
+  font-size: 0.85rem;
 }
 
-/* Reduced Motion Accessibility */
-html[data-motion="reduced"] *,
-html[data-motion="reduced"] *::before,
-html[data-motion="reduced"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
+.avp-btn-primary {
+  background: var(--avp-brand-solid);
+  color: var(--avp-on-brand);
+}
+.avp-btn-primary:hover:not(:disabled) {
+  background: var(--avp-accent-hover);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
+.avp-btn-secondary {
+  background: var(--avp-surface-secondary);
+  color: var(--avp-text);
+  border-color: var(--avp-border);
+}
+.avp-btn-secondary:hover:not(:disabled) {
+  background: var(--avp-surface-hover);
 }
 
-/* Subtle studio scrollbars */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
+.avp-btn-outline {
   background: transparent;
+  color: var(--avp-text);
+  border-color: var(--avp-border-strong);
 }
-::-webkit-scrollbar-thumb {
-  background: var(--avp-border-strong);
-  border-radius: 9999px;
+.avp-btn-outline:hover:not(:disabled) {
+  background: var(--avp-surface-hover);
 }
-::-webkit-scrollbar-thumb:hover {
-  background: var(--avp-text-muted);
+
+.avp-btn-ghost {
+  background: transparent;
+  color: var(--avp-text-secondary);
+}
+.avp-btn-ghost:hover:not(:disabled) {
+  background: var(--avp-surface-hover);
+  color: var(--avp-text);
+}
+
+.avp-btn-tonal {
+  background: var(--avp-brand-soft);
+  color: var(--avp-brand-text);
+  border-color: rgba(67, 199, 167, 0.25);
+}
+.avp-btn-tonal:hover:not(:disabled) {
+  background: var(--avp-accent-soft);
+}
+
+.avp-btn-danger {
+  background: var(--avp-danger);
+  color: #ffffff;
+}
+.avp-btn-danger-ghost {
+  background: transparent;
+  color: var(--avp-danger-text);
+}
+.avp-btn-danger-ghost:hover:not(:disabled) {
+  background: var(--avp-danger-soft);
+}
+
+.avp-btn-warning-tonal {
+  background: var(--avp-warning-soft);
+  color: var(--avp-warning-text);
+}
+
+.avp-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--avp-ctrl-md);
+  height: var(--avp-ctrl-md);
+  border-radius: var(--avp-radius-sm);
+  color: var(--avp-text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.avp-btn-icon:hover:not(:disabled) {
+  background: var(--avp-surface-hover);
+  color: var(--avp-text);
+}
+.avp-btn-icon-sm {
+  width: var(--avp-ctrl-sm);
+  height: var(--avp-ctrl-sm);
+}
+
+.avp-input,
+.avp-select {
+  background: var(--avp-surface-2);
+  color: var(--avp-text);
+  border: 1px solid var(--avp-border);
+  border-radius: var(--avp-radius-sm);
+  padding: 0.375rem 0.625rem;
+  font-size: 0.78rem;
+}
+
+.avp-input:focus,
+.avp-select:focus {
+  outline: 2px solid var(--avp-brand);
+  outline-offset: 1px;
+}
+
+.avp-segmented {
+  display: inline-flex;
+  align-items: center;
+  background: var(--avp-surface-secondary);
+  border: 1px solid var(--avp-border);
+  border-radius: var(--avp-radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.avp-segmented-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--avp-radius-xs);
+  font-size: 0.75rem;
+  color: var(--avp-text-secondary);
+  cursor: pointer;
+}
+
+.avp-segmented-item[data-active="true"],
+.avp-segmented-item.is-active {
+  background: var(--avp-surface);
+  color: var(--avp-text);
+  box-shadow: var(--avp-shadow-xs);
+}
+
+.avp-divider-v {
+  width: 1px;
+  height: 1.25rem;
+  background: var(--avp-border);
+}
+
+.avp-transcript-body {
+  line-height: 2;
 }

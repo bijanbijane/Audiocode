@@ -528,7 +528,7 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await expect(page.locator('html')).not.toHaveClass(/dark/);
   });
 
-  test('I. Controlled runtime-status HTTP 500 reports an explicit desktop error without pretending the model is installed', async ({
+  test('I. Controlled runtime-status HTTP 500 keeps local ASR unavailable without overwriting Studio action notices', async ({
     page,
   }) => {
     await page.route('**/api/shahab/runtime-status', (route) =>
@@ -540,9 +540,12 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     );
 
     await waitForAuditionStudioReady(page);
-    await expect(page.getByTestId('studio-status-notice')).toContainText(
-      'بررسی وضعیت موتور شهاب ناموفق بود (HTTP 500)',
+    await expect(page.getByTestId('transcript-shahab-status')).toContainText(
+      'موتور محلی نصب نشده',
       { timeout: 15_000 },
+    );
+    await expect(page.getByTestId('transcript-shahab-status')).not.toContainText(
+      'موتور فارسی محلی آماده',
     );
   });
 });

@@ -86,13 +86,173 @@ export interface CompanionJobStatus {
   readonly errorMessage: string | null;
 }
 
-function generateClientInstanceId(): string {
+export function isValidCompanionHealthResponse(value: unknown): value is CompanionHealthResponse {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<CompanionHealthResponse>;
+  return (
+    typeof v.service === 'string' &&
+    typeof v.serviceVersion === 'string' &&
+    typeof v.ipcProtocolVersion === 'string' &&
+    v.offlineOnlyEnforced === true &&
+    v.cloudUploadDisabled === true &&
+    !!v.runtime &&
+    typeof v.runtime.available === 'boolean' &&
+    typeof v.runtime.runtimeName === 'string' &&
+    typeof v.runtime.cpuThreads === 'number' &&
+    Number.isFinite(v.runtime.cpuThreads) &&
+    Array.isArray(v.runtime.installedModels) &&
+    typeof v.activeJobs === 'number' &&
+    Number.isFinite(v.activeJobs)
+  );
+}
+
+export function isValidCompanionJobStatus(value: unknown): value is CompanionJobStatus {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Partial<CompanionJobStatus>;
+  return (
+    typeof v.jobId === 'string' &&
+    ['QUEUED', 'RUNNING', 'COMPLETED', 'CANCELLED', 'FAILED'].includes(v.status as CompanionJobStatus['status']) &&
+    typeof v.progressPct === 'number' &&
+    Number.isFinite(v.progressPct) &&
+    v.progressPct >= 0 &&
+    v.progressPct <= 100 &&
+    typeof v.currentChunk === 'number' &&
+    Number.isFinite(v.currentChunk) &&
+    typeof v.totalChunks === 'number' &&
+    Number.isFinite(v.totalChunks) &&
+    typeof v.elapsedMs === 'number' &&
+    Number.isFinite(v.elapsedMs)
+  );
+}
+
+export const COMPANION_WEB_IPC_PROTOCOL_VERSION = '2.0.0';
+export const COMPANION_HANDSHAKE_DOMAIN = 'audiocode-companion-handshake-v2';
+
+export function generateHandshakeNonce(): string {
   if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
-    throw new Error('Secure random generator is required for Companion client identity.');
+    throw new Error('Secure random generator is unavailable for Companion handshake identity.');
   }
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let output = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    output += alphabet[a >>> 2];
+    output += alphabet[((a & 3) << 4) | (b >>> 4)];
+    if (i + 1 < bytes.length) output += alphabet[((b & 15) << 2) | (c >>> 6)];
+    if (i + 2 < bytes.length) output += alphabet[c & 63];
+  }
+  return output;
+}
+
+export function buildCompanionWebHandshakeCanonicalMessage(params: {
+  readonly hostId: string;
+  readonly hostVersion: string;
+  readonly panelVersion: string;
+  readonly hostAdapterVersion: string;
+  readonly expectedContractVersion: string;
+  readonly expectedAsrContractVersion: string;
+  readonly expectedCepTranscriptSchemaVersion: string;
+  readonly handshakeNonce: string;
+  readonly timestampMs: number;
+  readonly publicKeySpkiFingerprint: string;
+}): Uint8Array<ArrayBuffer> {
+  const fields = [
+    COMPANION_HANDSHAKE_DOMAIN,
+    COMPANION_WEB_IPC_PROTOCOL_VERSION,
+    params.hostId,
+    params.hostVersion,
+    params.panelVersion,
+    params.hostAdapterVersion,
+    params.expectedContractVersion,
+    params.expectedAsrContractVersion,
+    params.expectedCepTranscriptSchemaVersion,
+    params.handshakeNonce,
+    params.timestampMs,
+    params.publicKeySpkiFingerprint,
+  ];
+  return new TextEncoder().encode(JSON.stringify(fields));
+}
+
+function toBase64(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let output = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    output += alphabet[a >>> 2];
+    output += alphabet[((a & 3) << 4) | (b >>> 4)];
+    output += i + 1 < bytes.length ? alphabet[((b & 15) << 2) | (c >>> 6)] : '=';
+    output += i + 2 < bytes.length ? alphabet[c & 63] : '=';
+  }
+  return output;
+}
+
+export class CompanionWebCryptographicIdentity {
+  private readonly privateKeyPromise: Promise<CryptoKey>;
+  private readonly publicKeyPromise: Promise<CryptoKey>;
+  private readonly spkiPromise: Promise<Uint8Array<ArrayBuffer>>;
+
+  constructor() {
+    if (typeof crypto === 'undefined' || !crypto.subtle || typeof crypto.getRandomValues !== 'function') {
+      throw new Error('Secure Web Crypto is unavailable for Companion identity.');
+    }
+    const pairPromise = crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify'],
+    ) as Promise<CryptoKeyPair>;
+    this.privateKeyPromise = pairPromise.then((pair) => pair.privateKey);
+    this.publicKeyPromise = pairPromise.then((pair) => pair.publicKey);
+    this.spkiPromise = this.publicKeyPromise.then(async (publicKey) => {
+      const exported = await crypto.subtle.exportKey('spki', publicKey);
+      return new Uint8Array(exported.slice(0)) as Uint8Array<ArrayBuffer>;
+    });
+  }
+
+  public async getPublicKeySpkiBase64(): Promise<string> {
+    return toBase64(await this.spkiPromise);
+  }
+
+  public async signHandshake(params: {
+    readonly hostId: string;
+    readonly hostVersion: string;
+    readonly panelVersion: string;
+    readonly hostAdapterVersion: string;
+    readonly expectedContractVersion: string;
+    readonly expectedAsrContractVersion: string;
+    readonly expectedCepTranscriptSchemaVersion: string;
+  }): Promise<{ readonly publicKeySpki: string; readonly signature: string; readonly handshakeNonce: string; readonly timestampMs: number }> {
+    const [spki, privateKey] = await Promise.all([this.spkiPromise, this.privateKeyPromise]);
+    const fingerprintBytes = await crypto.subtle.digest('SHA-256', spki);
+    const fingerprint = Array.from(new Uint8Array(fingerprintBytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const nonce = generateHandshakeNonce();
+    const timestampMs = Date.now();
+    const message = buildCompanionWebHandshakeCanonicalMessage({
+      ...params,
+      handshakeNonce: nonce,
+      timestampMs,
+      publicKeySpkiFingerprint: fingerprint,
+    });
+    const signature = new Uint8Array(await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      privateKey,
+      message,
+    ));
+    if (signature.length !== 64) {
+      throw new Error('Web Crypto returned a signature that is not 64-byte IEEE-P1363 encoding.');
+    }
+    return {
+      publicKeySpki: toBase64(spki),
+      signature: toBase64(signature),
+      handshakeNonce: nonce,
+      timestampMs,
+    };
+  }
 }
 
 function generateNonce(): string {
@@ -216,13 +376,13 @@ const UPLOAD_CHUNK_BYTES = 256 * 1024;
 
 export class CompanionWebClient {
   private readonly baseUrl: string;
-  private readonly clientInstanceId: string;
+  private readonly identity: CompanionWebCryptographicIdentity;
   private sessionId: string | null = null;
   private sessionToken: string | null = null;
 
   constructor(baseUrl = '/api/v2/companion') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
-    this.clientInstanceId = generateClientInstanceId();
+    this.identity = new CompanionWebCryptographicIdentity();
   }
 
   public async getHealth(signal?: AbortSignal): Promise<CompanionHealthResponse | null> {
@@ -232,7 +392,8 @@ export class CompanionWebClient {
         signal,
       });
       if (!resp.ok) return null;
-      return await parseJsonResponseSafe<CompanionHealthResponse>(resp, 'Companion Health');
+      const health = await parseJsonResponseSafe<unknown>(resp, 'Companion Health');
+      return isValidCompanionHealthResponse(health) ? health : null;
     } catch {
       return null;
     }
@@ -240,18 +401,27 @@ export class CompanionWebClient {
 
   public async ensureSession(signal?: AbortSignal): Promise<void> {
     if (this.sessionId && this.sessionToken) return;
+    const handshakeIdentity = await this.identity.signHandshake({
+      hostId: 'cli-test',
+      hostVersion: 'web-1.0.0',
+      panelVersion: '1.0.0',
+      hostAdapterVersion: '1.0.0',
+      expectedContractVersion: '2.0.0',
+      expectedAsrContractVersion: '',
+      expectedCepTranscriptSchemaVersion: '',
+    });
     const resp = await fetch(`${this.baseUrl}/handshake`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_WEB_IPC_PROTOCOL_VERSION,
         host_id: 'cli-test',
-        client_instance_id: this.clientInstanceId,
         host_version: 'web-1.0.0',
         panel_version: '1.0.0',
         host_adapter_version: '1.0.0',
         expected_contract_version: '2.0.0',
+        ...handshakeIdentity,
       }),
     });
     const data = await parseJsonResponseSafe<{
@@ -278,6 +448,7 @@ export class CompanionWebClient {
     command: 'CAPABILITY_LIST' | 'CAPABILITY_EXECUTE' | 'JOB_SUBMIT' | 'JOB_STATUS' | 'JOB_CANCEL' | 'HOST_CAPABILITY_MATRIX',
     payload: Record<string, unknown>,
     signal?: AbortSignal,
+    validateResponse?: (value: unknown) => value is TResponse,
   ): Promise<TResponse> {
     await this.ensureSession(signal);
     const resp = await fetch(`${this.baseUrl}/ipc`, {
@@ -288,7 +459,7 @@ export class CompanionWebClient {
       },
       signal,
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_WEB_IPC_PROTOCOL_VERSION,
         session_id: this.sessionId,
         execution_mode: 'web-client',
         nonce: generateNonce(),
@@ -311,7 +482,7 @@ export class CompanionWebClient {
         },
         signal,
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_WEB_IPC_PROTOCOL_VERSION,
           session_id: this.sessionId,
           execution_mode: 'web-client',
           nonce: generateNonce(),
@@ -327,6 +498,9 @@ export class CompanionWebClient {
       if (!retry.ok) {
         throw new Error(retryData.message || retryData.error || `Companion IPC error (${retry.status})`);
       }
+      if (validateResponse && !validateResponse(retryData)) {
+        throw new Error(`Companion IPC (${command}) response failed runtime validation.`);
+      }
       return retryData as TResponse;
     }
 
@@ -336,6 +510,9 @@ export class CompanionWebClient {
     );
     if (!resp.ok) {
       throw new Error(data.message || data.error || `Companion IPC error (${resp.status})`);
+    }
+    if (validateResponse && !validateResponse(data)) {
+      throw new Error(`Companion IPC (${command}) response failed runtime validation.`);
     }
     return data as TResponse;
   }

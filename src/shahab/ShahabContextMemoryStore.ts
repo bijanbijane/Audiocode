@@ -114,16 +114,32 @@ export class ShahabContextMemoryStore {
   private readOwnerEntriesSync(ownerId: string): ShahabContextMemoryRecord[] {
     const filePath = this.getOwnerBucketPath(ownerId);
     if (!fs.existsSync(filePath)) return [];
+    let parsed: Partial<StoredOwnerBucket>;
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<StoredOwnerBucket>;
-      if (!Array.isArray(parsed.entries)) return [];
-      return parsed.entries.filter(
-        (e): e is ShahabContextMemoryRecord =>
-          typeof e === 'object' && e !== null && e.ownerId === ownerId && typeof e.entryId === 'string',
-      );
+      parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<StoredOwnerBucket>;
     } catch {
-      return [];
+      throw new Error('CONTEXT_MEMORY_CORRUPTED');
     }
+    if (
+      parsed.schemaVersion !== '1.0.0' ||
+      parsed.ownerId !== ownerId ||
+      !Array.isArray(parsed.entries)
+    ) {
+      throw new Error('CONTEXT_MEMORY_CORRUPTED');
+    }
+    for (const entry of parsed.entries) {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        entry.ownerId !== ownerId ||
+        typeof entry.entryId !== 'string' ||
+        typeof entry.projectId !== 'string' ||
+        typeof entry.term !== 'string'
+      ) {
+        throw new Error('CONTEXT_MEMORY_CORRUPTED');
+      }
+    }
+    return [...parsed.entries];
   }
 
   private writeOwnerEntriesAtomicSync(ownerId: string, entries: readonly ShahabContextMemoryRecord[]): void {

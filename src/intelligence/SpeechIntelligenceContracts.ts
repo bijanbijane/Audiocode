@@ -1,11 +1,9 @@
 /**
- * PHASE 11 — SPEECH INTELLIGENCE PRODUCT SUITE, MULTIMODAL ANALYTICS & ENTERPRISE INTEGRATIONS
- * Pure TypeScript Contracts, Provenance, DAG Job States, Consent Governance & Capability Schemas.
- * (Zero Node.js runtime imports so frontend & backend safely share exact wire contracts.)
+ * PHASE 11 — SPEECH INTELLIGENCE CONTRACTS
  */
 
 export type SpeechCapabilityId =
-  | 'asr.transcription'
+  | 'speech.asr'
   | 'speech.diarization'
   | 'speech.alignment'
   | 'speech.translation'
@@ -15,502 +13,222 @@ export type SpeechCapabilityId =
   | 'speech.semantic_indexing'
   | 'speech.structured_extraction';
 
-export type CapabilityQualityStatus =
-  | 'VERIFIED'
-  | 'EXPERIMENTAL'
-  | 'DEGRADED'
-  | 'DISABLED'
-  | 'UNSUPPORTED';
-
-export type CapabilityAvailabilityStatus =
-  | 'AVAILABLE_IN_G0_CPU'
-  | 'REQUIRES_EXTERNAL_PROVIDER'
-  | 'BLOCKED_BY_EXTERNAL_DEPENDENCY';
-
-export type CapabilityImplementationStatus =
-  | 'IMPLEMENTED_AND_VERIFIED'
-  | 'IMPLEMENTED_BUT_UNVERIFIED'
-  | 'PARTIALLY_IMPLEMENTED'
-  | 'MOCKED_OR_SIMULATED'
-  | 'DOCUMENTED_ONLY'
-  | 'MISSING'
-  | 'BLOCKED_BY_EXTERNAL_DEPENDENCY';
-
-export type WorkerPoolId =
-  | 'pool_asr_realtime'
-  | 'pool_diarization'
-  | 'pool_alignment'
-  | 'pool_translation'
-  | 'pool_nlp_intelligence'
-  | 'pool_embeddings'
-  | 'pool_analytics';
-
 export interface CapabilityDescriptor {
-  capabilityId: SpeechCapabilityId;
-  capabilityVersion: string;
-  displayName: string;
-  modelId: string;
-  modelVersion: string;
-  supportedLanguages: Array<'fa' | 'en' | 'fa-en'>;
-  supportedAudioFormats: Array<'pcm16' | 'wav' | 'mp3' | 'ogg'>;
-  supportedProcessingModes: Array<'batch' | 'streaming'>;
-  streamingSupport: boolean;
-  batchSupport: boolean;
-  maximumAudioDurationSec: number;
-  maximumInputSizeBytes: number;
-  resourceClass: 'cpu_light' | 'cpu_medium' | 'gpu_recommended' | 'external_api_optional';
-  workerPool: WorkerPoolId;
-  dependencies: SpeechCapabilityId[];
-  qualityStatus: CapabilityQualityStatus;
-  availabilityStatus: CapabilityAvailabilityStatus;
-  implementationStatus: CapabilityImplementationStatus;
-  licenseMetadata: string;
-  dataResidencyConstraints: string[];
-  unitCostMinorPerMinute: number;
+  readonly capabilityId: SpeechCapabilityId;
+  readonly capabilityVersion: string;
+  readonly displayName: string;
+  readonly qualityStatus: 'VERIFIED' | 'PARTIAL' | 'BETA' | 'EXPERIMENTAL';
+  readonly workerPool: string;
+  readonly dependencies: readonly SpeechCapabilityId[];
+  readonly availabilityStatus: 'AVAILABLE_LOCAL' | 'LOCAL_RULE_ADAPTER' | 'REQUIRES_EXTERNAL_GPU';
+  readonly unitCostMinorPerMinute: number;
 }
 
-export type IntelligenceJobLifecycleState =
-  | 'ACCEPTED'
-  | 'VALIDATING'
-  | 'QUEUED'
-  | 'RUNNING'
-  | 'PARTIALLY_COMPLETED'
-  | 'COMPLETED'
-  | 'FAILED'
-  | 'CANCELLED'
-  | 'EXPIRED';
+export interface SpeechCapabilityDescriptor {
+  readonly capabilityId: SpeechCapabilityId;
+  readonly capabilityVersion: string;
+  readonly displayName: string;
+  readonly description?: string;
+  readonly supportedLanguages?: readonly string[];
+  readonly executionMode?: string;
+  readonly qualityStatus?: 'VERIFIED' | 'PARTIAL' | 'BETA' | 'EXPERIMENTAL';
+  readonly workerPool?: string;
+  readonly dependencies?: readonly SpeechCapabilityId[];
+  readonly availabilityStatus?: 'AVAILABLE_LOCAL' | 'LOCAL_RULE_ADAPTER' | 'REQUIRES_EXTERNAL_GPU';
+  readonly unitCostMinorPerMinute?: number;
+}
 
-export type SpeechIntelligenceErrorCode =
-  | 'CAPABILITY_UNAVAILABLE'
-  | 'UNSUPPORTED_LANGUAGE'
-  | 'INVALID_INPUT_ARTIFACT'
-  | 'DEPENDENCY_NOT_COMPLETED'
-  | 'RESOURCE_LIMIT_EXCEEDED'
-  | 'TENANT_QUOTA_EXCEEDED'
-  | 'PROCESSING_TIMEOUT'
-  | 'MODEL_EXECUTION_FAILED'
-  | 'OUTPUT_VALIDATION_FAILED'
-  | 'CONSENT_REQUIRED'
-  | 'RETENTION_POLICY_BLOCKED'
-  | 'BIOMETRIC_POLICY_VIOLATION';
+export interface WebhookConnectorRecord {
+  readonly connectorId: string;
+  readonly tenantId?: string;
+  readonly name?: string;
+  readonly endpointUrl?: string;
+  readonly events?: readonly string[];
+  readonly enabled?: boolean;
+  readonly createdAtIso?: string;
+  readonly webhookId?: string;
+  readonly url?: string;
+  readonly active?: boolean;
+}
+
+export interface EnterpriseConnectorRecord {
+  readonly connectorId: string;
+  readonly kind: 'OBJECT_STORAGE' | 'OIDC_SSO' | 'EVENT_BUS';
+  readonly name: string;
+  readonly status: 'CONNECTED' | 'REQUIRES_CONFIGURATION' | 'DISABLED';
+  readonly blockerReason: string;
+}
+
+export interface GranularProcessingConsent {
+  readonly allowTranscribe: boolean;
+  readonly allowStoreTranscript: boolean;
+  readonly allowRetainAudio: boolean;
+  readonly allowDiarization: boolean;
+  readonly allowTranslation: boolean;
+  readonly allowMeetingIntelligence: boolean;
+  readonly allowAnalytics: boolean;
+  readonly allowEmbeddings: boolean;
+  readonly allowStructuredExtraction: boolean;
+  readonly allowRetainDerivedArtifacts: boolean;
+  readonly allowModelTraining: boolean;
+  readonly allowResearchPublication: boolean;
+}
+
+export interface IntelligenceJobRecord {
+  readonly jobId: string;
+  readonly tenantId: string;
+  readonly recordingId: string;
+  readonly status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'PARTIAL_SUCCESS' | 'FAILED' | 'CANCELED';
+  readonly requestedCapabilities: readonly SpeechCapabilityId[];
+  readonly completedCapabilities: readonly SpeechCapabilityId[];
+  readonly failedCapabilities: readonly {
+    readonly capabilityId: SpeechCapabilityId;
+    readonly errorCode: string;
+    readonly message: string;
+  }[];
+  readonly totalActualCostMinor: number;
+  readonly createdAtIso: string;
+}
 
 export type SpeechArtifactType =
-  | 'ORIGINAL_AUDIO'
-  | 'ASR_HYPOTHESIS'
-  | 'USER_CORRECTED_TRANSCRIPT'
-  | 'APPROVED_TRANSCRIPT'
   | 'DIARIZATION'
   | 'ALIGNMENT'
   | 'TRANSLATION'
   | 'SUBTITLES'
   | 'MEETING_INTELLIGENCE'
-  | 'CONVERSATION_ANALYTICS'
-  | 'SEMANTIC_INDEX'
-  | 'STRUCTURED_EXTRACTION';
+  | 'STRUCTURED_EXTRACTION'
+  | 'CONVERSATION_ANALYTICS';
 
-export interface SpeechArtifactProvenance {
-  sourceAudioArtifactId: string;
-  sourceAudioVersion: number;
-  sourceTranscriptArtifactId: string | null;
-  sourceTranscriptVersion: number | null;
-  dependencyArtifactIds: string[];
-  capabilityId: SpeechCapabilityId;
-  capabilityVersion: string;
-  modelId: string;
-  modelVersion: string;
-  configurationHash: string;
-  createdAtIso: string;
+export interface SpeechArtifactRecord {
+  readonly artifactId: string;
+  readonly jobId: string;
+  readonly tenantId: string;
+  readonly recordingId: string;
+  readonly capabilityId: SpeechCapabilityId;
+  readonly artifactType: SpeechArtifactType;
+  readonly slug: string;
+  readonly payload: unknown;
+  readonly createdAtIso: string;
 }
 
-export interface SpeechArtifactRecord<TPayload = unknown> {
-  artifactId: string;
-  organizationId: string;
-  projectId: string;
-  recordingId: string;
-  artifactType: SpeechArtifactType;
-  artifactVersion: number;
-  immutable: true;
-  mediaType: string;
-  language: 'fa' | 'en' | 'fa-en';
-  contentSha256: string;
-  retentionPolicyId: string;
-  provenance: SpeechArtifactProvenance;
-  payload: TPayload;
-  deletedAtIso: string | null;
+export interface DiarizationSpeakerSummary {
+  readonly speakerId: string;
+  readonly totalDurationSec: number;
+  readonly segmentCount: number;
 }
 
-export interface GranularProcessingConsent {
-  allowTranscribe: boolean;
-  allowStoreTranscript: boolean;
-  allowRetainAudio: boolean;
-  allowDiarization: boolean;
-  allowTranslation: boolean;
-  allowMeetingIntelligence: boolean;
-  allowAnalytics: boolean;
-  allowEmbeddings: boolean;
-  allowStructuredExtraction: boolean;
-  allowRetainDerivedArtifacts: boolean;
-  allowModelTraining: boolean;
-  allowResearchPublication: boolean;
-}
-
-export interface IntelligenceCapabilityRequestItem {
-  id: SpeechCapabilityId;
-  version?: string;
-  config?: Record<string, unknown>;
-}
-
-export interface CapabilityExecutionRecord {
-  executionId: string;
-  jobId: string;
-  capabilityId: SpeechCapabilityId;
-  capabilityVersion: string;
-  workerPool: WorkerPoolId;
-  modelId: string;
-  modelVersion: string;
-  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'SKIPPED_DEPENDENCY';
-  configurationHash: string;
-  inputArtifactIds: string[];
-  outputArtifactIds: string[];
-  durationMs: number;
-  estimatedCostMinor: number;
-  actualCostMinor: number;
-  errorCode?: SpeechIntelligenceErrorCode;
-  errorSafeMessage?: string;
-  startedAtIso: string;
-  completedAtIso: string | null;
-}
-
-export interface IntelligenceJobRecord {
-  jobId: string;
-  organizationId: string;
-  projectId: string;
-  recordingId: string;
-  regionId: string;
-  status: IntelligenceJobLifecycleState;
-  stateHistory: Array<{ state: IntelligenceJobLifecycleState; timestampIso: string }>;
-  requestedCapabilities: IntelligenceCapabilityRequestItem[];
-  completedCapabilities: SpeechCapabilityId[];
-  failedCapabilities: Array<{
-    capabilityId: SpeechCapabilityId;
-    errorCode: SpeechIntelligenceErrorCode;
-    message: string;
-  }>;
-  executions: CapabilityExecutionRecord[];
-  outputArtifactIds: string[];
-  idempotencyKey: string | null;
-  totalReservedCostMinor: number;
-  totalActualCostMinor: number;
-  currency: 'USD';
-  createdAtIso: string;
-  startedAtIso: string | null;
-  completedAtIso: string | null;
-}
-
-// ── Diarization & Forced Alignment Contracts (Stage 11B) ─────────────────────
-
-export interface AnonymousSpeakerSummary {
-  speakerId: string; // Strictly anonymous local label e.g. speaker_1, speaker_2
-  firstSeenAtSec: number;
-  totalSpeakingSec: number;
-}
-
-export interface DiarizationSegment {
-  segmentId: string;
-  startSec: number;
-  endSec: number;
-  speakerId: string; // speaker_1 | speaker_2 | ... | UNKNOWN_SPEAKER
-  confidence: number | null; // Null when uncalibrated
-  overlap: boolean;
-  competingSpeakerIds: string[];
-  uncertain: boolean;
+export interface DiarizationSegmentItem {
+  readonly segmentId: string;
+  readonly speakerId: string;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly overlap: boolean;
+  readonly confidence: number | null;
 }
 
 export interface DiarizationResultPayload {
-  capability: 'speech.diarization';
-  status: 'completed';
-  recordingId: string;
-  biometricIdentityClaimed: false;
-  speakers: AnonymousSpeakerSummary[];
-  segments: DiarizationSegment[];
-  unassignedDurationSec: number;
-  provenance: {
-    modelId: string;
-    modelVersion: string;
-    adapterKind:
-      | 'LOCAL_CPU_ENERGY_CROSSTALK'
-      | 'TRANSCRIPT_SPEAKER_HINTS_ONLY'
-      | 'NO_MODEL_UNKNOWN_FALLBACK'
-      | 'LOCAL_CPU_ONNX_EMBEDDING_AHC';
+  readonly recordingId: string;
+  readonly biometricIdentityClaimed: false;
+  readonly speakers: readonly DiarizationSpeakerSummary[];
+  readonly segments: readonly DiarizationSegmentItem[];
+  readonly unassignedDurationSec: number;
+  readonly provenance: {
+    readonly modelId: string;
+    readonly modelVersion: string;
+    readonly adapterKind: 'LOCAL_CPU_ONNX_EMBEDDING_AHC';
   };
-}
-
-export interface AlignedWordItem {
-  wordId: string;
-  originalToken: string;
-  normalizedToken: string;
-  startSec: number | null;
-  endSec: number | null;
-  alignmentStatus: 'ALIGNED' | 'UNALIGNED';
-  confidence: number | null;
-  speakerId?: string;
-  sourceTranscriptVersion: number;
-  unalignedReason?: string;
 }
 
 export interface AlignmentResultPayload {
-  capability: 'speech.alignment';
-  status: 'completed';
-  recordingId: string;
-  sourceTranscriptArtifactId: string;
-  sourceTranscriptVersion: number;
-  alignedCount: number;
-  unalignedCount: number;
-  words: AlignedWordItem[];
-  provenance: { modelId: string; modelVersion: string; algorithm: 'CTC_VITERBI_OR_ENERGY_SNAP' };
-}
-
-// ── Translation & Subtitles Contracts (Stage 11C) ────────────────────────────
-
-export interface TranslatedSegmentItem {
-  sourceSegmentIds: string[];
-  sourceLanguage: 'fa' | 'en' | 'fa-en';
-  targetLanguage: 'fa' | 'en';
-  sourceText: string;
-  translatedText: string;
-  startSec: number;
-  endSec: number;
-  speakerId?: string;
-  preservedNumbers: string[];
-  negationPreserved: boolean;
-  translationModelVersion: string;
-  qualityStatus: 'LOCAL_RULE_VERIFIED' | 'EXTERNAL_MT_REQUIRED';
+  readonly alignedCount: number;
+  readonly unalignedCount: number;
+  readonly words: readonly {
+    readonly wordId: string;
+    readonly originalToken: string;
+    readonly alignmentStatus: 'ALIGNED' | 'UNALIGNED';
+    readonly startSec: number | null;
+    readonly endSec: number | null;
+    readonly unalignedReason: string | null;
+  }[];
 }
 
 export interface TranslationResultPayload {
-  capability: 'speech.translation';
-  mode: 'segment_aligned' | 'full_context';
-  sourceTranscriptArtifactId: string;
-  sourceTranscriptVersion: number;
-  targetLanguage: 'fa' | 'en';
-  adapterStatus: 'AVAILABLE_IN_G0_CPU' | 'BLOCKED_BY_EXTERNAL_DEPENDENCY';
-  segments: TranslatedSegmentItem[];
-  fullTranslatedText: string;
-  unmodifiedSourcePreserved: true;
-}
-
-export interface SubtitleCueItem {
-  cueIndex: number;
-  startSec: number;
-  endSec: number;
-  speakerLabel?: string;
-  primaryText: string;
-  translationText?: string;
-  cps: number;
-  lineCount: number;
+  readonly adapterStatus: string;
+  readonly sourcePreserved: true;
+  readonly segments: readonly {
+    readonly sourceText: string;
+    readonly translatedText: string;
+    readonly preservedNumbers: readonly string[];
+    readonly negationPreserved: boolean;
+  }[];
 }
 
 export interface SubtitleResultPayload {
-  capability: 'speech.subtitles';
-  format: 'srt' | 'vtt' | 'json' | 'txt';
-  level: 'sentence' | 'word';
-  cues: SubtitleCueItem[];
-  exports: Partial<Record<'srt' | 'vtt' | 'json' | 'txt', string>>;
-  validation: {
-    valid: boolean;
-    warnings: string[];
-    maxObservedCps: number;
-    hasNegativeTimestamps: boolean;
-    hasOverlaps: boolean;
-    logicalBidiOrderPreserved: true;
+  readonly exports: {
+    readonly srt: string;
+    readonly vtt: string;
+    readonly json: string;
+    readonly txt: string;
   };
-}
-
-// ── Meeting Intelligence, Analytics, Extraction & Search (Stages 11D–11E) ────
-
-export type EpistemicObservationClass =
-  | 'DIRECTLY_OBSERVED'
-  | 'MODEL_GENERATED_INTERPRETATION'
-  | 'LOW_CONFIDENCE_INFERENCE'
-  | 'UNAVAILABLE';
-
-export interface EvidenceReference {
-  segmentId: string;
-  startSec: number;
-  endSec: number;
-  excerpt: string;
-}
-
-export interface EvidenceLinkedStatement {
-  text: string;
-  observationClass: EpistemicObservationClass;
-  evidence: EvidenceReference[];
-  requiresHumanReview: boolean;
-}
-
-export interface ActionItemRecord {
-  description: string;
-  assigneeStatus: 'attributed' | 'unknown';
-  responsibleSpeakerId: string | null;
-  dueDateStatus: 'explicit' | 'ambiguous' | 'none';
-  dueDateRawText: string | null;
-  status: 'proposed' | 'confirmed' | 'uncertain';
-  evidence: EvidenceReference[];
-  requiresHumanReview: boolean;
 }
 
 export interface MeetingIntelligencePayload {
-  capability: 'speech.meeting_intelligence';
-  recordingId: string;
-  authoritativeRecord: false;
-  requiresCustomerReview: true;
-  promptInjectionAttemptsNeutralized: number;
-  summary: EvidenceLinkedStatement[];
-  keyTopics: string[];
-  decisions: EvidenceLinkedStatement[];
-  actionItems: ActionItemRecord[];
-  openQuestions: EvidenceLinkedStatement[];
-  unresolvedIssues: EvidenceLinkedStatement[];
-  namedEntities: Array<{ text: string; type: string; evidence: EvidenceReference[] }>;
-  hallucinationCheck: {
-    allClaimsSupportedByEvidence: boolean;
-    unsupportedStatementsRemoved: number;
-    citationCoverageRate: number;
+  readonly requiresCustomerReview: boolean;
+  readonly promptInjectionAttemptsNeutralized: number;
+  readonly hallucinationCheck: {
+    readonly unsupportedStatementsRemoved: number;
   };
-}
-
-export interface ConversationMetricDescriptor {
-  metricId: string;
-  label: string;
-  value: number | Record<string, number>;
-  unit: string;
-  definition: string;
-  calculationMethod: string;
-  inputArtifacts: string[];
-  validityStatus: 'VERIFIED' | 'HEURISTIC_OPERATIONAL_ONLY';
-  knownLimitations: string[];
-}
-
-export interface ConversationAnalyticsPayload {
-  capability: 'speech.conversation_analytics';
-  recordingId: string;
-  psychologicalOrBiometricInferencesAllowed: false;
-  metrics: ConversationMetricDescriptor[];
-  speakerMetrics: Array<{
-    speakerId: string;
-    speakingDurationSec: number;
-    turnCount: number;
-    averageTurnDurationSec: number;
-  }>;
-  totalDurationSec: number;
-  silenceDurationSec: number;
-  overlapDurationSec: number;
-  interruptionLikeOverlapHeuristicCount: number;
-  questionCount: number;
-  speechToSilenceRatio: number;
-  transcriptCompletenessRatio: number;
-}
-
-export interface ExtractedStructuredItem {
-  fieldType:
-    | 'DATE'
-    | 'TIME'
-    | 'NUMBER'
-    | 'CURRENCY'
-    | 'PRODUCT'
-    | 'PROJECT'
-    | 'LOCATION'
-    | 'TECH_TERM'
-    | 'CONTRACT_REF'
-    | 'COMMITMENT'
-    | 'QUESTION';
-  extractedValue: string | number | null;
-  originalTextSpan: string;
-  sourceSegmentIds: string[];
-  startSec: number;
-  endSec: number;
-  extractionModelVersion: string;
-  validationStatus: 'VALID' | 'AMBIGUOUS' | 'REQUIRES_REVIEW' | 'UNKNOWN';
-  reviewStatus: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED';
+  readonly summary: readonly {
+    readonly text: string;
+    readonly observationClass: string;
+    readonly evidence: readonly {
+      readonly segmentId: string;
+      readonly startSec: number;
+      readonly endSec: number;
+    }[];
+  }[];
+  readonly actionItems: readonly {
+    readonly description: string;
+    readonly assigneeStatus: string;
+    readonly responsibleSpeakerId: string | null;
+    readonly dueDateStatus: string;
+    readonly dueDateRawText: string | null;
+  }[];
 }
 
 export interface StructuredExtractionPayload {
-  capability: 'speech.structured_extraction';
-  recordingId: string;
-  items: ExtractedStructuredItem[];
-  ambiguousOrReviewCount: number;
+  readonly ambiguousOrReviewCount: number;
+  readonly items: readonly {
+    readonly fieldType: string;
+    readonly extractedValue: unknown;
+    readonly originalTextSpan: string;
+    readonly validationStatus: 'VALID' | 'NEEDS_REVIEW' | 'AMBIGUOUS';
+  }[];
+}
+
+export interface ConversationAnalyticsPayload {
+  readonly psychologicalOrBiometricInferencesAllowed: false;
+  readonly totalDurationSec: number;
+  readonly silenceDurationSec: number;
+  readonly overlapDurationSec: number;
+  readonly questionCount: number;
 }
 
 export interface SemanticSearchResultItem {
-  recordingId: string;
-  segmentId: string;
-  transcriptText: string;
-  startSec: number;
-  endSec: number;
-  speakerId?: string;
-  language: 'fa' | 'en' | 'fa-en';
-  similarityScore: number;
-  similarityNotice: 'RETRIEVAL_SCORE_NOT_FACTUAL_CONFIDENCE';
-  retrievalMethod: 'EXACT_SUBSTRING' | 'PHRASE' | 'SEMANTIC_EMBEDDING_LOCAL';
-  transcriptVersion: number;
-  organizationId: string;
-  projectId: string;
+  readonly recordingId: string;
+  readonly segmentId: string;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly transcriptText: string;
+  readonly retrievalMethod: string;
+  readonly similarityScore: number;
+  readonly similarityNotice: string;
 }
-
-// ── Real-Time Speech Intelligence Events (Stage 11F) ─────────────────────────
-
-export type RealtimeIntelligenceEventType =
-  | 'transcript.partial'
-  | 'transcript.final'
-  | 'speaker.detected'
-  | 'speaker.assignment.updated'
-  | 'translation.partial'
-  | 'translation.final'
-  | 'caption.updated'
-  | 'analytics.updated'
-  | 'capability.completed'
-  | 'capability.failed';
 
 export interface RealtimeIntelligenceEvent {
-  sessionId: string;
-  eventId: string;
-  sequenceNumber: number;
-  eventType: RealtimeIntelligenceEventType;
-  payloadVersion: '1.0';
-  startSample: number;
-  endSample: number;
-  startSec: number;
-  endSec: number;
-  sourceArtifactRef: string;
-  mutable: boolean;
-  payload: Record<string, unknown>;
-  createdAtIso: string;
-}
-
-// ── Enterprise Integrations (Stage 11G) ──────────────────────────────────────
-
-export type EnterpriseConnectorKind =
-  | 'OBJECT_STORAGE_S3'
-  | 'OBJECT_STORAGE_GCS'
-  | 'OBJECT_STORAGE_AZURE_BLOB'
-  | 'OBJECT_STORAGE_CUSTOMER_MANAGED'
-  | 'EVENT_KAFKA'
-  | 'EVENT_QUEUE'
-  | 'OIDC_SSO'
-  | 'SAML2_SSO'
-  | 'SCIM_PROVISIONING'
-  | 'KMS_CMEK';
-
-export interface EnterpriseConnectorRecord {
-  connectorId: string;
-  organizationId: string;
-  projectId: string;
-  kind: EnterpriseConnectorKind;
-  name: string;
-  configSummary: Record<string, string | boolean>;
-  status: 'ACTIVE_LOCAL_TEST_ADAPTER' | 'BLOCKED_BY_EXTERNAL_DEPENDENCY' | 'DISABLED';
-  isLiveProductionVerified: false;
-  blockerReason: string | null;
-  createdAtIso: string;
-  updatedAtIso: string;
+  readonly eventId: string;
+  readonly sequenceNumber: number;
+  readonly eventType: string;
+  readonly payload: Record<string, unknown>;
+  readonly timestampIso: string;
 }

@@ -1,15 +1,16 @@
 import React from 'react';
+import { AuditionSideDock, type AuditionDockTabId } from '../components/AuditionSideDock';
+import { DspControlRack } from '../components/DspControlRack';
 import { WaveformCanvas } from '../components/WaveformCanvas';
 import { TranscriptPanel } from '../components/TranscriptPanel';
 import { UnifiedEditorialInspector } from '../components/UnifiedEditorialInspector';
-import { AuditionSideDock, type AuditionDockTabId } from '../components/AuditionSideDock';
-import { DspControlRack } from '../components/DspControlRack';
-import { resolveLeftRailWidthClass } from './layoutUtils';
+
+export type MobileStudioPaneId = 'center' | 'suggestions' | 'files';
 
 export interface StudioMainWorkspaceProps {
   isFa: boolean;
-  mobileStudioPane: 'center' | 'suggestions' | 'files';
-  onChangeMobileStudioPane: (pane: 'center' | 'suggestions' | 'files') => void;
+  mobileStudioPane: MobileStudioPaneId;
+  onChangeMobileStudioPane: (pane: MobileStudioPaneId) => void;
   showSuggestionsPanel: boolean;
   showFilesPanel: boolean;
   inspectorOnFlexStart: boolean;
@@ -32,7 +33,6 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
   showFilesPanel,
   inspectorOnFlexStart,
   leftRailCollapsed,
-  sideDockTab,
   onStartSplitSashDrag,
   onResetTrackHeight,
   inspectorProps,
@@ -41,114 +41,144 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
   sideDockProps,
   dspRackProps,
 }) => {
-  return (
-    <>
-      {/* Mobile/Tablet Compact Pane Switcher */}
-      <div className="flex lg:hidden items-center px-3 py-1.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface)]">
-        <div className="avp-segmented w-full">
-          {(
-            [
-              { id: 'center', label: isFa ? 'تایملاین و متن' : 'Timeline & Text' },
-              { id: 'suggestions', label: isFa ? 'پیشنهادها' : 'Suggestions' },
-              { id: 'files', label: isFa ? 'فایل‌ها و افکت' : 'Files & DSP' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              data-testid={`mobile-pane-${tab.id}`}
-              onClick={() => onChangeMobileStudioPane(tab.id)}
-              aria-pressed={mobileStudioPane === tab.id}
-              className="avp-segmented-item flex-1 min-h-[44px]"
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+  const showDesktopSideDock = showFilesPanel;
+  const showDesktopInspector = showSuggestionsPanel;
+
+  const inspectorNode = showDesktopInspector ? (
+    <aside
+      aria-label={isFa ? 'پنل پیشنهادهای تدوین' : 'Editorial Inspector'}
+      className={`${
+        mobileStudioPane === 'suggestions' ? 'flex' : 'hidden lg:flex'
+      } flex-col min-h-0 w-full lg:w-[320px] xl:w-[360px] shrink-0 border-[var(--avp-border)] bg-[var(--avp-surface)] ${
+        inspectorOnFlexStart ? 'lg:border-e' : 'lg:border-s'
+      }`}
+    >
+      <UnifiedEditorialInspector {...inspectorProps} />
+    </aside>
+  ) : null;
+
+  const sideDockNode = showDesktopSideDock ? (
+    <div
+      className={`${
+        mobileStudioPane === 'files' ? 'flex' : 'hidden lg:flex'
+      } flex-col min-h-0 shrink-0 ${leftRailCollapsed ? 'w-full lg:w-auto' : 'w-full lg:w-[272px]'}`}
+    >
+      <AuditionSideDock
+        {...sideDockProps}
+        dspRackNode={<DspControlRack {...dspRackProps} />}
+      />
+    </div>
+  ) : null;
+
+  const centerWorkbench = (
+    <section
+      aria-label={isFa ? 'محیط ویرایش صوت و متن' : 'Waveform and Transcript Workbench'}
+      className={`${
+        mobileStudioPane === 'center' ? 'flex' : 'hidden lg:flex'
+      } flex-1 min-w-0 min-h-0 flex-col bg-[var(--avp-bg)]`}
+    >
+      <div className="shrink-0">
+        <WaveformCanvas {...waveformProps} />
       </div>
 
-      {/* Full-Bleed Native Desktop 3-Pane Split Workspace (Hairline 1px Dividers) */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        {/* Unified AI & Editorial Inspector */}
-        {showSuggestionsPanel && (
-          <div
-            className={`lg:w-[272px] xl:w-[348px] shrink-0 min-w-0 lg:h-full ${
-              inspectorOnFlexStart
-                ? 'lg:order-1 lg:border-e'
-                : 'lg:order-3 lg:border-s'
-            } border-[var(--avp-border)] bg-[var(--avp-surface)] ${
-              mobileStudioPane === 'suggestions'
-                ? 'flex flex-col'
-                : 'hidden lg:flex lg:flex-col'
-            }`}
-          >
-            <UnifiedEditorialInspector {...inspectorProps} />
-          </div>
-        )}
+      {/* Horizontal Split Sash between Waveform and Transcript */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        tabIndex={0}
+        title={
+          isFa
+            ? 'بکشید برای تغییر ارتفاع موج صوتی (دوبار کلیک برای بازنشانی)'
+            : 'Drag to resize waveform height (double-click to reset)'
+        }
+        onMouseDown={onStartSplitSashDrag}
+        onDoubleClick={onResetTrackHeight}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onResetTrackHeight();
+          }
+        }}
+        className="h-2 shrink-0 bg-[var(--avp-surface-shell)] border-y border-[var(--avp-border)] hover:bg-[var(--avp-accent-soft)] cursor-row-resize flex items-center justify-center transition-colors"
+      >
+        <span className="w-10 h-0.5 rounded-full bg-[var(--avp-border)]" />
+      </div>
 
-        {/* Center Dominant: Locked Split Container -> Audio Timeline + 6px Split Sash + Editorial Transcript */}
-        <div
-          className={`flex-1 min-w-0 lg:order-2 lg:h-full lg:overflow-hidden bg-[var(--avp-surface)] ${
-            mobileStudioPane === 'center' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
+      <div className="flex-1 min-h-0 flex flex-col">
+        <TranscriptPanel {...transcriptProps} />
+      </div>
+    </section>
+  );
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col w-full">
+      {/* Compact Mobile / Tablet Pane Switcher */}
+      <div
+        role="tablist"
+        aria-label={isFa ? 'تغییر نمای استودیو در صفحه‌کوچک' : 'Mobile studio pane switcher'}
+        className="flex lg:hidden items-center gap-1 px-3 py-1.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] shrink-0"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobileStudioPane === 'center'}
+          onClick={() => onChangeMobileStudioPane('center')}
+          className={`flex-1 min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+            mobileStudioPane === 'center'
+              ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] border border-[var(--avp-accent)]/35'
+              : 'text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)]'
           }`}
         >
-          <WaveformCanvas {...waveformProps} />
-
-          {/* 6px Interactive Horizontal Split Sash */}
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label={isFa ? 'تغییر ارتفاع تایملاین و بوم متن' : 'Resize timeline and transcript split'}
-            data-testid="center-split-sash"
-            onMouseDown={onStartSplitSashDrag}
-            onDoubleClick={onResetTrackHeight}
-            title={
-              isFa
-                ? 'کشیدن برای تنظیم نسبت تایملاین و متن (دابل‌کلیک: بازنشانی به 30/70)'
-                : 'Drag to resize timeline/transcript split (Double-click: reset 30/70)'
-            }
-            className="hidden lg:flex avp-split-sash"
+          {isFa ? 'موج و متن' : 'Waveform & Script'}
+        </button>
+        {showSuggestionsPanel && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileStudioPane === 'suggestions'}
+            onClick={() => onChangeMobileStudioPane('suggestions')}
+            className={`flex-1 min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              mobileStudioPane === 'suggestions'
+                ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] border border-[var(--avp-accent)]/35'
+                : 'text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)]'
+            }`}
           >
-            <span className="avp-split-sash-pill" />
-          </div>
-
-          <TranscriptPanel {...transcriptProps} />
-        </div>
-
-        {/* Collapsible & Adaptive Files / DSP Effects / History Rail */}
+            {isFa ? 'پیشنهادها و EDL' : 'Suggestions & EDL'}
+          </button>
+        )}
         {showFilesPanel && (
-          <div
-            className={`${
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileStudioPane === 'files'}
+            onClick={() => onChangeMobileStudioPane('files')}
+            className={`flex-1 min-h-[38px] rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
               mobileStudioPane === 'files'
-                ? 'w-full flex flex-col'
-                : `${resolveLeftRailWidthClass(leftRailCollapsed, sideDockTab)} hidden lg:flex lg:flex-col`
-            } shrink-0 min-w-0 lg:h-full ${
-              inspectorOnFlexStart
-                ? 'lg:order-3 lg:border-s'
-                : 'lg:order-1 lg:border-e'
-            } border-t lg:border-t-0 border-[var(--avp-border)] bg-[var(--avp-surface)] transition-[width] duration-150`}
+                ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] border border-[var(--avp-accent)]/35'
+                : 'text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)]'
+            }`}
           >
-            <AuditionSideDock
-              {...sideDockProps}
-              collapsed={mobileStudioPane === 'files' ? false : sideDockProps.collapsed}
-              onToggleCollapse={() => {
-                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                  onChangeMobileStudioPane(mobileStudioPane === 'files' ? 'center' : 'files');
-                } else {
-                  sideDockProps.onToggleCollapse?.();
-                }
-              }}
-              onDockTabChange={(tab) => {
-                sideDockProps.onDockTabChange?.(tab);
-                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                  onChangeMobileStudioPane('files');
-                }
-              }}
-              dspRackNode={<DspControlRack {...dspRackProps} />}
-            />
-          </div>
+            {isFa ? 'فایل‌ها و افکت‌ها' : 'Files & DSP'}
+          </button>
         )}
       </div>
-    </>
+
+      {/* Desktop Edge-to-Edge Split Pane */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        {inspectorOnFlexStart ? (
+          <>
+            {inspectorNode}
+            {centerWorkbench}
+            {sideDockNode}
+          </>
+        ) : (
+          <>
+            {sideDockNode}
+            {centerWorkbench}
+            {inspectorNode}
+          </>
+        )}
+      </div>
+    </div>
   );
 };

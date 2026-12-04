@@ -791,9 +791,10 @@ export default function App() {
               message: `موتور شهاب (${status.modelId}) متصل و آماده اجرا است.`,
             });
           }
-        } else if (probe.errorFa) {
-          setStatusNotice(probe.errorFa);
         }
+        // Initial runtime discovery is background health state, not an action
+        // result. The SHAHAB status widget already renders OFFLINE when the
+        // local companion is absent; do not overwrite unrelated Studio notices.
       })
       .catch(() => {
         if (!cancelled) {
@@ -841,7 +842,9 @@ export default function App() {
       const status = probe.status;
       shahabRuntimeStatusRef.current = status;
       setShahabRuntimeStatus(status);
-      if (!status && probe.errorFa) {
+      // Background health polling must not overwrite an active edit/render
+      // notice. Explicit spinner-driven probes may surface their own failure.
+      if (!status && probe.errorFa && showSpinner) {
         setStatusNotice(probe.errorFa);
       }
       if (status?.available) {

@@ -1,6 +1,6 @@
 # AudioCode Cloudflare Backend Worker
 
-Status: full Worker source is deployed and smoke-verified in isolated Staging (`audiocode-backend-staging` → Staging D1); not deployed to Production. Registration/login remain fail-closed until the original Ed25519 key pair, key ID, and key version are recovered and provisioned.
+Status: full Worker source is deployed and smoke-verified in isolated Staging (`audiocode-backend-staging` → Staging D1); not deployed to Production. A dedicated Staging Ed25519 key pair is provisioned and its internal match, registration/login, JWT signature verification, and authenticated `/auth/me` are runtime-verified. Compatibility with the Desktop trusted Root key and the original Production signing key remains unverified; the Staging key must not be used as a Production trust root.
 
 ## Implemented in this increment
 
@@ -21,9 +21,11 @@ Status: full Worker source is deployed and smoke-verified in isolated Staging (`
 - Device-seat enforcement, oldest-device eviction, seat upsert, and lease insertion execute in one D1 `batch()` transaction. Paid offline entitlement ends at the subscription's `current_period_end`, matching the existing PostgreSQL implementation; `offline_grace_hours` does not truncate already-paid access.
 - The lease envelope preserves the exact legacy field set and signing input: base64(JSON payload) signed as UTF-8 bytes, with both base64 and hex signature representations.
 
-## Required bindings and secrets before publication
+## Production publication requirements (not Staging)
 
-D1 binding DB points to audiocode-db (existing Production database ID: 44565b91-1f85-4e6c-8e58-227dc82ced47).
+The following bindings and signing material describe a future Production publication only; they are not the active Staging configuration. Staging uses `audiocode-staging-db` (`bdfee758-d69a-4242-99bf-c27b283396b6`) and a Staging-specific Ed25519 key pair. Desktop Trust Root compatibility for that Staging key remains unverified.
+
+Production D1 binding `DB` must point to `audiocode-db` (existing Production database ID: 44565b91-1f85-4e6c-8e58-227dc82ced47).
 
 The Wrangler configuration declares the `AUTH_RATE_LIMITER` binding (10 checks per 60 seconds per route/IP key). The binding is approximate and location-local, intended as abuse mitigation rather than strict quota enforcement. The Worker fails closed with 503 if the binding is unavailable.
 
@@ -101,3 +103,8 @@ GitHub Actions run `46293546534`, attempt 2, passed the live HTTP smoke:
 - D1 `users` count after the smoke remained zero.
 
 The first smoke attempt had reached a stale older Worker version and failed; version 4 was uploaded from the exact compiled bundle and the rerun passed. The full frontend Worker is still not deployed because GitHub Actions has no `CLOUDFLARE_API_TOKEN`; frontend Wrangler dry-run and asset build passed, but no live browser-to-backend request exists yet.
+
+
+## Live Staging verification — 2026-12-03
+
+Backend version 9 is active. The five secret names listed above are configured in Cloudflare; secret values are not read or logged. The runtime public-key endpoint reports a Staging key ID/version and invokes `signingKeys()`, which derives the public key from the private key and timing-safely compares it with the configured public key. A GitHub Actions smoke test passed health/D1, registration, login, JWT signature verification, and authenticated `/auth/me`. A temporary synthetic test account was deleted immediately after the run; all Staging D1 application-table counts returned to zero. See `../STAGING.md` for the run ID and complete evidence.

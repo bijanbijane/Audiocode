@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_SHAHAB_ZIPFORMER_MODEL_DIR,
@@ -8,12 +9,18 @@ import {
   ShahabZipformerRuntimeError,
   projectBpeEmissionsToTimedWords,
 } from './ShahabZipformerAsrRuntime';
-import type { ShahabDecodedHypothesis } from './ShahabZipformerEngine';
+import {
+  SHAHABFrozenModelAdapter,
+  type ShahabDecodedHypothesis,
+} from './ShahabZipformerEngine';
 import {
   encodeMonoFloat32To16kWavBytes,
+  isValidShahabRuntimeStatusResponse,
+  isValidShahabTranscribeResponse,
   mapShahabResponseToPersianWordTokens,
 } from '../asr-core/ShahabLocalHttpClient';
 import { SmartAudioEditPipeline } from '../workflow/SmartAudioEditPipeline';
+import { createShahabSdkEngine } from './sdk/ShahabSdk';
 
 function buildDecodedHypothesis(overrides: Partial<ShahabDecodedHypothesis> = {}): ShahabDecodedHypothesis {
   return {
@@ -90,6 +97,68 @@ test('1. encodeMonoFloat32To16kWavBytes resamples 48kHz to valid 16kHz mono PCM1
   assert.equal(view.getUint16(34, true), 16); // 16-bit PCM
 });
 
+test('HTTP DTO runtime validation rejects malformed status and 2xx transcript bodies', () => {
+  assert.equal(isValidShahabRuntimeStatusResponse({
+    available: true,
+    modelLoaded: false,
+    engine: 'SHAHAB_ZIPFORMER_TRANSDUCER',
+    modelId: 'persian-zipformer-transducer',
+    modelVersion: '1.0.0',
+    runtime: 'shahab-zipformer-onnx-cpu',
+    offlineOnlyEnforced: true,
+    missingFiles: [],
+    sampleAudioAvailable: false,
+    activeJobCount: 0,
+  }), true);
+  assert.equal(isValidShahabRuntimeStatusResponse({ available: 'yes' }), false);
+  assert.equal(isValidShahabTranscribeResponse({
+    ok: true,
+    transcript: {
+      schemaVersion: 'avp.transcript.v1',
+      transcriptVersion: 'tr-1',
+      sourceAudioId: 'source-1',
+      sourceAudioHash: 'a'.repeat(64),
+      sampleRate: 16000,
+      totalSourceSamples: 1600,
+      language: 'fa',
+      modelId: 'persian-zipformer-transducer',
+      modelVersion: '1.0.0',
+      runtime: 'shahab-zipformer-onnx-cpu',
+      rawText: 'سلام',
+      normalizedText: 'سلام',
+      tokens: [{
+        tokenId: 'token-1',
+        rawText: 'سلام',
+        normalizedText: 'سلام',
+        startSample: 0,
+        endSample: 1600,
+        startSec: 0,
+        endSec: 0.1,
+        confidence: null,
+        timestampGranularity: 'SEGMENT_ESTIMATED',
+      }],
+      timestampGranularity: 'SEGMENT',
+      realTimeFactor: 1,
+      processingTimeMs: 100,
+      offlineVerified: true,
+    },
+    metrics: {
+      modelId: 'persian-zipformer-transducer',
+      upstreamModelId: 'ramin-mahmoodi/persian-zipformer-asr',
+      runtime: 'shahab-zipformer-onnx-cpu',
+      durationSec: 0.1,
+      processingTimeMs: 100,
+      realTimeFactor: 1,
+      tokenCount: 1,
+      offlineVerified: true,
+    },
+  }), true);
+  assert.equal(isValidShahabTranscribeResponse({
+    ok: true,
+    transcript: { schemaVersion: 'avp.transcript.v1', tokens: [{ confidence: NaN }] },
+  }), false);
+});
+
 test('2. Missing model directory reports unavailable and fails with MODEL_NOT_AVAILABLE', async () => {
   const missingDir = path.resolve(process.cwd(), 'models/__nonexistent_shahab_dir__');
   const runtime = new ShahabZipformerAsrRuntime({ modelDir: missingDir });
@@ -109,6 +178,331 @@ test('2. Missing model directory reports unavailable and fails with MODEL_NOT_AV
     (err: unknown) =>
       err instanceof ShahabZipformerRuntimeError && err.code === 'MODEL_NOT_AVAILABLE',
   );
+});
+
+test('Zipformer runtime synchronous unload does not report completion before async disposal finishes', () => {
+  const runtime = new ShahabZipformerAsrRuntime({
+    modelDir: path.resolve(process.cwd(), 'models/__nonexistent_shahab_dir__'),
+  });
+  const result = runtime.unload();
+  assert.equal(result.unloaded, false);
+  assert.ok(result.rssMb > 0);
+});
+
+test('Zipformer repeated initialization reuses one adapter and repeated disposal releases it once', async () => {
+  const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-runtime-reuse-'));
+  for (const name of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) {
+    fs.writeFileSync(path.join(modelDir, name), 'model');
+  }
+  const runtime = new ShahabZipformerAsrRuntime({ modelDir });
+  const originalInitializeRuntime = SHAHABFrozenModelAdapter.prototype.initializeRuntime;
+  const originalDispose = SHAHABFrozenModelAdapter.prototype.dispose;
+  let initializeCalls = 0;
+  let disposeCalls = 0;
+  SHAHABFrozenModelAdapter.prototype.initializeRuntime = async () => {
+    initializeCalls++;
+  };
+  SHAHABFrozenModelAdapter.prototype.dispose = async () => {
+    disposeCalls++;
+  };
+  const ensureReady = Reflect.get(runtime, 'ensureAdapterReady') as () => Promise<unknown>;
+
+  try {
+    const first = await ensureReady.call(runtime);
+    const second = await ensureReady.call(runtime);
+    assert.equal(first, second);
+    assert.equal(initializeCalls, 1);
+    await runtime.dispose();
+    await runtime.dispose();
+    assert.equal(disposeCalls, 1);
+    assert.equal(Reflect.get(runtime, 'adapter'), null);
+    assert.equal(Reflect.get(runtime, 'loadedFilesSignature'), null);
+  } finally {
+    SHAHABFrozenModelAdapter.prototype.initializeRuntime = originalInitializeRuntime;
+    SHAHABFrozenModelAdapter.prototype.dispose = originalDispose;
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  }
+});
+
+test('Zipformer failed initialization preserves both initialization and disposal failures', async () => {
+  const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-runtime-init-failure-'));
+  for (const name of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) {
+    fs.writeFileSync(path.join(modelDir, name), 'model');
+  }
+  const runtime = new ShahabZipformerAsrRuntime({ modelDir });
+  const originalInitializeRuntime = SHAHABFrozenModelAdapter.prototype.initializeRuntime;
+  const originalDispose = SHAHABFrozenModelAdapter.prototype.dispose;
+  SHAHABFrozenModelAdapter.prototype.initializeRuntime = async () => {
+    throw new Error('initialization failed');
+  };
+  SHAHABFrozenModelAdapter.prototype.dispose = async () => {
+    throw new Error('disposal failed');
+  };
+  const ensureReady = Reflect.get(runtime, 'ensureAdapterReady') as () => Promise<unknown>;
+
+  try {
+    await assert.rejects(ensureReady.call(runtime), (error: unknown) =>
+      error instanceof AggregateError &&
+      error.errors.some((cause) => cause instanceof Error && cause.message === 'initialization failed') &&
+      error.errors.some((cause) => cause instanceof Error && cause.message === 'disposal failed'),
+    );
+    assert.equal(Reflect.get(runtime, 'adapter'), null);
+    assert.equal(Reflect.get(runtime, 'loadedFilesSignature'), null);
+  } finally {
+    SHAHABFrozenModelAdapter.prototype.initializeRuntime = originalInitializeRuntime;
+    SHAHABFrozenModelAdapter.prototype.dispose = originalDispose;
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  }
+});
+
+test('Zipformer stale-model replacement invalidates the adapter even when disposal rejects', async () => {
+  const modelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-stale-model-'));
+  for (const name of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) {
+    fs.writeFileSync(path.join(modelDir, name), 'model');
+  }
+  const runtime = new ShahabZipformerAsrRuntime({ modelDir });
+  const adapter = { dispose: async () => { throw new Error('release failed'); } };
+  Reflect.set(runtime, 'adapter', adapter);
+  Reflect.set(runtime, 'loadedFilesSignature', 'stale-signature');
+  const ensureReady = Reflect.get(runtime, 'ensureAdapterReady') as () => Promise<unknown>;
+
+  try {
+    await assert.rejects(ensureReady.call(runtime), /release failed/);
+    assert.equal(Reflect.get(runtime, 'adapter'), null);
+    assert.equal(Reflect.get(runtime, 'loadedFilesSignature'), null);
+  } finally {
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  }
+});
+
+test('Zipformer missing-model handling invalidates the adapter before propagating disposal failure', async () => {
+  const runtime = new ShahabZipformerAsrRuntime({
+    modelDir: path.resolve(process.cwd(), 'models/__missing_after_load__'),
+  });
+  const adapter = { dispose: async () => { throw new Error('release failed'); } };
+  Reflect.set(runtime, 'adapter', adapter);
+  Reflect.set(runtime, 'loadedFilesSignature', 'previous-signature');
+  const ensureReady = Reflect.get(runtime, 'ensureAdapterReady') as () => Promise<unknown>;
+
+  await assert.rejects(ensureReady.call(runtime), /release failed/);
+  assert.equal(Reflect.get(runtime, 'adapter'), null);
+  assert.equal(Reflect.get(runtime, 'loadedFilesSignature'), null);
+});
+
+test('Zipformer unload propagates disposal failures, clears ownership, and repeated disposal is safe', async () => {
+  const runtime = new ShahabZipformerAsrRuntime({
+    modelDir: path.resolve(process.cwd(), 'models/__missing_after_load__'),
+  });
+  let disposeCalls = 0;
+  const adapter = {
+    dispose: async () => {
+      disposeCalls++;
+      throw new Error('release failed');
+    },
+  };
+  Reflect.set(runtime, 'adapter', adapter);
+  Reflect.set(runtime, 'loadedFilesSignature', 'loaded-signature');
+
+  await assert.rejects(runtime.unloadAsync(), /release failed/);
+  assert.equal(Reflect.get(runtime, 'adapter'), null);
+  assert.equal(Reflect.get(runtime, 'loadedFilesSignature'), null);
+  const secondUnload = await runtime.unloadAsync();
+  assert.equal(secondUnload.unloaded, false);
+  assert.ok(secondUnload.rssMb > 0);
+  await runtime.dispose();
+  await runtime.dispose();
+  assert.equal(disposeCalls, 1);
+});
+
+test('Server composition root keeps Sherpa as the smart-edit default and Zipformer explicit/experimental', () => {
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const routerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/workflow/SmartAudioEditHttpRouter.ts'),
+    'utf8',
+  );
+  assert.match(serverSrc, /new ShahabZipformerAsrRuntime/);
+  assert.doesNotMatch(serverSrc, /useExperimentalZipformer\s*:\s*true/);
+  assert.match(routerSrc, /Koochik\/Sherpa remains the production Engine 01 default/);
+  assert.match(routerSrc, /useExperimentalZipformer === true/);
+});
+
+test('SDK initialization is single-owner and failure cleanup owns adapter disposal', () => {
+  const sdkSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/shahab/sdk/ShahabSdk.ts'),
+    'utf8',
+  );
+  assert.match(sdkSrc, /initializationPromise/);
+  assert.match(sdkSrc, /await adapter\.dispose\(\)\.catch/);
+  assert.match(sdkSrc, /if \(this\.initializationPromise\)/);
+});
+
+test('SDK concurrent initialization shares one in-flight lifecycle', async () => {
+  const sdk = createShahabSdkEngine({
+    modelDir: path.resolve(process.cwd(), 'models/__nonexistent_sdk_model_dir__'),
+  });
+  const first = sdk.initialize();
+  const second = sdk.initialize();
+  await assert.rejects(first, (err: unknown) =>
+    err instanceof Error && err.message.includes('Required model artifact'),
+  );
+  await assert.rejects(second, (err: unknown) =>
+    err instanceof Error && err.message.includes('Required model artifact'),
+  );
+  await sdk.dispose();
+});
+
+test('SDK rejects symlink-backed file audio and idempotency-key payload reuse conflicts', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-sdk-security-'));
+  const realFile = path.join(tmpDir, 'audio.wav');
+  const linkFile = path.join(tmpDir, 'linked.wav');
+  fs.writeFileSync(realFile, Buffer.from(encodeMonoFloat32To16kWavBytes(new Float32Array(1600), 16000)));
+  fs.symlinkSync(realFile, linkFile);
+  const sdk = createShahabSdkEngine({
+    modelDir: path.resolve(process.cwd(), 'models/__nonexistent_sdk_model_dir__'),
+    authorizedWorkspaceRoot: tmpDir,
+  });
+  await assert.rejects(
+    () =>
+      sdk.submitTranscription({
+        apiVersion: '1.0.0',
+        requestId: 'req-file',
+        idempotencyKey: 'idem-file',
+        executionMode: 'LOCAL',
+        audioSource: {
+          sourceKind: 'FILE_BACKED_WAV',
+          sourceId: 'source-file',
+          sampleRateHz: 16000,
+          channels: 1,
+          sampleFormat: 'WAV_BYTES',
+          endianness: 'LITTLE_ENDIAN',
+          frameCount: 1600,
+          timelineOriginSec: 0,
+          timestampModel: 'ZERO_BASED_SOURCE_RELATIVE',
+          endOfStream: true,
+          ownershipPolicy: 'COPIED_ON_INGEST_IMMUTABLE',
+          filePath: linkFile,
+        },
+        authorization: {
+          tenantOrProjectId: 'proj-security',
+          callerIdentity: 'security-test',
+          explicitCloudConsent: false,
+        },
+      }),
+    (err: unknown) => err instanceof Error && err.message.includes('Symlinked'),
+  );
+  const wavA = Buffer.from(encodeMonoFloat32To16kWavBytes(new Float32Array(1600).fill(0.1), 16000));
+  const wavB = Buffer.from(encodeMonoFloat32To16kWavBytes(new Float32Array(1600).fill(0.2), 16000));
+  const baseRequest = {
+    apiVersion: '1.0.0',
+    requestId: 'req-idem',
+    idempotencyKey: 'idem-audio',
+    executionMode: 'LOCAL' as const,
+    authorization: {
+      tenantOrProjectId: 'proj-security',
+      callerIdentity: 'security-test',
+      explicitCloudConsent: false,
+    },
+  };
+  await sdk.submitTranscription({
+    ...baseRequest,
+    audioSource: {
+      sourceKind: 'WAV_BYTE_BUFFER',
+      sourceId: 'source-a',
+      sampleRateHz: 16000,
+      channels: 1,
+      sampleFormat: 'WAV_BYTES',
+      endianness: 'LITTLE_ENDIAN',
+      frameCount: 1600,
+      timelineOriginSec: 0,
+      timestampModel: 'ZERO_BASED_SOURCE_RELATIVE',
+      endOfStream: true,
+      ownershipPolicy: 'COPIED_ON_INGEST_IMMUTABLE',
+      wavBytes: new Uint8Array(wavA),
+    },
+  });
+  await assert.rejects(
+    () =>
+      sdk.submitTranscription({
+        ...baseRequest,
+        requestId: 'req-idem-b',
+        audioSource: {
+          sourceKind: 'WAV_BYTE_BUFFER',
+          sourceId: 'source-b',
+          sampleRateHz: 16000,
+          channels: 1,
+          sampleFormat: 'WAV_BYTES',
+          endianness: 'LITTLE_ENDIAN',
+          frameCount: 1600,
+          timelineOriginSec: 0,
+          timestampModel: 'ZERO_BASED_SOURCE_RELATIVE',
+          endOfStream: true,
+          ownershipPolicy: 'COPIED_ON_INGEST_IMMUTABLE',
+          wavBytes: new Uint8Array(wavB),
+        },
+      }),
+    (err: unknown) => err instanceof Error && err.message.includes('Idempotency key'),
+  );
+  await sdk.dispose();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('SDK verifies the opened regular file, rejects symlinked parents and escapes, and safely reads without O_NOFOLLOW', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-sdk-fd-confinement-'));
+  const actualDir = path.join(tmpDir, 'actual');
+  const linkedDir = path.join(tmpDir, 'linked');
+  const audioPath = path.join(actualDir, 'audio.wav');
+  const replacementPath = path.join(actualDir, 'replacement.wav');
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-sdk-outside-'));
+  const outsidePath = path.join(outsideDir, 'outside.wav');
+  fs.mkdirSync(actualDir);
+  fs.symlinkSync(actualDir, linkedDir, 'dir');
+  fs.writeFileSync(audioPath, 'authorized-audio');
+  fs.writeFileSync(replacementPath, 'replacement-audio');
+  fs.writeFileSync(outsidePath, 'outside-audio');
+  const sdk = createShahabSdkEngine({
+    modelDir: path.resolve(process.cwd(), 'models/__nonexistent_sdk_model_dir__'),
+    authorizedWorkspaceRoot: tmpDir,
+    maxPayloadBytes: 64,
+  });
+  const readConfinedWavFile = Reflect.get(sdk, 'readConfinedWavFile') as (
+    filePath: string,
+    noFollowFlag?: number,
+  ) => Buffer;
+  const read = (filePath: string, noFollowFlag?: number) =>
+    readConfinedWavFile.call(sdk, filePath, noFollowFlag);
+
+  try {
+    assert.throws(() => read(path.join(linkedDir, 'audio.wav')), /Symlinked audio paths/);
+    assert.throws(() => read(outsidePath), /outside the authorized workspace/);
+    assert.throws(() => read(actualDir), /regular file/);
+
+    // Zero simulates a platform without O_NOFOLLOW; descriptor path and inode checks still apply.
+    assert.deepEqual(read(audioPath, 0), Buffer.from('authorized-audio'));
+
+    const originalOpenSync = fs.openSync;
+    let replaced = false;
+    try {
+      fs.openSync = ((targetPath: fs.PathLike, flags: fs.OpenMode, mode?: number) => {
+        if (!replaced && targetPath.toString() === audioPath) {
+          replaced = true;
+          fs.renameSync(replacementPath, audioPath);
+        }
+        return originalOpenSync(targetPath, flags, mode);
+      }) as typeof fs.openSync;
+      assert.throws(
+        () => read(audioPath, 0),
+        /Opened audio file could not be verified/,
+        'A path replacement between stat and open must not change the opened payload.',
+      );
+      assert.equal(replaced, true);
+    } finally {
+      fs.openSync = originalOpenSync;
+    }
+  } finally {
+    await sdk.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
 });
 
 test(

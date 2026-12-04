@@ -64,7 +64,10 @@ import { SmartAudioEditJobManager } from '../workflow/SmartAudioEditJobManager';
 import { SmartAudioEditPipeline } from '../workflow/SmartAudioEditPipeline';
 import type { ShahabAsrEngine } from '../workflow/SmartAudioEditContracts';
 import { LocalCompanionService } from '../host-bridge/companion/LocalCompanionService';
-import { COMPANION_IPC_PROTOCOL_VERSION } from '../host-bridge/companion/CompanionIpcBridge';
+import {
+  COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
+} from '../host-bridge/companion/CompanionIpcBridge';
 import { CANONICAL_CONTRACT_VERSION } from '../processing-engine/capabilities/CanonicalCapabilityContracts';
 import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../asr-core/AsrContractVersion';
 import { CEP_TRANSCRIPT_SCHEMA_VERSION } from '../host-bridge/companion/CepTranscriptDto';
@@ -114,6 +117,41 @@ function freshNonceHeaders(nowMs = Date.now()): Record<string, string> {
   return {
     'X-Request-Nonce': `n_${crypto.randomBytes(12).toString('hex')}`,
     'X-Request-Timestamp': String(nowMs),
+  };
+}
+
+function createSignedCepHandshakePayload(): Record<string, string | number> {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const handshakeNonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const publicKeySpkiFingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId: 'adobe-audition',
+    hostVersion: '24.0',
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: AVAPARDAZ_ASR_CONTRACT_VERSION,
+    expectedCepTranscriptSchemaVersion: CEP_TRANSCRIPT_SCHEMA_VERSION,
+    handshakeNonce,
+    timestampMs,
+    publicKeySpkiFingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'adobe-audition',
+    host_version: '24.0',
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+    expected_cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
+    public_key_spki: spki.toString('base64'),
+    signature: signature.toString('base64'),
+    handshake_nonce: handshakeNonce,
+    timestamp_ms: timestampMs,
   };
 }
 
@@ -694,16 +732,7 @@ test('Phase 1A.1 (Local Session & Companion Abuse): Blocks DNS rebinding even in
         Origin: 'null',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
-        host_id: 'adobe-audition',
-        host_version: '24.0',
-        panel_version: '1.0.0',
-        host_adapter_version: '1.0.0',
-        expected_contract_version: CANONICAL_CONTRACT_VERSION,
-        expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
-        expected_cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
-      }),
+      body: JSON.stringify(createSignedCepHandshakePayload()),
     });
     assert.equal(cepNullOrigin.status, 200);
     assert.equal(cepNullOrigin.json.compatible, true);

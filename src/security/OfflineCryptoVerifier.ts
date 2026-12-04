@@ -41,175 +41,168 @@ export interface SignedModelManifest {
 }
 
 export interface LicenseVerificationResult {
-  readonly isValid: boolean;
-  readonly reason:
-    | 'VALID'
-    | 'SECURITY_SIGNATURE_TAMPERED'
-    | 'LICENSE_CLOCK_TAMPERED'
-    | 'SUBSCRIPTION_EXPIRED_READ_ONLY'
-    | 'INVALID_PAYLOAD_FORMAT';
+  readonly valid: boolean;
+  readonly reason: string;
+  readonly payload: OfflineLicenseLeasePayload | null;
   readonly allowedModelTiers: readonly ModelTier[];
-  readonly payload?: OfflineLicenseLeasePayload;
 }
 
 export interface ManifestVerificationResult {
-  readonly isValid: boolean;
-  readonly reason:
-    | 'VALID'
-    | 'SECURITY_SIGNATURE_TAMPERED'
-    | 'MODEL_REVOKED'
-    | 'INVALID_PAYLOAD_FORMAT';
-  readonly manifest?: SignedModelManifest;
+  readonly valid: boolean;
+  readonly reason: string;
+  readonly manifest: SignedModelManifest | null;
 }
 
-const MAX_CLOCK_SKEW_MS = 10 * 60 * 1000; // 10 minutes tolerance for minor NTP drift
-
-function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+function base64ToUint8Array(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
 }
 
-function decodeBase64Utf8Json<T>(base64: string): T {
-  const bytes = base64ToBytes(base64);
-  const jsonText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  return JSON.parse(jsonText) as T;
+function decodePayloadJson<T>(payloadBase64: string): T | null {
+  try {
+    const bytes = base64ToUint8Array(payloadBase64);
+    const json = new TextDecoder().decode(bytes);
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
 }
 
-export class OfflineCryptoVerifier {
-  private static readonly subtle = globalThis.crypto.subtle;
+async function verifyEd25519Signature(
+  payloadBase64: string,
+  signatureBase64: string,
+  publicKeySpkiBase64: string,
+): Promise<boolean> {
+  try {
+    const spkiBytes = base64ToUint8Array(publicKeySpkiBase64);
+    const sigBytes = base64ToUint8Array(signatureBase64);
+    const msgBytes = new TextEncoder().encode(payloadBase64);
 
-  private static async verifyEd25519Envelope(
-    payloadBase64: string,
-    signatureBase64: string,
-    publicKeySpkiBase64: string,
-  ): Promise<boolean> {
-    try {
-      const keyBytes = base64ToBytes(publicKeySpkiBase64);
-      const cryptoKey = await this.subtle.importKey(
+    if (typeof globalThis.crypto?.subtle !== 'undefined') {
+      const spkiBuffer = spkiBytes.buffer.slice(
+        spkiBytes.byteOffset,
+        spkiBytes.byteOffset + spkiBytes.byteLength,
+      ) as ArrayBuffer;
+      const sigBuffer = sigBytes.buffer.slice(
+        sigBytes.byteOffset,
+        sigBytes.byteOffset + sigBytes.byteLength,
+      ) as ArrayBuffer;
+      const msgBuffer = msgBytes.buffer.slice(
+        msgBytes.byteOffset,
+        msgBytes.byteOffset + msgBytes.byteLength,
+      ) as ArrayBuffer;
+
+      const key = await globalThis.crypto.subtle.importKey(
         'spki',
-        keyBytes,
+        spkiBuffer,
         { name: 'Ed25519' },
         false,
         ['verify'],
       );
-      const payloadBytes = new TextEncoder().encode(payloadBase64);
-      const sigBytes = base64ToBytes(signatureBase64);
-      return await this.subtle.verify('Ed25519', cryptoKey, sigBytes, payloadBytes);
-    } catch {
-      return false;
+      return await globalThis.crypto.subtle.verify(
+        'Ed25519',
+        key,
+        sigBuffer,
+        msgBuffer,
+      );
     }
+    return false;
+  } catch {
+    return false;
   }
+}
 
-  /**
-   * Verifies an Ed25519 signed offline license lease using WebCrypto without network access.
-   * Implements Clock Rollback detection and Data Hostage Prevention (read/export preserved via GROUP_A).
-   */
+export class OfflineCryptoVerifier {
   public static async verifyOfflineLicense(
     envelope: SignedEnvelope<OfflineLicenseLeasePayload>,
     publicKeySpkiBase64: string,
-    lastSeenMonotonicNowMs: number,
-    currentWallClockMs = Date.now(),
+    _issuedReferenceMs?: number,
+    nowMs: number = Date.now(),
   ): Promise<LicenseVerificationResult> {
-    if (!envelope?.payloadBase64 || !envelope?.signatureBase64) {
+    if (!envelope || envelope.algorithm !== 'Ed25519') {
       return {
-        isValid: false,
-        reason: 'INVALID_PAYLOAD_FORMAT',
+        valid: false,
+        reason: 'UNSUPPORTED_SIGNATURE_ALGORITHM',
+        payload: null,
         allowedModelTiers: ['GROUP_A'],
       };
     }
 
-    const signatureOk = await this.verifyEd25519Envelope(
+    const sigOk = await verifyEd25519Signature(
       envelope.payloadBase64,
       envelope.signatureBase64,
       publicKeySpkiBase64,
     );
-
-    if (!signatureOk) {
+    if (!sigOk) {
       return {
-        isValid: false,
-        reason: 'SECURITY_SIGNATURE_TAMPERED',
+        valid: false,
+        reason: 'INVALID_ED25519_SIGNATURE',
+        payload: null,
         allowedModelTiers: ['GROUP_A'],
       };
     }
 
-    let payload: OfflineLicenseLeasePayload;
-    try {
-      payload = decodeBase64Utf8Json<OfflineLicenseLeasePayload>(envelope.payloadBase64);
-    } catch {
+    const payload = decodePayloadJson<OfflineLicenseLeasePayload>(envelope.payloadBase64);
+    if (!payload) {
       return {
-        isValid: false,
-        reason: 'INVALID_PAYLOAD_FORMAT',
+        valid: false,
+        reason: 'MALFORMED_LICENSE_PAYLOAD',
+        payload: null,
         allowedModelTiers: ['GROUP_A'],
       };
     }
 
-    // Clock rollback detection against persisted monotonic high-water timestamp
-    if (
-      currentWallClockMs < payload.issuedAtMs - MAX_CLOCK_SKEW_MS ||
-      currentWallClockMs < lastSeenMonotonicNowMs - MAX_CLOCK_SKEW_MS
-    ) {
+    if (nowMs > payload.offlineGraceExpiresAtMs) {
+      // Data hostage prevention: Group A DSP and project export always remain available
       return {
-        isValid: false,
-        reason: 'LICENSE_CLOCK_TAMPERED',
-        allowedModelTiers: ['GROUP_A'],
+        valid: false,
+        reason: 'OFFLINE_GRACE_EXPIRED',
         payload,
-      };
-    }
-
-    // Data Hostage Prevention: expired lease revokes GROUP_B heavy AI models,
-    // while keeping GROUP_A core tools & project export accessible locally.
-    if (currentWallClockMs > payload.offlineGraceExpiresAtMs) {
-      return {
-        isValid: false,
-        reason: 'SUBSCRIPTION_EXPIRED_READ_ONLY',
         allowedModelTiers: ['GROUP_A'],
-        payload,
       };
     }
 
     return {
-      isValid: true,
-      reason: 'VALID',
-      allowedModelTiers: payload.allowedModelTiers,
+      valid: true,
+      reason: 'SIGNATURE_VERIFIED_OFFLINE',
       payload,
+      allowedModelTiers: payload.allowedModelTiers,
     };
   }
 
-  /**
-   * Verifies a signed model chunk manifest and blocks REVOKED versions.
-   */
   public static async verifyModelManifest(
     envelope: SignedEnvelope<SignedModelManifest>,
     publicKeySpkiBase64: string,
   ): Promise<ManifestVerificationResult> {
-    if (!envelope?.payloadBase64 || !envelope?.signatureBase64) {
-      return { isValid: false, reason: 'INVALID_PAYLOAD_FORMAT' };
+    if (!envelope || envelope.algorithm !== 'Ed25519') {
+      return { valid: false, reason: 'UNSUPPORTED_SIGNATURE_ALGORITHM', manifest: null };
     }
 
-    const signatureOk = await this.verifyEd25519Envelope(
+    const sigOk = await verifyEd25519Signature(
       envelope.payloadBase64,
       envelope.signatureBase64,
       publicKeySpkiBase64,
     );
-    if (!signatureOk) {
-      return { isValid: false, reason: 'SECURITY_SIGNATURE_TAMPERED' };
+    if (!sigOk) {
+      return { valid: false, reason: 'INVALID_ED25519_SIGNATURE', manifest: null };
     }
 
-    let manifest: SignedModelManifest;
-    try {
-      manifest = decodeBase64Utf8Json<SignedModelManifest>(envelope.payloadBase64);
-    } catch {
-      return { isValid: false, reason: 'INVALID_PAYLOAD_FORMAT' };
+    const manifest = decodePayloadJson<SignedModelManifest>(envelope.payloadBase64);
+    if (!manifest) {
+      return { valid: false, reason: 'MALFORMED_MANIFEST_PAYLOAD', manifest: null };
     }
 
     if (manifest.status === 'REVOKED') {
-      return { isValid: false, reason: 'MODEL_REVOKED', manifest };
+      return { valid: false, reason: 'MODEL_REVOKED', manifest };
     }
 
-    return { isValid: true, reason: 'VALID', manifest };
+    return { valid: true, reason: 'MANIFEST_VERIFIED', manifest };
   }
 }

@@ -17,6 +17,7 @@
  */
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -39,6 +40,65 @@ import {
   formatSrtTimestamp,
   formatVttTimestamp,
 } from '../../../utils/subtitleExporter';
+import {
+  CompanionIpcBridge,
+  COMPANION_IPC_PROTOCOL_VERSION,
+  buildCompanionHandshakeCanonicalMessage,
+} from '../CompanionIpcBridge';
+import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
+import { AVAPARDAZ_ASR_CONTRACT_VERSION } from '../../../asr-core/AsrContractVersion';
+import { CEP_TRANSCRIPT_SCHEMA_VERSION } from '../CepTranscriptDto';
+import {
+  isValidCompanionHealthResponse,
+  isValidCompanionJobStatus,
+  CompanionWebCryptographicIdentity,
+} from '../CompanionWebClient';
+
+function createV2Handshake(hostId: 'cli-test' | 'adobe-audition' = 'cli-test', overrides: Record<string, unknown> = {}) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+  });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }) as Buffer;
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const hostVersion = hostId === 'adobe-audition' ? '24.0' : 'test-1.0.0';
+  const fingerprint = crypto.createHash('sha256').update(spki).digest('hex');
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId,
+    hostVersion,
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: hostId === 'adobe-audition' ? AVAPARDAZ_ASR_CONTRACT_VERSION : '',
+    expectedCepTranscriptSchemaVersion: hostId === 'adobe-audition' ? CEP_TRANSCRIPT_SCHEMA_VERSION : '',
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = crypto.sign('sha256', canonical, { key: privateKey, dsaEncoding: 'ieee-p1363' });
+  return {
+    privateKey,
+    publicKey,
+    spki,
+    request: {
+      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+      host_id: hostId,
+      host_version: hostVersion,
+      panel_version: '1.0.0',
+      host_adapter_version: '1.0.0',
+      expected_contract_version: CANONICAL_CONTRACT_VERSION,
+      ...(hostId === 'adobe-audition' ? {
+        expected_asr_contract_version: AVAPARDAZ_ASR_CONTRACT_VERSION,
+        expected_cep_transcript_schema_version: CEP_TRANSCRIPT_SCHEMA_VERSION,
+      } : {}),
+      public_key_spki: spki.toString('base64'),
+      signature: signature.toString('base64'),
+      handshake_nonce: nonce,
+      timestamp_ms: timestampMs,
+      ...overrides,
+    },
+  };
+}
 
 // ── 1. Subtitle & Transcript Export Tests (Persian RTL + Mixed LTR + Honest Timestamps) ──
 test('exportTranscript produces valid UTF-8 TXT, SRT, VTT, JSON with Persian RTL & no fabricated words', () => {
@@ -94,6 +154,384 @@ test('exportTranscript produces valid UTF-8 TXT, SRT, VTT, JSON with Persian RTL
 });
 
 // ── 2. Long-Audio Streaming Pipeline Stress Tests (10s, 1m, 10m, 30m, 60m) ──
+test('Companion health and job 2xx responses require validated runtime shapes', () => {
+  assert.equal(isValidCompanionHealthResponse({
+    service: 'avapardaz-local-companion',
+    serviceVersion: '1.0.0',
+    ipcProtocolVersion: '1.0.0',
+    offlineOnlyEnforced: true,
+    cloudUploadDisabled: true,
+    runtime: {
+      runtimeName: 'sherpa-onnx-cpu',
+      available: true,
+      cpuThreads: 4,
+      activeModelId: 'test-model',
+      installedModels: [],
+      processRssMb: 100,
+    },
+    activeJobs: 0,
+  }), true);
+  assert.equal(isValidCompanionHealthResponse({ service: 'missing-fields' }), false);
+  assert.equal(isValidCompanionJobStatus({
+    jobId: 'job-1',
+    status: 'RUNNING',
+    progressPct: 50,
+    currentChunk: 1,
+    totalChunks: 2,
+    elapsedMs: 100,
+  }), true);
+  assert.equal(isValidCompanionJobStatus({
+    jobId: 'job-1',
+    status: 'RUNNING',
+    progressPct: Infinity,
+  }), false);
+});
+
+test('Companion job snapshots survive a fresh instance and interrupted work is marked failed', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-job-restart-'));
+  try {
+    const jobStateDir = path.join(tmpDir, 'jobs');
+    fs.mkdirSync(jobStateDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(jobStateDir, 'jobs.json'), JSON.stringify({
+      schemaVersion: '1.0.0',
+      updatedAtIso: new Date().toISOString(),
+      jobs: [{
+        schemaVersion: '1.0.0',
+        ownerId: 'session-owner',
+        projectId: 'companion-local',
+        record: {
+          jobId: 'job_restart',
+          status: 'RUNNING',
+          modelId: 'test-model',
+          languageHint: 'fa',
+          sourceName: 'source.wav',
+          progressPct: 20,
+          currentChunk: 1,
+          totalChunks: 2,
+          createdAtIso: new Date().toISOString(),
+          updatedAtIso: new Date().toISOString(),
+          elapsedMs: 100,
+          partialText: '',
+          result: null,
+          errorCode: null,
+          errorMessage: null,
+        },
+      }],
+    }), { mode: 0o600 });
+    const service = new LocalCompanionService({
+      jobStateDir,
+      transferStagingDir: path.join(tmpDir, 'transfers'),
+    });
+    const recovered = service.getJob('job_restart', 'session-owner');
+    assert.ok(recovered);
+    assert.equal(recovered.status, 'FAILED');
+    assert.equal(recovered.errorCode, 'PROCESS_INTERRUPTED');
+    const foreign = service.getJob('job_restart', 'different-owner');
+    assert.equal(foreign, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Companion IPC rejects malformed payloads, content-conflicts, and live nonce replay', () => {
+  const bridge = new CompanionIpcBridge({ maxSessions: 16, sessionTtlMs: 30 * 60 * 1000 });
+  const handshake = bridge.handshake(createV2Handshake().request as never, '127.0.0.1');
+  assert.equal(handshake.statusCode, 200);
+  assert.ok(handshake.body.session_id);
+  assert.ok(handshake.body.session_token);
+
+  const malformed = bridge.validateCommandPayload('JOB_STATUS', {});
+  assert.equal(malformed.ok, false);
+  const submitValid = bridge.validateCommandPayload('JOB_SUBMIT', {
+    transferId: 'transfer-1',
+  });
+  assert.equal(submitValid.ok, true);
+  const submitConflict = bridge.validateCommandPayload('JOB_SUBMIT', {
+    transferId: 'transfer-1',
+    ownerId: 'forged-owner',
+  });
+  assert.equal(submitConflict.ok, false);
+
+  const envelope = (requestId: string, nonce: string, payload: unknown) => ({
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    session_id: handshake.body.session_id!,
+    nonce,
+    timestamp_ms: Date.now(),
+    request_id: requestId,
+    execution_mode: 'web-client',
+    command: 'JOB_STATUS',
+    payload,
+  });
+  const first = bridge.verifyAuthorizedIpcCall({
+    remoteAddress: '127.0.0.1',
+    bearerToken: handshake.body.session_token!,
+    envelope: envelope('request-1', 'nonce-1', { jobId: 'job-1' }),
+  });
+  assert.equal(first.ok, true);
+  const replay = bridge.verifyAuthorizedIpcCall({
+    remoteAddress: '127.0.0.1',
+    bearerToken: handshake.body.session_token!,
+    envelope: envelope('request-1', 'nonce-2', { jobId: 'job-2' }),
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.code, 'IPC_DUPLICATE_REQUEST_ID');
+  const nonceReplay = bridge.verifyAuthorizedIpcCall({
+    remoteAddress: '127.0.0.1',
+    bearerToken: handshake.body.session_token!,
+    envelope: envelope('request-2', 'nonce-1', { jobId: 'job-3' }),
+  });
+  assert.equal(nonceReplay.ok, false);
+  assert.equal(nonceReplay.code, 'IPC_NONCE_REPLAY');
+});
+
+test('Companion Web identities are independent and remain stable for session renewal', async () => {
+  const first = new CompanionWebCryptographicIdentity();
+  const second = new CompanionWebCryptographicIdentity();
+  const params = {
+    hostId: 'cli-test',
+    hostVersion: 'web-1.0.0',
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: '',
+    expectedCepTranscriptSchemaVersion: '',
+  };
+  const firstHandshake = await first.signHandshake(params);
+  const firstRenewal = await first.signHandshake(params);
+  const secondHandshake = await second.signHandshake(params);
+  assert.equal(firstHandshake.publicKeySpki, firstRenewal.publicKeySpki);
+  assert.notEqual(firstHandshake.publicKeySpki, secondHandshake.publicKeySpki);
+  assert.equal(firstHandshake.signature.length, 88);
+  assert.equal(firstHandshake.handshakeNonce.length, 43);
+  assert.equal(Buffer.from(firstHandshake.signature, 'base64').length, 64);
+});
+
+test('Companion IPC v2 accepts real P-256 identity and rejects invalid or replayed handshakes', () => {
+  const bridge = new CompanionIpcBridge({
+    handshakeReplayCapacity: 16,
+    handshakeReplayTtlMs: 60_000,
+  });
+  const first = createV2Handshake();
+  const accepted = bridge.handshake(first.request as never, '127.0.0.1');
+  assert.equal(accepted.statusCode, 200);
+
+  const replay = bridge.handshake(first.request as never, '127.0.0.1');
+  assert.equal(replay.statusCode, 409);
+
+  const invalidSignature = {
+    ...first.request,
+    handshake_nonce: crypto.randomBytes(32).toString('base64url'),
+    timestamp_ms: Date.now(),
+  };
+  invalidSignature.signature = Buffer.alloc(64).toString('base64');
+  const invalid = bridge.handshake(invalidSignature as never, '127.0.0.1');
+  assert.equal(invalid.statusCode, 401);
+
+  const expired = createV2Handshake('cli-test', { timestamp_ms: Date.now() - 61_000 });
+  const expiredRejected = bridge.handshake(expired.request as never, '127.0.0.1');
+  assert.equal(expiredRejected.statusCode, 401);
+
+  const secondKey = createV2Handshake();
+  const second = bridge.handshake(secondKey.request as never, '127.0.0.1');
+  assert.equal(second.statusCode, 200);
+  assert.notEqual(
+    bridge.verifyAuthorizedIpcCall({
+      remoteAddress: '127.0.0.1',
+      bearerToken: accepted.body.session_token,
+      envelope: {
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+        session_id: accepted.body.session_id,
+        nonce: crypto.randomUUID(),
+        timestamp_ms: Date.now(),
+        execution_mode: 'web-client',
+        command: 'CAPABILITY_LIST',
+        payload: {},
+      },
+    }).ownerId,
+    bridge.verifyAuthorizedIpcCall({
+      remoteAddress: '127.0.0.1',
+      bearerToken: second.body.session_token,
+      envelope: {
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+        session_id: second.body.session_id,
+        nonce: crypto.randomUUID(),
+        timestamp_ms: Date.now(),
+        execution_mode: 'web-client',
+        command: 'CAPABILITY_LIST',
+        payload: {},
+      },
+    }).ownerId,
+  );
+});
+
+test('Companion IPC v2 accepts a Web Crypto P-256 signature in Node production verification', async () => {
+  const pair = await crypto.webcrypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign', 'verify'],
+  ) as CryptoKeyPair;
+  const spki = new Uint8Array(await crypto.webcrypto.subtle.exportKey('spki', pair.publicKey));
+  const fingerprint = crypto.createHash('sha256').update(Buffer.from(spki)).digest('hex');
+  const nonce = crypto.randomBytes(32).toString('base64url');
+  const timestampMs = Date.now();
+  const canonical = buildCompanionHandshakeCanonicalMessage({
+    hostId: 'cli-test',
+    hostVersion: 'test-1.0.0',
+    panelVersion: '1.0.0',
+    hostAdapterVersion: '1.0.0',
+    expectedContractVersion: CANONICAL_CONTRACT_VERSION,
+    expectedAsrContractVersion: '',
+    expectedCepTranscriptSchemaVersion: '',
+    handshakeNonce: nonce,
+    timestampMs,
+    publicKeySpkiFingerprint: fingerprint,
+  });
+  const signature = new Uint8Array(await crypto.webcrypto.subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    pair.privateKey,
+    canonical,
+  ));
+  assert.equal(signature.length, 64);
+  const bridge = new CompanionIpcBridge();
+  const accepted = bridge.handshake({
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'cli-test',
+    host_version: 'test-1.0.0',
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    public_key_spki: Buffer.from(spki).toString('base64'),
+    signature: Buffer.from(signature).toString('base64'),
+    handshake_nonce: nonce,
+    timestamp_ms: timestampMs,
+  } as never, '127.0.0.1');
+  assert.equal(accepted.statusCode, 200);
+
+  const modified = bridge.handshake({
+    ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
+    host_id: 'cli-test',
+    host_version: 'test-1.0.1',
+    panel_version: '1.0.0',
+    host_adapter_version: '1.0.0',
+    expected_contract_version: CANONICAL_CONTRACT_VERSION,
+    public_key_spki: Buffer.from(spki).toString('base64'),
+    signature: Buffer.from(signature).toString('base64'),
+    handshake_nonce: crypto.randomBytes(32).toString('base64url'),
+    timestamp_ms: Date.now(),
+  } as never, '127.0.0.1');
+  assert.equal(modified.statusCode, 401);
+});
+
+test('Companion IPC v2 replay cache is bounded and invalid signatures do not reserve nonce entries', () => {
+  const bridge = new CompanionIpcBridge({
+    handshakeReplayCapacity: 16,
+    handshakeReplayTtlMs: 60_000,
+  });
+  const valid = createV2Handshake();
+  const invalidNonce = valid.request.handshake_nonce;
+  const invalid = bridge.handshake({
+    ...valid.request,
+    signature: Buffer.alloc(64).toString('base64'),
+  } as never, '127.0.0.1');
+  assert.equal(invalid.statusCode, 401);
+  assert.equal(
+    bridge.handshake(valid.request as never, '127.0.0.1').statusCode,
+    200,
+  );
+
+  for (let i = 0; i < 15; i++) {
+    const handshake = createV2Handshake();
+    assert.equal(bridge.handshake(handshake.request as never, '127.0.0.1').statusCode, 200);
+  }
+  const cacheFull = bridge.handshake(createV2Handshake().request as never, '127.0.0.1');
+  assert.equal(cacheFull.statusCode, 409);
+  void invalidNonce;
+});
+
+test('Local audio file validation rejects symlinks and traversal', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-symlink-test-'));
+  const realFile = path.join(tmpDir, 'real.wav');
+  const linkFile = path.join(tmpDir, 'linked.wav');
+  const directoryPath = path.join(tmpDir, 'directory.wav');
+  fs.writeFileSync(realFile, Buffer.alloc(44));
+  fs.symlinkSync(realFile, linkFile);
+  fs.mkdirSync(directoryPath);
+  try {
+    assert.equal(validateLocalAudioFilePath(linkFile).ok, false);
+    assert.equal(validateLocalAudioFilePath(path.join(tmpDir, '..', 'secret.wav')).ok, false);
+    assert.equal(validateLocalAudioFilePath(directoryPath).code, 'NOT_A_REGULAR_FILE');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Companion snapshots a validated open audio file before downstream path-based ingestion', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-source-snapshot-'));
+  const sourcePath = path.join(tmpDir, 'source.wav');
+  const stablePath = path.join(tmpDir, 'stable.wav');
+  const original = Buffer.alloc(1024 * 1024, 0x41);
+  const replacement = Buffer.alloc(original.length, 0x42);
+  fs.writeFileSync(sourcePath, original);
+  fs.writeFileSync(stablePath, original);
+
+  const consumedBytes: Buffer[] = [];
+  const fakeEngine = {
+    getStatus: () => ({ available: true }),
+    selectModel: () => ({ modelId: 'test-model' }),
+    transcribe: async (request: { readonly audioFilePath?: string }) => {
+      assert.ok(request.audioFilePath);
+      consumedBytes.push(fs.readFileSync(request.audioFilePath));
+      throw new Error('test inference stop');
+    },
+  } as unknown as import('../../../asr-core/LocalSherpaNeuralEngine').LocalSherpaNeuralEngine;
+
+  const service = new LocalCompanionService({
+    neuralEngine: fakeEngine,
+    jobStateDir: path.join(tmpDir, 'jobs'),
+    transferStagingDir: path.join(tmpDir, 'staging'),
+  });
+  try {
+    const stableSubmission = service.submitTranscriptionJob({
+      ownerId: 'test-owner',
+      filePath: stablePath,
+      modelId: 'test-model',
+    });
+    assert.ok(stableSubmission.job);
+    let stableJob = service.getJob(stableSubmission.job.jobId, 'test-owner');
+    for (let attempt = 0; attempt < 100 && stableJob?.status === 'RUNNING'; attempt++) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      stableJob = service.getJob(stableSubmission.job.jobId, 'test-owner');
+    }
+    assert.equal(stableJob?.status, 'FAILED');
+    assert.deepEqual(consumedBytes[0], original);
+
+    const submitted = service.submitTranscriptionJob({
+      ownerId: 'test-owner',
+      filePath: sourcePath,
+      modelId: 'test-model',
+    });
+    assert.equal(submitted.ok, true);
+    assert.ok(submitted.job);
+
+    fs.unlinkSync(sourcePath);
+    fs.writeFileSync(sourcePath, replacement);
+
+    let completedJob = service.getJob(submitted.job.jobId, 'test-owner');
+    for (let attempt = 0; attempt < 100 && completedJob?.status === 'RUNNING'; attempt++) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      completedJob = service.getJob(submitted.job.jobId, 'test-owner');
+    }
+    assert.notEqual(completedJob?.status, 'RUNNING');
+    if (consumedBytes[1]) {
+      assert.deepEqual(consumedBytes[1], original);
+    } else {
+      assert.equal(completedJob?.status, 'FAILED');
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('deduplicateChunkOverlap removes duplicated Persian/English seam tokens without mutating text', () => {
   const prev = ['بیشتر', 'دوران', 'زندگی', 'این', 'خانواده'];
   const { appendedWords, removedCount } = deduplicateChunkOverlap(
@@ -226,7 +664,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: 'fake',
         nonce: 'n1',
         timestamp_ms: Date.now(),
@@ -240,14 +678,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
     const hsResp = await fetch(`${baseUrl}/handshake`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
-        host_id: 'cli-test',
-        host_version: 'test-1.0.0',
-        panel_version: '1.0.0',
-        host_adapter_version: '1.0.0',
-        expected_contract_version: '2.0.0',
-      }),
+      body: JSON.stringify(createV2Handshake().request),
     });
     assert.equal(hsResp.status, 200);
     const hs = (await hsResp.json()) as {
@@ -260,7 +691,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
 
     // E. Nonce replay attack rejected with 409
     const replayPayload = JSON.stringify({
-      ipc_protocol_version: '1.0.0',
+      ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
       session_id: hs.session_id,
       nonce: 'fixed-replay-nonce-001',
       timestamp_ms: Date.now(),
@@ -289,7 +720,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
           session_id: hs.session_id,
           nonce: 'nonce-sample-wav-001',
           timestamp_ms: Date.now(),
@@ -314,7 +745,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: hs.session_id,
         nonce: 'nonce-trav-001',
         timestamp_ms: Date.now(),
@@ -331,7 +762,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
           session_id: hs.session_id,
           nonce: 'nonce-real-fa-001',
           timestamp_ms: Date.now(),
@@ -354,7 +785,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
           body: JSON.stringify({
-            ipc_protocol_version: '1.0.0',
+            ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
             session_id: hs.session_id,
             nonce: `nonce-poll-${attempt}`,
             timestamp_ms: Date.now(),
@@ -377,7 +808,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
           session_id: hs.session_id,
           nonce: 'nonce-corrupt-001',
           timestamp_ms: Date.now(),
@@ -399,7 +830,7 @@ test('Red-Team: Live Companion HTTP server enforces HMAC auth, nonce replay, Ori
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
           body: JSON.stringify({
-            ipc_protocol_version: '1.0.0',
+            ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
             session_id: hs.session_id,
             nonce: `nonce-corrupt-poll-${i}`,
             timestamp_ms: Date.now(),
@@ -546,14 +977,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
         'X-Forwarded-Host': 'ais-dev-preview.run.app',
         Origin: 'https://ais-dev-preview.run.app',
       },
-      body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
-        host_id: 'cli-test',
-        host_version: 'web-1.0.0',
-        panel_version: '1.0.0',
-        host_adapter_version: '1.0.0',
-        expected_contract_version: '2.0.0',
-      }),
+      body: JSON.stringify(createV2Handshake().request),
     });
     assert.equal(previewHs.status, 200);
     const hs = (await previewHs.json()) as { compatible: boolean; session_id: string; session_token: string };
@@ -563,14 +987,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
     const secondHsResp = await fetch(`${baseUrl}/handshake`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
-        host_id: 'cli-test',
-        host_version: 'web-1.0.0',
-        panel_version: '1.0.0',
-        host_adapter_version: '1.0.0',
-        expected_contract_version: '2.0.0',
-      }),
+      body: JSON.stringify(createV2Handshake().request),
     });
     assert.equal(secondHsResp.status, 200);
     const secondHs = (await secondHsResp.json()) as { compatible: boolean; session_id: string; session_token: string };
@@ -580,7 +997,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: hs.session_id,
         nonce: 'owner-upload-init',
         timestamp_ms: Date.now(),
@@ -596,7 +1013,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secondHs.session_token}` },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: secondHs.session_id,
         nonce: 'owner-upload-foreign-append',
         timestamp_ms: Date.now(),
@@ -615,7 +1032,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secondHs.session_token}` },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: secondHs.session_id,
         nonce: 'owner-upload-foreign-abort',
         timestamp_ms: Date.now(),
@@ -629,7 +1046,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: hs.session_id,
         nonce: 'owner-upload-owner-append',
         timestamp_ms: Date.now(),
@@ -646,7 +1063,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
       body: JSON.stringify({
-        ipc_protocol_version: '1.0.0',
+        ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
         session_id: hs.session_id,
         nonce: 'owner-upload-owner-abort',
         timestamp_ms: Date.now(),
@@ -675,7 +1092,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
           session_id: hs.session_id,
           nonce: 'chunk-init-1',
           timestamp_ms: Date.now(),
@@ -694,7 +1111,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
           body: JSON.stringify({
-            ipc_protocol_version: '1.0.0',
+            ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
             session_id: hs.session_id,
             nonce: `chunk-part-${i}`,
             timestamp_ms: Date.now(),
@@ -714,7 +1131,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
         body: JSON.stringify({
-          ipc_protocol_version: '1.0.0',
+          ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
           session_id: hs.session_id,
           nonce: 'chunk-submit-1',
           timestamp_ms: Date.now(),
@@ -737,7 +1154,7 @@ test('Chunked Companion upload and same-origin reverse-proxy guard work securely
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${hs.session_token}` },
           body: JSON.stringify({
-            ipc_protocol_version: '1.0.0',
+            ipc_protocol_version: COMPANION_IPC_PROTOCOL_VERSION,
             session_id: hs.session_id,
             nonce: `chunk-poll-${attempt}`,
             timestamp_ms: Date.now(),

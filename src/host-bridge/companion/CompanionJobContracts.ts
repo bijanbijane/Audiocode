@@ -1,11 +1,6 @@
 import type { LocalNeuralTranscriptionResult } from '../../asr-core/LocalSherpaNeuralEngine';
 
-export type CompanionJobState =
-  | 'QUEUED'
-  | 'RUNNING'
-  | 'COMPLETED'
-  | 'CANCELLED'
-  | 'FAILED';
+export type CompanionJobState = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
 
 export interface CompanionSourceIdentity {
   readonly documentId?: string;
@@ -19,7 +14,7 @@ export interface CompanionSourceIdentity {
 export interface CompanionJobRecord {
   readonly jobId: string;
   readonly status: CompanionJobState;
-  readonly modelId: string | null;
+  readonly modelId: string;
   readonly languageHint: 'fa' | 'en' | 'fa-en' | 'auto';
   readonly sourceName: string;
   readonly sourceIdentity?: CompanionSourceIdentity;

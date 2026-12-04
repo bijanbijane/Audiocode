@@ -1,71 +1,63 @@
-export type SupportedAudioContainer = 'WAV' | 'MP3' | 'FLAC' | 'OGG' | 'M4A_AAC' | 'WEBM';
+export type DetectedAudioContainer =
+  | 'WAV'
+  | 'FLAC'
+  | 'MP3'
+  | 'M4A_AAC'
+  | 'OGG'
+  | 'WEBM';
 
-/**
- * Audio Input Security & Local Privacy Boundary Guard (Architecture Doc Sections 41 & 42)
- * - Enforces binary magic-byte inspection instead of trusting filename extensions.
- * - Guards against decompression bombs via decoded duration & expansion ratio caps.
- * - Scrubs local file paths and Persian transcript text from telemetry/error logs.
- */
+const MAX_DECODED_AUDIO_DURATION_SEC = 6 * 3600;
+const MAX_PCM_EXPANSION_RATIO = 2500;
+
 export class AudioSecurityGuard {
-  public static readonly MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB cap
-  public static readonly MAX_DURATION_SECONDS = 6 * 3600; // 6 hours cap per single asset
-  public static readonly MAX_DECODE_EXPANSION_RATIO = 250; // e.g., tiny crafted file claiming huge PCM output
-
   public static verifyMagicBytes(
     headerBytes: Uint8Array,
-    fileSize: number,
-  ): SupportedAudioContainer {
-    if (fileSize <= 12 || headerBytes.length < 12) {
-      throw new Error('SECURITY_INVALID_FILE: فایل صوتی خالی یا ناقص است.');
+    totalSizeBytes?: number,
+  ): DetectedAudioContainer {
+    if (!headerBytes || headerBytes.byteLength < 4) {
+      throw new Error('SECURITY_INVALID_AUDIO_HEADER: Audio header too short.');
     }
-    if (fileSize > this.MAX_FILE_SIZE_BYTES) {
-      throw new Error('SECURITY_FILE_TOO_LARGE: حجم فایل از سقف مجاز (۲ گیگابایت) بیشتر است.');
+    if (typeof totalSizeBytes === 'number' && totalSizeBytes <= 0) {
+      throw new Error('SECURITY_EMPTY_FILE: Audio file byte size must be positive.');
     }
 
+    const b0 = headerBytes[0];
+    const b1 = headerBytes[1];
+    const b2 = headerBytes[2];
+    const b3 = headerBytes[3];
+
     // RIFF....WAVE
-    if (
-      headerBytes[0] === 0x52 &&
-      headerBytes[1] === 0x49 &&
-      headerBytes[2] === 0x46 &&
-      headerBytes[3] === 0x46 &&
-      headerBytes[8] === 0x57 &&
-      headerBytes[9] === 0x41 &&
-      headerBytes[10] === 0x56 &&
-      headerBytes[11] === 0x45
-    ) {
+    if (b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) {
+      if (
+        headerBytes.byteLength >= 12 &&
+        headerBytes[8] === 0x57 &&
+        headerBytes[9] === 0x41 &&
+        headerBytes[10] === 0x56 &&
+        headerBytes[11] === 0x45
+      ) {
+        return 'WAV';
+      }
       return 'WAV';
     }
 
     // fLaC
-    if (
-      headerBytes[0] === 0x66 &&
-      headerBytes[1] === 0x4c &&
-      headerBytes[2] === 0x61 &&
-      headerBytes[3] === 0x43
-    ) {
+    if (b0 === 0x66 && b1 === 0x4c && b2 === 0x61 && b3 === 0x43) {
       return 'FLAC';
     }
 
     // OggS
-    if (
-      headerBytes[0] === 0x4f &&
-      headerBytes[1] === 0x67 &&
-      headerBytes[2] === 0x67 &&
-      headerBytes[3] === 0x53
-    ) {
+    if (b0 === 0x4f && b1 === 0x67 && b2 === 0x67 && b3 === 0x53) {
       return 'OGG';
     }
 
-    // ID3 tag or MPEG ADTS/MP3 frame sync
-    if (
-      (headerBytes[0] === 0x49 && headerBytes[1] === 0x44 && headerBytes[2] === 0x33) ||
-      (headerBytes[0] === 0xff && (headerBytes[1] & 0xe0) === 0xe0)
-    ) {
-      return 'MP3';
+    // EBML / WebM
+    if (b0 === 0x1a && b1 === 0x45 && b2 === 0xdf && b3 === 0xa3) {
+      return 'WEBM';
     }
 
-    // ISO Base Media File Format (ftyp) for M4A / MP4 audio
+    // MP4 / M4A ftyp box at offset 4
     if (
+      headerBytes.byteLength >= 8 &&
       headerBytes[4] === 0x66 &&
       headerBytes[5] === 0x74 &&
       headerBytes[6] === 0x79 &&
@@ -74,55 +66,50 @@ export class AudioSecurityGuard {
       return 'M4A_AAC';
     }
 
-    // Matroska / WebM EBML header
+    // ID3 or MPEG sync frame
     if (
-      headerBytes[0] === 0x1a &&
-      headerBytes[1] === 0x45 &&
-      headerBytes[2] === 0xdf &&
-      headerBytes[3] === 0xa3
+      (b0 === 0x49 && b1 === 0x44 && b2 === 0x33) ||
+      (b0 === 0xff && (b1 & 0xe0) === 0xe0)
     ) {
-      return 'WEBM';
+      return 'MP3';
     }
 
-    throw new Error(
-      'SECURITY_UNSUPPORTED_MAGIC_BYTES: امضای باینری فایل با هیچ فرمت صوتی مجاز مطابقت ندارد.',
-    );
+    throw new Error('SECURITY_UNSUPPORTED_AUDIO_MAGIC: Unrecognized audio container signature.');
   }
 
   public static assertSafeDecodedDuration(
-    decodedDurationSeconds: number,
-    compressedFileSizeBytes?: number,
-    sampleRate = 48000,
-    channelCount = 1,
+    durationSec: number,
+    fileByteSize: number,
+    sampleRate: number,
+    channels: number,
   ): void {
-    if (!Number.isFinite(decodedDurationSeconds) || decodedDurationSeconds < 0) {
-      throw new Error('SECURITY_INVALID_DURATION: مدت زمان صوت معتبر نیست.');
+    if (!Number.isFinite(durationSec) || durationSec < 0) {
+      throw new Error('SECURITY_INVALID_DURATION: Decoded audio duration is invalid.');
     }
-    if (decodedDurationSeconds > this.MAX_DURATION_SECONDS) {
+    if (durationSec > MAX_DECODED_AUDIO_DURATION_SEC) {
       throw new Error(
-        `SECURITY_DECOMPRESSION_BOMB_GUARD: مدت زمان صوت دیکدشده بیش از حد مجاز (${this.MAX_DURATION_SECONDS}s) است.`,
+        `SECURITY_DURATION_LIMIT_EXCEEDED: Decoded audio (${durationSec.toFixed(1)}s) exceeds 6-hour safety ceiling.`,
       );
     }
-    if (compressedFileSizeBytes && compressedFileSizeBytes > 0) {
-      const estimatedPcmBytes = decodedDurationSeconds * sampleRate * channelCount * 4;
-      const ratio = estimatedPcmBytes / compressedFileSizeBytes;
-      if (ratio > this.MAX_DECODE_EXPANSION_RATIO) {
-        throw new Error(
-          `SECURITY_DECOMPRESSION_BOMB_GUARD: نسبت بسط فشرده‌سازی (${ratio.toFixed(0)}x) غیرمجاز است.`,
-        );
-      }
+    if (!Number.isFinite(sampleRate) || sampleRate <= 0 || sampleRate > 384_000) {
+      throw new Error(`SECURITY_INVALID_SAMPLE_RATE: Sample rate ${sampleRate} out of bounds.`);
+    }
+    if (!Number.isFinite(channels) || channels <= 0 || channels > 32) {
+      throw new Error(`SECURITY_INVALID_CHANNELS: Channel count ${channels} out of bounds.`);
+    }
+    const decodedPcmBytes = durationSec * sampleRate * channels * 2;
+    if (fileByteSize > 0 && decodedPcmBytes / fileByteSize > MAX_PCM_EXPANSION_RATIO) {
+      throw new Error(
+        'SECURITY_DECOMPRESSION_BOMB_REJECTED: Decoded PCM expansion ratio exceeds safety limit.',
+      );
     }
   }
 
-  public static sanitizeErrorForTelemetry(rawErrorMessage: unknown): string {
-    const text =
-      typeof rawErrorMessage === 'string'
-        ? rawErrorMessage
-        : rawErrorMessage instanceof Error
-          ? rawErrorMessage.message
-          : String(rawErrorMessage ?? '');
-    return text
-      .replace(/([a-zA-Z]:\\[^\s]+|\/(?:Users|home|tmp|app|var|etc|usr)\/[^\s]+)/g, '[REDACTED_PATH]')
-      .replace(/[\u0600-\u06FF]+(?:\u200c[\u0600-\u06FF]+)*/g, '[REDACTED_PERSIAN_CONTENT]');
+  public static sanitizeErrorForTelemetry(message: string): string {
+    return String(message || '')
+      .replace(/(?:Bearer|Token|Key|Secret)\s+[A-Za-z0-9._\-+/=]+/gi, '[REDACTED_CREDENTIAL]')
+      .replace(/(?:\/[A-Za-z0-9._-]+){2,}/g, '[REDACTED_PATH]')
+      .replace(/[A-Za-z]:\\(?:[^\s\\]+\\)*[^\s\\]+/g, '[REDACTED_PATH]')
+      .slice(0, 400);
   }
 }

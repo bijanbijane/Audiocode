@@ -28,7 +28,7 @@
 | :--- | :--- | :--- | :--- |
 | **Operating Systems (Host)** | macOS 13+ (Apple Silicon / Intel), Windows 10/11 x64 | **UNVERIFIED_REQUIRES_AUDITION_HOST** (Linux container cannot launch Adobe Audition) | Desktop Audition binary & CEP runtime must be tested on macOS/Windows target machines. |
 | **Adobe Audition Host** | Target `>= 23.0` (SESX) / `>= 24.0` (CEP Panel) | **UNVERIFIED_REQUIRES_AUDITION_HOST** | Direct multitrack clip-split ExtendScript APIs are restricted; non-destructive SESX interchange is the safe fallback. |
-| **Companion IPC Bridge** | Protocol `1.0.0` (`MIN_PANEL_MAJOR=1`, `MIN_ADAPTER_MAJOR=1`) | **VERIFIED** (Node.js Linux Express loopback) | Enforces `127.0.0.1`/`::1` loopback-only, version handshake, HMAC-SHA256 session tokens, and nonce replay rejection. |
+| **Companion IPC Bridge** | Protocol `2.0.0` (`MIN_PANEL_MAJOR=1`, `MIN_ADAPTER_MAJOR=1`) | **VERIFIED** (Node.js Linux Express loopback) | Enforces `127.0.0.1`/`::1` loopback-only, P-256 ECDSA/SHA-256 handshake signatures, canonical SPKI DER public-key fingerprints, ±60-second handshake timestamps, bounded handshake replay caching, HMAC-SHA256 session tokens, and per-request nonce replay rejection. Legacy `client_instance_id` values no longer influence authentication or ownership. |
 | **Processing Contract** | `2.0.0` (`CanonicalOperationEnvelope`) | **VERIFIED** | Strictly serializable JSON; zero Buffer/File/DOM/Adobe objects in wire schema. |
 | **Optional Native VST3/AU** | Planned separate component (Section 8.4) | **UNVERIFIED / NOT BUILT** | Requires Xcode / MSVC / Cargo desktop toolchain. |
 

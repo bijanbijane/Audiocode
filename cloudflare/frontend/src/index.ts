@@ -59,6 +59,10 @@ function isPlatformApiPath(pathname: string): boolean {
   return pathname === '/platform-api' || pathname.startsWith('/platform-api/');
 }
 
+function isBackendApiPath(pathname: string): boolean {
+  return pathname === '/api' || pathname.startsWith('/api/') || isPlatformApiPath(pathname);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -70,13 +74,14 @@ export default {
     if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
       return serveCompressedWasm(request, env);
     }
-    if (isPlatformApiPath(url.pathname)) {
+    if (isBackendApiPath(url.pathname)) {
       try {
-        // Preserve the /platform-api prefix: the backend Worker accepts both
-        // the public browser path and its internal /api/v1 path.
+        // Preserve both public API prefixes. Direct /api/* calls are used by
+        // the browser for platform compatibility endpoints; unknown local-only
+        // runtime APIs must reach the backend's JSON 404, never SPA HTML.
         return withSecurityHeaders(await env.BACKEND.fetch(request));
       } catch {
-        return json({ error: 'PLATFORM_BACKEND_UNAVAILABLE' }, 502);
+        return json({ error: isPlatformApiPath(url.pathname) ? 'PLATFORM_BACKEND_UNAVAILABLE' : 'BACKEND_API_UNAVAILABLE' }, 502);
       }
     }
     try {
