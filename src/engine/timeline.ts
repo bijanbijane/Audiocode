@@ -270,6 +270,7 @@ export function applySyncSafeCut(
   targetTrackId: string,
   cutRange: FlickRange,
   mode: RecommendationActionMode,
+  scope: 'track' | 'all' = 'all',
 ): Track[] {
   const targetTrack = tracks.find((t) => t.id === targetTrackId);
   if (!targetTrack) return tracks;
@@ -277,7 +278,9 @@ export function applySyncSafeCut(
   if (mode === 'sync-locked-ripple-cut') {
     const syncGroup = targetTrack.syncGroupId;
     return tracks.map((t) => {
-      const shouldApply = t.id === targetTrackId || (syncGroup !== null && t.syncGroupId === syncGroup);
+      const shouldApply =
+        t.id === targetTrackId ||
+        (scope === 'all' && syncGroup !== null && t.syncGroupId === syncGroup);
       if (!shouldApply) return t;
       return {
         ...t,
@@ -308,6 +311,7 @@ export function projectTokensAfterCut(
   targetTrackId: string,
   cutRange: FlickRange,
   mode: RecommendationActionMode,
+  scope: 'track' | 'all' = 'all',
 ): PersianWordToken[] {
   const targetTrack = tracks.find((t) => t.id === targetTrackId);
   if (!targetTrack) return cloneTokens(tokens);
@@ -339,7 +343,7 @@ export function projectTokensAfterCut(
   const syncGroup = targetTrack.syncGroupId;
   const affectedTrackIds = new Set(
     tracks
-      .filter((t) => t.id === targetTrackId || (syncGroup !== null && t.syncGroupId === syncGroup))
+      .filter((t) => t.id === targetTrackId || (scope === 'all' && syncGroup !== null && t.syncGroupId === syncGroup))
       .map((t) => t.id),
   );
 

@@ -668,6 +668,36 @@ export class LocalModelLifecycleManager {
       return restoreOrSetFailureState('MODEL_UNAVAILABLE', code, msg);
     }
 
+    // Idempotent reinstall: if the exact verified artifact is already active,
+    // return without opening a staging generation or fetching any model chunks.
+    let alreadyActiveDescriptor = this.activeModel ? { ...this.activeModel } : null;
+    if (!alreadyActiveDescriptor && this.storage.readActiveRegistryPointer) {
+      const activePointer = await this.storage.readActiveRegistryPointer();
+      if (activePointer) {
+        alreadyActiveDescriptor = descriptorFromPointer(activePointer);
+      }
+    }
+    if (
+      alreadyActiveDescriptor &&
+      alreadyActiveDescriptor.modelId === manifest.modelId &&
+      alreadyActiveDescriptor.version === manifest.modelVersion &&
+      alreadyActiveDescriptor.architecture === manifest.architecture &&
+      alreadyActiveDescriptor.fileName === manifest.fileName &&
+      alreadyActiveDescriptor.fileSizeBytes === manifest.expectedByteLength &&
+      alreadyActiveDescriptor.verifiedSha256Hex.toLowerCase() === manifest.expectedSha256Hex.toLowerCase()
+    ) {
+      const verification = await this.verifyArtifactIncrementally(alreadyActiveDescriptor);
+      if (verification.ok) {
+        this.activeModel = alreadyActiveDescriptor;
+        this.partialDownload = null;
+        this.downloadProgressPct = 100;
+        this.lastError = null;
+        this.lastErrorCode = null;
+        this.state = this.runtimeReady ? 'MODEL_READY' : 'MODEL_AVAILABLE';
+        return { ok: true, snapshot: this.getSnapshot() };
+      }
+    }
+
     const nowMs = params.nowMs ?? Date.now();
     const requestedChunkSize = params.chunkSizeBytes ?? MODEL_CHUNK_SIZE_BYTES;
     const chunkSize = Math.min(

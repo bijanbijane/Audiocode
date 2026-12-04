@@ -55,6 +55,7 @@ interface WaveformCanvasProps {
   totalDurationSec: number;
   zoom: number;
   locale?: 'fa' | 'en';
+  persianDigits?: boolean;
   showGrid?: boolean;
   showRuler?: boolean;
   showMarkers?: boolean;
@@ -94,6 +95,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   totalDurationSec,
   zoom,
   locale = 'fa',
+  persianDigits = false,
   showGrid = true,
   showRuler = true,
   showMarkers = true,
@@ -296,7 +298,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     ctx.fillRect(0, 0, width, height);
 
     // 1. Time Ruler & Vertical Grid (0.5px pixel-snapped + collision-free formatted ticks)
-    const ticks = showRuler || showGrid ? computeRulerTicks(viewStartSec, visibleSec, width, 64) : [];
+    const ticks = showRuler || showGrid
+      ? computeRulerTicks(viewStartSec, visibleSec, width, 64, persianDigits)
+      : [];
     if (showRuler) {
       ctx.fillStyle = isDarkTheme ? palette.waveSurface : palette.borderSubtle;
       ctx.fillRect(0, 0, width, rulerHeight);
@@ -603,6 +607,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     isDarkTheme,
     themeRevision,
     isFa,
+    persianDigits,
   ]);
 
   // Layer 2 (Lightweight Interactive Overlay: Blits cached offscreen waveform, draws suggestions, selection, markers & playhead)

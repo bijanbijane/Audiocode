@@ -321,6 +321,9 @@ export default function App() {
 
   // Global Settings Modal status
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'appearance' | 'language' | 'workspace' | 'playback' | 'suggestions' | 'exportDefaults' | 'shortcuts' | 'accessibility' | 'storage' | 'advanced'
+  >('appearance');
   const [settingsSaveStatus, setSettingsSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
@@ -1580,6 +1583,13 @@ export default function App() {
       appView !== 'studio' ||
       !globalSettings.storage.autoSaveProjectEdits
     ) {
+      if (
+        activePersistedProjectId &&
+        appView === 'studio' &&
+        !globalSettings.storage.autoSaveProjectEdits
+      ) {
+        setProjectSaveStatus('unsaved');
+      }
       if (autosaveTimerRef.current) {
         window.clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
@@ -2078,6 +2088,7 @@ export default function App() {
         params.targetTrackId,
         params.cutRange,
         params.mode,
+        params.scope,
       );
       nextTokens = projectTokensAfterCut(
         tokens,
@@ -2085,6 +2096,7 @@ export default function App() {
         params.targetTrackId,
         params.cutRange,
         params.mode,
+        params.scope,
       );
       nextRecs = projectRecommendationsAfterCut(
         recommendations,
@@ -2114,6 +2126,20 @@ export default function App() {
 
     setTracks(nextTracks);
     setTokens(nextTokens);
+    if (params.mode === 'sync-locked-ripple-cut') {
+      const cutStartSec = flicksToSeconds(params.cutRange.startFlicks);
+      const cutEndSec = flicksToSeconds(params.cutRange.endFlicks);
+      const removedDurationSec = Math.max(0, cutEndSec - cutStartSec);
+      setCustomMarkers((previous) =>
+        previous
+          .filter((marker) => marker.startSec < cutStartSec || marker.startSec >= cutEndSec)
+          .map((marker) =>
+            marker.startSec >= cutEndSec
+              ? { ...marker, startSec: Number((marker.startSec - removedDurationSec).toFixed(3)) }
+              : marker,
+          ),
+      );
+    }
     syncWorkflowTranscript(nextTokens, params.descriptionFa, { targetTracks: nextTracks });
     setRecommendations(nextRecs);
     persistDirtyCheckpointForCurrentState(nextTracks);
@@ -4842,19 +4868,22 @@ export default function App() {
             ? 'Audio import storage/manifest verification failed; previous session preserved.'
             : 'Uploaded audio failed validation/decode; previous session preserved.',
       });
-      setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
       if (isMemoryPressure) {
+        setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
         setStatusNotice(
           'خطای سقف حافظه برنامه: فضای بودجه حافظه برای نگهداری این فایل صوتی در حافظه کافی نیست و پروژه فعلی دست‌نخورده حفظ شد.',
         );
       } else if (isStorageOrCoordinator) {
+        setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
         setStatusNotice(
           'خطا در ذخیره‌سازی پایدار یا راستی‌آزمایی فایل صوتی؛ پروژه فعلی دست‌نخورده حفظ شد.',
         );
       } else if (msg.startsWith('SECURITY_')) {
+        setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
         setStatusNotice(msg.replace(/^SECURITY_[A-Z_]+:\s*/, 'سپر امنیتی: '));
       } else {
         AudioSecurityGuard.sanitizeErrorForTelemetry(msg);
+        setActiveFailure(null);
         setStatusNotice('خطا در دیکد فایل صوتی؛ فایل نامعتبر یا خراب است و پروژه فعلی دست‌نخورده باقی ماند.');
       }
     } finally {
@@ -5261,16 +5290,18 @@ export default function App() {
       return;
     }
 
+    const shortcuts = globalSettings.shortcuts;
+    if (matchesShortcutBinding(e, shortcuts.openSettings)) {
+      e.preventDefault();
+      setSettingsInitialTab('appearance');
+      setSettingsModalOpen(true);
+      return;
+    }
+
     if (hasOpenModal || appView !== 'studio') {
       return;
     }
 
-    const shortcuts = globalSettings.shortcuts;
-    if (matchesShortcutBinding(e, shortcuts.openSettings)) {
-      e.preventDefault();
-      setSettingsModalOpen(true);
-      return;
-    }
     if (matchesShortcutBinding(e, shortcuts.openExport)) {
       e.preventDefault();
       setRenderModalOpen(true);
@@ -5463,7 +5494,10 @@ export default function App() {
           onDeleteProject={handleDeleteHubProject}
           onToggleTheme={handleToggleThemeQuick}
           onToggleLocale={() => handleToggleLocaleQuick()}
-          onOpenSettings={() => setSettingsModalOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('appearance');
+            setSettingsModalOpen(true);
+          }}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
           onOpenLifecycleModal={() => {
             setLifecycleInitialTab('health');
@@ -5507,7 +5541,10 @@ export default function App() {
             }}
             onBackToProjects={() => void handleReturnToProjectsHub()}
             onOpenExport={() => setRenderModalOpen(true)}
-            onOpenSettings={() => setSettingsModalOpen(true)}
+            onOpenSettings={() => {
+              setSettingsInitialTab('appearance');
+              setSettingsModalOpen(true);
+            }}
             onOpenShortcuts={() => setShortcutsModalOpen(true)}
             onOpenLabModal={(target) => {
               if (!isLabMode) return;
@@ -5718,6 +5755,7 @@ export default function App() {
                   totalDurationSec,
                   zoom,
                   locale: currentLocale,
+                  persianDigits: globalSettings.language.persianDigits,
                   showGrid: globalSettings.appearance.showWaveformGrid,
                   showRuler: globalSettings.workspace.showTimelineRuler,
                   showMarkers: globalSettings.workspace.showTimelineMarkers,
@@ -5768,13 +5806,11 @@ export default function App() {
                   hasBrowserInstalledModel,
                   shahabRuntimeStatus,
                   isInstallingBrowserModel,
-                  browserModelInstallPct,
                   executionMode,
                   cloudAsrConfigured,
                   projectSessionNonce,
                   asrInlineFeedback,
                   onDismissAsrInlineFeedback: () => setAsrInlineFeedback(null),
-                  onInstallBrowserPersianModel: handleInstallBrowserPersianModel,
                   onLoadAndTranscribeSamplePersianAudio: handleLoadAndTranscribeSamplePersianAudio,
                   onRunAcousticSegmentation: handleRunAcousticSegmentation,
                   onOpenLocalModelInstaller: () => {
@@ -5941,6 +5977,7 @@ export default function App() {
                     : globalSettings.exportDefaults.sampleRate,
                 defaultCrossfadeMs: globalSettings.exportDefaults.defaultCrossfadeMs,
                 defaultFilenamePrefix: globalSettings.exportDefaults.filenamePrefix,
+                masterGainDb: committedDsp.masterGainDb,
                 onStartRender: handleStartMission06Render,
                 onPauseRender: () => workflowRef.current?.requestPauseRender(),
                 onCancelRender: () => workflowRef.current?.cancelRender(),
@@ -5991,6 +6028,7 @@ export default function App() {
         }}
         settingsProps={{
           isOpen: settingsModalOpen,
+          initialTab: settingsInitialTab,
           onClose: () => setSettingsModalOpen(false),
           settings: globalSettings,
           onUpdateSettings: handleUpdateGlobalSettings,
@@ -6012,7 +6050,10 @@ export default function App() {
                   void handleReturnToProjectsHub();
                 }
               : undefined,
-          onOpenSettings: () => setSettingsModalOpen(true),
+          onOpenSettings: () => {
+            setSettingsInitialTab('shortcuts');
+            setSettingsModalOpen(true);
+          },
           onOpenExport: appView === 'studio' ? () => setRenderModalOpen(true) : undefined,
         }}
         lifecycleProps={{

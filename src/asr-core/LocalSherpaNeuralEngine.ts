@@ -439,11 +439,16 @@ function verifyTargetRuntimeManifest(binaryPath: string, libDir: string, target:
 
 function detectSherpaBinary(): { binaryPath: string | null; libDir: string | null } {
   const executableName = process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline';
+  const dynamicConfiguredBinary = process.env.AVAPARDAZ_SHERPA_BIN?.trim();
   const pathCandidates = (process.env.PATH ?? '')
     .split(path.delimiter)
     .filter(Boolean)
     .map((directory) => path.join(directory, executableName));
-  const candidates = [...DEFAULT_BINARY_CANDIDATES, ...pathCandidates].filter(
+  const candidates = [
+    dynamicConfiguredBinary,
+    ...DEFAULT_BINARY_CANDIDATES,
+    ...pathCandidates,
+  ].filter(
     (p): p is string => Boolean(p && p.trim().length > 0),
   );
   for (const candidate of candidates) {
@@ -1517,6 +1522,10 @@ export class LocalSherpaNeuralEngine {
           reject(new Error('TRANSCRIPTION_CANCELLED'));
           return;
         }
+        if (code === null) {
+          reject(new Error(`SHERPA_PROCESS_CRASHED: ${stderr.split('\n').slice(-4).join(' | ')}`));
+          return;
+        }
         if (code !== 0) {
           reject(new Error(`SHERPA_EXIT_${code}: ${stderr.split('\n').slice(-4).join(' | ')}`));
           return;
@@ -1533,7 +1542,7 @@ export class LocalSherpaNeuralEngine {
             }
           }
         }
-        resolve({ text: '' });
+        reject(new Error(`SHERPA_RESULT_PROTOCOL_ERROR: no JSON transcription result received. stderr=${stderr.split('\n').slice(-4).join(' | ')}`));
       });
     });
   }
@@ -1650,6 +1659,10 @@ export class LocalSherpaNeuralEngine {
         cleanup();
         if (killedByAbort || params.signal?.aborted) {
           reject(new Error('TRANSCRIPTION_CANCELLED'));
+          return;
+        }
+        if (code === null) {
+          reject(new Error(`SHERPA_BATCH_PROCESS_CRASHED: ${stderrTail.split('\n').slice(-8).join(' | ')}`));
           return;
         }
         if (code !== 0) {

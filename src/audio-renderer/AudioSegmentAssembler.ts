@@ -30,6 +30,7 @@ export interface SegmentAssemblyOptions {
   readonly memoryBudgetManager?: MemoryBudgetManager;
   readonly baseChunkSizeSamples?: number;
   readonly enableTransitionLimiter?: boolean;
+  readonly masterGainDb?: number;
   readonly resumeFromCheckpoint?: RenderCheckpoint | null;
   readonly abortSignal?: AbortSignal;
   readonly shouldPauseUser?: () => boolean;
@@ -73,6 +74,7 @@ export class AudioSegmentAssembler {
       plan,
       reader,
       enableTransitionLimiter = true,
+      masterGainDb = 0,
       resumeFromCheckpoint,
       abortSignal,
       shouldPauseUser,
@@ -281,11 +283,20 @@ export class AudioSegmentAssembler {
       nextOffset: number,
     ): Promise<void> => {
       if (channels.length === 0 || channels[0].length === 0) return;
+      let emittedChannels = channels;
+      if (Number.isFinite(masterGainDb) && masterGainDb !== 0) {
+        const gain = Math.pow(10, masterGainDb / 20);
+        emittedChannels = channels.map((channel) => {
+          const gained = new Float32Array(channel.length);
+          for (let i = 0; i < channel.length; i += 1) gained[i] = channel[i] * gain;
+          return gained;
+        });
+      }
 
       if (!resamplers) {
-        const len = channels[0].length;
+        const len = emittedChannels[0].length;
         await onChunkReady({
-          planarChannels: channels,
+          planarChannels: emittedChannels,
           sampleCount: len,
           segmentIndex: segIdx,
           nextSegmentSampleOffset: nextOffset,
@@ -300,7 +311,7 @@ export class AudioSegmentAssembler {
         return;
       }
 
-      const resampled = resamplers.map((r, c) => r.pushChunk(channels[c]));
+      const resampled = resamplers.map((r, c) => r.pushChunk(emittedChannels[c]));
       const outLen = resampled[0]?.length ?? 0;
       if (outLen > 0) {
         await onChunkReady({

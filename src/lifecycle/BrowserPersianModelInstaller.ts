@@ -78,6 +78,18 @@ function isSafeLocalArtifactUrl(url: string): boolean {
 export async function installShenavaRizehInBrowser(
   options: InstallShenavaRizehInBrowserOptions,
 ): Promise<BrowserPersianModelInstallResult> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request(
+      'avapardaz-shahab-model-install',
+      async () => installShenavaRizehInBrowserInternal(options),
+    );
+  }
+  return installShenavaRizehInBrowserInternal(options);
+}
+
+async function installShenavaRizehInBrowserInternal(
+  options: InstallShenavaRizehInBrowserOptions,
+): Promise<BrowserPersianModelInstallResult> {
   const fetchImpl = options.fetchFn ?? fetch;
   const prepareEndpoint = options.prepareEndpoint ?? '/api/v1/local-models/shenava-rizen/prepare';
   const chunkSizeBytes = Math.min(
@@ -158,6 +170,27 @@ export async function installShenavaRizehInBrowser(
 
   const expectedOnnxSha = onnxArtifact.sha256Hex.toLowerCase();
   const expectedTokensSha = tokensArtifact.sha256Hex.toLowerCase();
+
+  const currentSnapshot = options.modelManager.getSnapshot();
+  const activeModel = currentSnapshot.activeModel;
+  if (
+    activeModel &&
+    activeModel.modelId === prepared.modelId &&
+    activeModel.version === prepared.modelVersion &&
+    activeModel.fileSizeBytes === onnxArtifact.byteLength &&
+    activeModel.verifiedSha256Hex.toLowerCase() === expectedOnnxSha
+  ) {
+    const verification = await options.modelManager.verifyInstalledActiveModelOffline();
+    if (verification.ok) {
+      options.onProgress?.(100, 'COMPLETED');
+      return {
+        ok: true,
+        modelId: activeModel.modelId,
+        modelVersion: activeModel.version,
+        snapshot: options.modelManager.getSnapshot(),
+      };
+    }
+  }
 
   // Fail-fast atomic step: fetch, SHA-256 verify, and parse small tokens.txt before touching OPFS
   options.onProgress?.(6, 'VERIFYING_TOKENS');

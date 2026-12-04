@@ -240,70 +240,69 @@ function createTestSherpaExecutables(rootDir: string): {
 } {
   const binDir = path.join(rootDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
+  const mockModelPath = path.join(rootDir, 'mock.onnx');
+  const mockTokensPath = path.join(rootDir, 'tokens.txt');
+  fs.writeFileSync(mockModelPath, 'mock onnx model fixture');
+  fs.writeFileSync(mockTokensPath, '▁سلام 0\n▁آواپرداز 1\n');
 
   const binaryPath = path.join(binDir, 'mock-sherpa-onnx-offline');
   const script = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-const wavPath = args[args.length - 1];
-const fh = fs.openSync(wavPath, 'r');
-try {
-  const header = Buffer.alloc(44);
-  fs.readSync(fh, header, 0, 44, 0);
-  if (header.subarray(0, 4).toString('ascii') !== 'RIFF') {
-    console.error('INVALID_WAV_HEADER');
-    process.exit(2);
-  }
-  const sampleRate = header.readUInt32LE(24);
-  const channels = header.readUInt16LE(22);
-  const dataBytes = header.readUInt32LE(40);
-  if (sampleRate !== 16000 || channels !== 1) {
-    console.error('NON_CANONICAL_WAV: sr=' + sampleRate + ' ch=' + channels);
-    process.exit(3);
-  }
-  const totalSamples = Math.floor(dataBytes / 2);
-  const durationSec = totalSamples / sampleRate;
-
-  const buf = Buffer.allocUnsafe(65536);
-  let sum0 = 0, sum1 = 0, sum2 = 0;
-  const third = Math.max(1, Math.floor(totalSamples / 3));
-  let sampleIdx = 0;
-  let pos = 44;
-  const endPos = 44 + dataBytes;
-  while (pos < endPos) {
-    const toRead = Math.min(buf.byteLength, endPos - pos);
-    const n = fs.readSync(fh, buf, 0, toRead, pos);
-    if (n <= 0) break;
-    for (let b = 0; b + 1 < n; b += 128) {
-      const s = buf.readInt16LE(b) / 32768;
-      const idx = sampleIdx + (b >> 1);
-      if (idx < third) sum0 += Math.abs(s);
-      else if (idx < third * 2) sum1 += Math.abs(s);
-      else sum2 += Math.abs(s);
+const wavPaths = args.filter((arg) => arg.endsWith('.wav'));
+if (wavPaths.length === 0) wavPaths.push(args[args.length - 1]);
+for (const wavPath of wavPaths) {
+  const fh = fs.openSync(wavPath, 'r');
+  try {
+    const header = Buffer.alloc(44);
+    fs.readSync(fh, header, 0, 44, 0);
+    if (header.subarray(0, 4).toString('ascii') !== 'RIFF') {
+      console.error('INVALID_WAV_HEADER');
+      process.exit(2);
     }
-    sampleIdx += (n >> 1);
-    pos += n;
+    const sampleRate = header.readUInt32LE(24);
+    const channels = header.readUInt16LE(22);
+    const dataBytes = header.readUInt32LE(40);
+    if (sampleRate !== 16000 || channels !== 1) {
+      console.error('NON_CANONICAL_WAV: sr=' + sampleRate + ' ch=' + channels);
+      process.exit(3);
+    }
+    const totalSamples = Math.floor(dataBytes / 2);
+    const durationSec = totalSamples / sampleRate;
+    const buf = Buffer.allocUnsafe(65536);
+    let sum0 = 0, sum1 = 0, sum2 = 0;
+    const third = Math.max(1, Math.floor(totalSamples / 3));
+    let sampleIdx = 0;
+    let pos = 44;
+    const endPos = 44 + dataBytes;
+    while (pos < endPos) {
+      const toRead = Math.min(buf.byteLength, endPos - pos);
+      const n = fs.readSync(fh, buf, 0, toRead, pos);
+      if (n <= 0) break;
+      for (let b = 0; b + 1 < n; b += 128) {
+        const s = buf.readInt16LE(b) / 32768;
+        const idx = sampleIdx + (b >> 1);
+        if (idx < third) sum0 += Math.abs(s);
+        else if (idx < third * 2) sum1 += Math.abs(s);
+        else sum2 += Math.abs(s);
+      }
+      sampleIdx += (n >> 1);
+      pos += n;
+    }
+    const vocab = ['سلام', 'آواپرداز', 'پردازش', 'جریانی', 'صوت', 'فارسی', 'دقیق', 'موفق'];
+    const w0 = vocab[Math.floor(sum0 * 10) % vocab.length];
+    const w1 = vocab[(Math.floor(sum1 * 10) + 2) % vocab.length];
+    const w2 = vocab[(Math.floor(sum2 * 10) + 5) % vocab.length];
+    const tokens = ['▁' + w0, '▁' + w1, '▁' + w2, '▁است'];
+    const t0 = Number(Math.min(0.2, durationSec * 0.1).toFixed(2));
+    const t1 = Number(Math.min(0.8, durationSec * 0.35).toFixed(2));
+    const t2 = Number(Math.min(1.5, durationSec * 0.65).toFixed(2));
+    const t3 = Number(Math.min(2.1, durationSec * 0.85).toFixed(2));
+    const durations = [0.16, 0.16, 0.16, 0.16];
+    console.log(JSON.stringify({ lang: 'fa', text: w0 + ' ' + w1 + ' ' + w2 + ' است', tokens, timestamps: [t0, t1, t2, t3], durations }));
+  } finally {
+    fs.closeSync(fh);
   }
-
-  const vocab = ['سلام', 'آواپرداز', 'پردازش', 'جریانی', 'صوت', 'فارسی', 'دقیق', 'موفق'];
-  const w0 = vocab[Math.floor(sum0 * 10) % vocab.length];
-  const w1 = vocab[(Math.floor(sum1 * 10) + 2) % vocab.length];
-  const w2 = vocab[(Math.floor(sum2 * 10) + 5) % vocab.length];
-
-  const tokens = ['▁' + w0, '▁' + w1, '▁' + w2, '▁است'];
-  const t0 = Number(Math.min(0.2, durationSec * 0.1).toFixed(2));
-  const t1 = Number(Math.min(0.8, durationSec * 0.35).toFixed(2));
-  const t2 = Number(Math.min(1.5, durationSec * 0.65).toFixed(2));
-  const t3 = Number(Math.min(2.1, durationSec * 0.85).toFixed(2));
-  const out = {
-    lang: 'fa',
-    text: w0 + ' ' + w1 + ' ' + w2 + ' است',
-    tokens,
-    timestamps: [t0, t1, t2, t3],
-  };
-  console.log(JSON.stringify(out));
-} finally {
-  fs.closeSync(fh);
 }
 `;
   fs.writeFileSync(binaryPath, script, { mode: 0o755 });
@@ -341,9 +340,9 @@ try {
       supportsNativeWordTimestamps: true,
       rootDir,
       diskSizeBytes: 38_195_505,
-      requiredFiles: [],
+      requiredFiles: [mockModelPath, mockTokensPath],
       integrityVerified: true,
-      extraCliArgs: ['--nemo-ctc-model=mock.onnx', '--tokens=tokens.txt'],
+      extraCliArgs: [`--nemo-ctc-model=${mockModelPath}`, `--tokens=${mockTokensPath}`],
     };
     (engine as unknown as { selectModel: () => InstalledLocalNeuralModel }).selectModel = () => mockModel;
     return mockModel;
@@ -849,7 +848,7 @@ test('Phase 1C-A (4): Section 8 & 9 — Failure, Cancellation, Crash, Disk Error
             onIngestionLifecycleState: (st) => states.push(st),
           });
         },
-        /SHERPA_EXIT_1/,
+        /SHERPA_(?:BATCH_)?EXIT_1/,
       );
       assert.ok(states.includes('FAILED'));
       assert.equal(states[states.length - 1], 'CLEANED');
@@ -871,7 +870,7 @@ test('Phase 1C-A (4): Section 8 & 9 — Failure, Cancellation, Crash, Disk Error
             onIngestionLifecycleState: (st) => states.push(st),
           });
         },
-        /SHERPA_EXIT_/,
+        /SHERPA_(?:BATCH_)?(?:EXIT_|PROCESS_CRASHED)/,
       );
       assert.ok(states.includes('FAILED'));
       assert.equal(states[states.length - 1], 'CLEANED');

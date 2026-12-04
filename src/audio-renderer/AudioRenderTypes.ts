@@ -61,6 +61,8 @@ export interface AudioRenderConfig {
   readonly crossfadeCurve?: CrossfadeCurve | 'auto';
   /** Apply soft peak limiter at transitions if overshoot exceeds 0.999 */
   readonly enableTransitionLimiter?: boolean;
+  /** Optional final master output gain applied uniformly after timeline assembly. */
+  readonly masterGainDb?: number;
   /** Optional explicit max output bytes quota guard */
   readonly maxOutputBytesQuota?: number;
   /** Optional trackId filter when an EDL contains multiple tracks */

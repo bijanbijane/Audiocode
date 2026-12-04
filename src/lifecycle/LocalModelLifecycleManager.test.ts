@@ -159,6 +159,44 @@ class BoundedRamStreamingStorageSpy implements StreamingModelChunkStorage {
 }
 
 describe('AVP-008: LocalModelLifecycleManager durability, bounded streaming, rollback & runtime handoff', () => {
+  it('reinstalling the exact verified active model is idempotent and never fetches chunks', async () => {
+    const sharedStorage = new InMemoryModelChunkStorage();
+    const mgr = new LocalModelLifecycleManager(sharedStorage);
+    await mgr.initialize();
+
+    const payload = makeDeterministicPayload(128 * 1024, 37);
+    const manifest = createManifest({ byteLength: payload.byteLength, sha256Hex: sha256Bytes(payload) });
+    let fetchCount = 0;
+    const stream = {
+      supportsRangeResume: true,
+      async fetchRange(startByte: number, endByteExclusive: number): Promise<Uint8Array> {
+        fetchCount += 1;
+        return payload.slice(startByte, endByteExclusive);
+      },
+    };
+
+    const first = await mgr.installOrUpdateFromStream({
+      manifest,
+      stream,
+      license: 'Apache-2.0',
+      sourceOrigin: 'repeat-test',
+    });
+    assert.equal(first.ok, true);
+    const fetchCountAfterFirst = fetchCount;
+    assert.ok(fetchCountAfterFirst > 0);
+
+    const repeated = await mgr.installOrUpdateFromStream({
+      manifest,
+      stream,
+      license: 'Apache-2.0',
+      sourceOrigin: 'repeat-test',
+    });
+
+    assert.equal(repeated.ok, true);
+    assert.equal(repeated.snapshot.state, 'MODEL_AVAILABLE');
+    assert.equal(fetchCount, fetchCountAfterFirst);
+  });
+
   it('persists installed model across restart and hydrates as MODEL_AVAILABLE (never falsely MODEL_READY)', async () => {
     const sharedStorage = new InMemoryModelChunkStorage();
     const mgr1 = new LocalModelLifecycleManager(sharedStorage);

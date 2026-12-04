@@ -43,6 +43,7 @@ type SettingsNavTab = SettingsCategoryKey | 'advanced';
 
 interface SettingsCenterModalProps {
   isOpen: boolean;
+  initialTab?: SettingsNavTab;
   onClose: () => void;
   settings: GlobalSettingsV1;
   onUpdateSettings: (next: GlobalSettingsV1) => void;
@@ -65,6 +66,7 @@ interface SettingsCenterModalProps {
 
 export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
   isOpen,
+  initialTab,
   onClose,
   settings,
   onUpdateSettings,
@@ -75,10 +77,14 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
   onOpenDeveloperView,
 }) => {
   const isFa = settings.language.locale === 'fa';
-  const [activeTab, setActiveTab] = useState<SettingsNavTab>('appearance');
+  const [activeTab, setActiveTab] = useState<SettingsNavTab>(initialTab ?? 'appearance');
   const [storageEstimate, setStorageEstimate] = useState<StorageUsageEstimate | null>(null);
   const [confirmResetScope, setConfirmResetScope] = useState<'category' | 'all' | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) setActiveTab(initialTab ?? 'appearance');
+  }, [isOpen, initialTab]);
 
   const auditionCapabilities = useMemo(
     () => new AdobeAuditionHostAdapter().getHostCapabilityMatrix(),

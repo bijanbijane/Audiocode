@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Download,
   Edit3,
   FileDiff,
   FileText,
@@ -110,17 +109,13 @@ interface TranscriptPanelProps {
   cloudAsrConfigured?: boolean;
   companionHealth?: CompanionHealthResponse | null;
   isCheckingCompanion?: boolean;
-  isInstallingNativeAsr?: boolean;
   hasBrowserInstalledModel?: boolean;
   shahabRuntimeStatus?: ShahabLocalRuntimeStatusResponse | null;
   isInstallingBrowserModel?: boolean;
-  browserModelInstallPct?: number | null;
   projectSessionNonce?: number;
   asrInlineFeedback?: AsrInlineFeedbackState | null;
   onDismissAsrInlineFeedback?: () => void;
   onRetryCompanionConnection?: () => void;
-  onInstallNativeCompanionEngine?: () => void;
-  onInstallBrowserPersianModel?: (autoRunAfter?: boolean) => void;
   onLoadAndTranscribeSamplePersianAudio?: () => void;
   onRunCloudGeminiAsr?: () => void;
   onRunAcousticSegmentation?: () => void;
@@ -434,17 +429,13 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   cloudAsrConfigured = false,
   companionHealth = null,
   isCheckingCompanion = false,
-  isInstallingNativeAsr = false,
   hasBrowserInstalledModel = false,
   shahabRuntimeStatus = null,
   isInstallingBrowserModel = false,
-  browserModelInstallPct = null,
   projectSessionNonce = 0,
   asrInlineFeedback = null,
   onDismissAsrInlineFeedback,
   onRetryCompanionConnection,
-  onInstallNativeCompanionEngine,
-  onInstallBrowserPersianModel,
   onLoadAndTranscribeSamplePersianAudio,
   onRunCloudGeminiAsr,
   onRunAcousticSegmentation,
@@ -1152,7 +1143,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               data-testid="transcript-token-count"
               className="inline-flex items-center h-[22px] px-1.5 rounded bg-[var(--avp-surface-secondary)] border border-[var(--avp-border-subtle)] text-[11px] font-medium text-[var(--avp-text-secondary)] whitespace-nowrap"
             >
-              <bdi dir="ltr" className="avp-bidi-num font-mono font-semibold">{tokens.length}</bdi>
+              <bdi dir="ltr" className="avp-bidi-num font-mono font-semibold">
+                {formatNumberForLocale(tokens.length, { persianDigits })}
+              </bdi>
               <span className="hidden xl:inline ms-1">{isFa ? 'واژه' : 'words'}</span>
             </span>
           </div>
@@ -2034,27 +2027,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 </button>
               )}
 
-              {(asrInlineFeedback.kind === 'MODEL_NOT_INSTALLED' ||
-                asrInlineFeedback.kind === 'INFERENCE_ERROR') &&
-                onInstallBrowserPersianModel && (
-                  <button
-                    type="button"
-                    data-testid="btn-inline-install-browser-persian-model"
-                    disabled={isInstallingBrowserModel || isTranscribingAsr}
-                    onClick={() => onInstallBrowserPersianModel(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--avp-accent)] text-white font-semibold text-xs disabled:opacity-50 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {isInstallingBrowserModel
-                        ? `${browserModelInstallPct ?? 0}%`
-                        : isFa
-                          ? 'نصب مدل فارسی مرورگر (آفلاین)'
-                          : 'Install Local Browser Model'}
-                    </span>
-                  </button>
-                )}
-
               {asrInlineFeedback.kind === 'MODEL_NOT_INSTALLED' && onOpenLocalModelInstaller && (
                 <button
                   type="button"
@@ -2077,17 +2049,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 </button>
               )}
 
-              {companionHealth && onInstallNativeCompanionEngine && (
-                <button
-                  type="button"
-                  data-testid="btn-inline-install-native-asr"
-                  disabled={isInstallingNativeAsr}
-                  onClick={onInstallNativeCompanionEngine}
-                  className="px-2.5 py-1.5 rounded-lg border border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-medium text-xs cursor-pointer"
-                >
-                  {isFa ? 'نصب موتور بومی شهاب' : 'Install Native Engine'}
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -2144,17 +2105,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 : 'Run local speech transcription, acoustic segmentation, or forced alignment with an existing script.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                data-testid="btn-empty-run-persian-asr"
-                disabled={isTranscribingAsr || isInstallingBrowserModel}
-                onClick={onRunPersianAsr}
-                className="avp-btn avp-btn-primary"
-              >
-                <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-                <span>{isFa ? 'شروع رونویسی (ASR)' : 'Start Transcription'}</span>
-              </button>
-
               {onRunAcousticSegmentation && (
                 <button
                   type="button"

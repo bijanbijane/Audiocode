@@ -533,6 +533,7 @@ export class AudioRenderEngine {
         memoryBudgetManager: this.budget,
         baseChunkSizeSamples: chunkSizeSamples,
         enableTransitionLimiter: request.config.enableTransitionLimiter ?? true,
+        masterGainDb: request.config.masterGainDb ?? 0,
         resumeFromCheckpoint: effectiveResume,
         abortSignal: request.abortSignal,
         shouldPauseUser: request.shouldPauseUser,

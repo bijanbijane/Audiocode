@@ -167,6 +167,51 @@ test('BrowserPersianModelInstaller: rejects tokens.txt SHA-256 mismatch atomical
   assert.equal(manager.getSnapshot().activeModel, null);
 });
 
+test('BrowserPersianModelInstaller: repeated install of the same verified model performs zero ONNX Range downloads', async () => {
+  const storage = new InMemoryModelChunkStorage();
+  const manager = new LocalModelLifecycleManager(storage);
+  await manager.initialize();
+
+  const fakeOnnx = new Uint8Array(10 * 1024);
+  for (let i = 0; i < fakeOnnx.length; i++) fakeOnnx[i] = (i * 19) & 0xff;
+  const fakeTokens = new TextEncoder().encode('<unk> 0\n▁تکرار 1\n<blk> 2\n');
+  let onnxRangeRequests = 0;
+  const mockFetch = buildMockFetch({ onnxBytes: fakeOnnx, tokensBytes: fakeTokens });
+  const countingFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : String(input);
+    if (
+      url === '/api/v1/local-models/shenava-rizen/artifacts/model.int8.onnx' &&
+      new Headers(init?.headers).has('Range')
+    ) {
+      onnxRangeRequests += 1;
+    }
+    return mockFetch(input, init);
+  }) as typeof fetch;
+
+  const first = await installShenavaRizehInBrowser({
+    modelManager: manager,
+    chunkSizeBytes: 4096,
+    fetchFn: countingFetch,
+    saveVocabularyFn: (modelId, version, txt) => ({
+      ok: true,
+      tokenCount: txt.split('\n').filter((line) => line.trim().length > 0).length,
+    }),
+  });
+  assert.equal(first.ok, true);
+  assert.equal(onnxRangeRequests, Math.ceil(fakeOnnx.byteLength / 4096));
+
+  const rangeRequestsBeforeRepeat = onnxRangeRequests;
+  const second = await installShenavaRizehInBrowser({
+    modelManager: manager,
+    chunkSizeBytes: 4096,
+    fetchFn: countingFetch,
+  });
+
+  assert.equal(second.ok, true);
+  assert.equal(onnxRangeRequests, rangeRequestsBeforeRepeat);
+  assert.equal(second.snapshot.state, 'MODEL_AVAILABLE');
+});
+
 test('BrowserPersianModelInstaller: rejects ONNX SHA-256 mismatch without activating model', async () => {
   const storage = new InMemoryModelChunkStorage();
   const manager = new LocalModelLifecycleManager(storage);

@@ -117,7 +117,7 @@ export function followPlayheadViewportStart(params: {
 /**
  * Formats seconds for timeline ruler ticks cleanly (e.g., 0:00, 0:05.5, 05:10, 1:02:00).
  */
-export function formatRulerTimeLabel(sec: number, showDecimals: boolean): string {
+export function formatRulerTimeLabel(sec: number, showDecimals: boolean, persianDigits = false): string {
   const clamped = Math.max(0, Number.isFinite(sec) ? sec : 0);
   const totalTenths = Math.round(clamped * 10);
   const wholeSec = Math.floor(totalTenths / 10);
@@ -127,10 +127,12 @@ export function formatRulerTimeLabel(sec: number, showDecimals: boolean): string
   const secs = wholeSec % 60;
 
   if (hours > 0) {
-    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    const raw = `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    return persianDigits ? raw.replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : raw;
   }
   const base = `${mins}:${String(secs).padStart(2, '0')}`;
-  return showDecimals && tenths > 0 ? `${base}.${tenths}` : base;
+  const raw = showDecimals && tenths > 0 ? `${base}.${tenths}` : base;
+  return persianDigits ? raw.replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : raw;
 }
 
 /**
@@ -141,6 +143,7 @@ export function computeRulerTicks(
   visibleSec: number,
   widthPx: number,
   minLabelSpacingPx = 62,
+  persianDigits = false,
 ): RulerTick[] {
   if (!Number.isFinite(visibleSec) || visibleSec <= 0 || !Number.isFinite(widthPx) || widthPx <= 0) {
     return [];
@@ -163,7 +166,7 @@ export function computeRulerTicks(
     ticks.push({
       sec,
       x,
-      label: formatRulerTimeLabel(sec, showDecimals),
+      label: formatRulerTimeLabel(sec, showDecimals, persianDigits),
       isMajor: true,
     });
   }

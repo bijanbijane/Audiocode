@@ -321,7 +321,10 @@ export function buildSuggestionEditPlan(
 
   // Sort applicable edits in DESCENDING timeline order so sequential ripple cuts preserve earlier timestamps!
   const sortedApplicable = [...applicableItems].sort((a, b) => b.startSec - a.startSec);
-  const totalRemovalSec = computeDeduplicatedDurationSec(sortedApplicable);
+  const rippleIntervals = sortedApplicable
+    .filter((item) => item.recommendation.recommendedMode === 'sync-locked-ripple-cut')
+    .map((item) => ({ startSec: item.startSec, endSec: item.endSec }));
+  const totalRemovalSec = computeDeduplicatedDurationSec(rippleIntervals);
 
   return {
     approvedCount: approvedIds.size,

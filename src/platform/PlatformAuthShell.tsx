@@ -3,6 +3,7 @@ import {
   PlatformAuthSessionManager,
   type PlatformAuthSnapshot,
 } from './PlatformAuthSession';
+import { loadGlobalSettings } from '../settings/settingsStore';
 
 const initialSnapshot: PlatformAuthSnapshot = {
   status: 'initializing',
@@ -28,12 +29,19 @@ function errorMessage(code: string | null): string {
 
 export function PlatformAuthShell({ children }: { readonly children: React.ReactNode }) {
   const manager = useMemo(() => new PlatformAuthSessionManager(), []);
+  const [isFa, setIsFa] = useState(() => loadGlobalSettings().language.locale === 'fa');
   const [snapshot, setSnapshot] = useState<PlatformAuthSnapshot>(initialSnapshot);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const refreshLocale = () => setIsFa(loadGlobalSettings().language.locale === 'fa');
+    window.addEventListener('storage', refreshLocale);
+    return () => window.removeEventListener('storage', refreshLocale);
+  }, []);
 
   useEffect(() => {
     const unsubscribe = manager.subscribe(setSnapshot);
@@ -90,7 +98,7 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
           </>
         ) : (
           <button type="button" style={controlStyle} onClick={() => { setMode('login'); setDialogOpen(true); }}>
-            ورود / ثبت‌نام
+            {isFa ? 'ورود / ثبت‌نام' : 'Sign in / Sign up'}
           </button>
         )}
       </div>
@@ -108,10 +116,10 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
             style={{ width: 'min(420px, 100%)', borderRadius: 14, padding: 24, background: 'var(--panel-bg, #20232b)', color: 'var(--text-primary, #f3f4f6)', boxShadow: '0 18px 60px rgba(0,0,0,.35)' }}
           >
             <h2 id="platform-auth-title" style={{ margin: '0 0 18px', fontSize: 20 }}>
-              {mode === 'login' ? 'ورود به AudioCode' : 'ایجاد حساب AudioCode'}
+              {isFa ? (mode === 'login' ? 'ورود به AudioCode' : 'ایجاد حساب AudioCode') : (mode === 'login' ? 'Sign in to AudioCode' : 'Create an AudioCode account')}
             </h2>
             <form onSubmit={submit}>
-              <label htmlFor="platform-auth-email" style={{ display: 'block', marginBottom: 6 }}>ایمیل</label>
+              <label htmlFor="platform-auth-email" style={{ display: 'block', marginBottom: 6 }}>{isFa ? 'ایمیل' : 'Email'}</label>
               <input
                 id="platform-auth-email"
                 type="email"
@@ -122,7 +130,7 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
                 onChange={(event) => setEmail(event.target.value)}
                 style={{ display: 'block', boxSizing: 'border-box', width: '100%', marginBottom: 14, padding: 10, borderRadius: 8, border: '1px solid #777', background: 'var(--input-bg, #111318)', color: 'inherit' }}
               />
-              <label htmlFor="platform-auth-password" style={{ display: 'block', marginBottom: 6 }}>رمز عبور</label>
+              <label htmlFor="platform-auth-password" style={{ display: 'block', marginBottom: 6 }}>{isFa ? 'رمز عبور' : 'Password'}</label>
               <input
                 id="platform-auth-password"
                 type="password"
@@ -138,14 +146,14 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
                 <p role="alert" style={{ color: '#ff9b9b', fontSize: 13 }}>{errorMessage(snapshot.errorCode)}</p>
               )}
               <button type="submit" disabled={busy} style={{ ...controlStyle, width: '100%', opacity: busy ? 0.6 : 1 }}>
-                {busy ? 'در حال ارسال…' : mode === 'login' ? 'ورود' : 'ثبت‌نام'}
+                {busy ? (isFa ? 'در حال ارسال…' : 'Sending…') : mode === 'login' ? (isFa ? 'ورود' : 'Sign in') : (isFa ? 'ثبت‌نام' : 'Sign up')}
               </button>
             </form>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginTop: 16, alignItems: 'center' }}>
               <button type="button" style={{ ...controlStyle, border: 0, background: 'transparent' }} disabled={busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); }}>
-                {mode === 'login' ? 'ایجاد حساب جدید' : 'قبلاً حساب دارم'}
+                {isFa ? (mode === 'login' ? 'ایجاد حساب جدید' : 'قبلاً حساب دارم') : (mode === 'login' ? 'Create a new account' : 'I already have an account')}
               </button>
-              <button type="button" style={{ ...controlStyle, background: 'transparent' }} disabled={busy} onClick={() => setDialogOpen(false)}>بستن</button>
+              <button type="button" style={{ ...controlStyle, background: 'transparent' }} disabled={busy} onClick={() => setDialogOpen(false)}>{isFa ? 'بستن' : 'Close'}</button>
             </div>
           </section>
         </div>

@@ -456,6 +456,7 @@ export class ProjectBackupAndRestore {
         migration.decision === 'MIGRATION_REQUIRED' ? rawProject.schemaVersion : null,
       duplicateProjectDetected: duplicateDetected,
       embeddedAssetsCount,
+      embeddedAssets,
     };
   }
 }

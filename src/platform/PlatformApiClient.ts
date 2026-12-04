@@ -140,7 +140,7 @@ export class PlatformApiClient {
       throw new Error('PLATFORM_API_BASE_PATH_MUST_BE_PLATFORM_PREFIX');
     }
     this.basePath = basePath;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.onUnauthorized = options.onUnauthorized;
   }
 

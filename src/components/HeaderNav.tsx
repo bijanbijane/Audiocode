@@ -31,7 +31,7 @@ import { formatNumberForLocale } from '../utils/formatters';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
 
 export type WorkspaceTab = 'studio' | 'graph' | 'storage' | 'shahab';
-export type ProjectSaveStatus = 'saved' | 'saving' | 'sample' | 'error';
+export type ProjectSaveStatus = 'saved' | 'saving' | 'sample' | 'error' | 'unsaved';
 
 export interface HeaderWorkflowStepItem {
   id: StudioWorkflowStepId;
@@ -129,6 +129,10 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         ? isFa
           ? 'ذخیره شد'
           : 'Saved'
+        : saveStatus === 'unsaved'
+          ? isFa
+            ? 'ذخیره نشده'
+            : 'Unsaved'
         : saveStatus === 'error'
           ? isFa
             ? 'خطای ذخیره'

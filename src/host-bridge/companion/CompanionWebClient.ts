@@ -116,6 +116,16 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  if (typeof crypto === 'undefined' || typeof crypto.subtle?.digest !== 'function') {
+    throw new Error('Secure SHA-256 support is unavailable in this browser.');
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function base64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64);
   const out = new Uint8Array(binary.length);
@@ -508,6 +518,7 @@ export class CompanionWebClient {
           transferId,
           chunkIndex: chunksSent,
           chunkBase64: bytesToBase64(chunk),
+          chunkSha256: await sha256Hex(chunk),
         },
         params.signal,
       );
@@ -632,6 +643,12 @@ export class CompanionWebClient {
         params.signal?.removeEventListener('abort', onAbort);
       }
     } catch (error) {
+      if (submittedJobId) {
+        await this.sendIpc(
+          'JOB_CANCEL',
+          { jobId: submittedJobId },
+        ).catch(() => {});
+      }
       if (!submittedJobId) {
         await this.sendIpc(
           'CAPABILITY_EXECUTE',

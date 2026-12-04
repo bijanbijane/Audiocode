@@ -139,6 +139,9 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     page,
   }) => {
     await waitForAuditionStudioReady(page);
+    await expect(page.getByTestId('btn-run-persian-asr')).toHaveCount(1);
+    await expect(page.getByTestId('btn-inline-install-browser-persian-model')).toHaveCount(0);
+    await expect(page.getByTestId('btn-inline-install-native-asr')).toHaveCount(0);
     const asrRequests: string[] = [];
     page.on('request', (req) => {
       if (req.url().includes('/api/v1/asr/transcribe')) {
@@ -172,6 +175,82 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await runAsrBtn.click();
     await expect(page.getByTestId('studio-status-notice')).toBeVisible({ timeout: 10_000 });
     expect(asrRequests.length).toBe(cloudCountBeforeLocal);
+  });
+
+  test('F. Browser model persistence: Refresh downloads zero additional model content', async ({
+    page,
+  }) => {
+    test.setTimeout(300_000);
+    await waitForAuditionStudioReady(page);
+
+    let phase: 'first-install' | 'after-refresh' = 'first-install';
+    const artifactResponses: Record<'first-install' | 'after-refresh', Array<{ url: string; bytes: number }>> = {
+      'first-install': [],
+      'after-refresh': [],
+    };
+
+    page.on('response', (response) => {
+      const url = response.url();
+      if (!url.includes('/api/v1/local-models/shenava-rizen/artifacts/')) return;
+      void response.body().then((body) => {
+        artifactResponses[phase].push({ url, bytes: body.byteLength });
+      }).catch(() => {});
+    });
+
+    const firstInstall = await page.evaluate(async () => {
+      const installerUrl = new URL('/src/lifecycle/BrowserPersianModelInstaller.ts', window.location.origin).href;
+      const lifecycleUrl = new URL('/src/lifecycle/LocalModelLifecycleManager.ts', window.location.origin).href;
+      const installer = await import(installerUrl);
+      const lifecycle = await import(lifecycleUrl);
+      const manager = new lifecycle.LocalModelLifecycleManager();
+      await manager.initialize();
+      const result = await installer.installShenavaRizehInBrowser({
+        modelManager: manager,
+      });
+      return {
+        ok: result.ok,
+        modelId: result.modelId,
+        state: result.snapshot.state,
+      };
+    });
+    expect(firstInstall.ok).toBe(true);
+
+    await expect.poll(
+      () => artifactResponses['first-install'].reduce((sum, item) => sum + item.bytes, 0),
+      { timeout: 240_000 },
+    ).toBeGreaterThan(0);
+    const firstInstallBytes = artifactResponses['first-install'].reduce((sum, item) => sum + item.bytes, 0);
+
+    phase = 'after-refresh';
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForAuditionStudioReady(page);
+    const repeatInstall = await page.evaluate(async () => {
+      const installerUrl = new URL('/src/lifecycle/BrowserPersianModelInstaller.ts', window.location.origin).href;
+      const lifecycleUrl = new URL('/src/lifecycle/LocalModelLifecycleManager.ts', window.location.origin).href;
+      const installer = await import(installerUrl);
+      const lifecycle = await import(lifecycleUrl);
+      const manager = new lifecycle.LocalModelLifecycleManager();
+      await manager.initialize();
+      const result = await installer.installShenavaRizehInBrowser({
+        modelManager: manager,
+      });
+      return {
+        ok: result.ok,
+        modelId: result.modelId,
+        state: result.snapshot.state,
+      };
+    });
+    expect(repeatInstall.ok).toBe(true);
+
+    await page.waitForTimeout(1_500);
+    const repeatBytes = artifactResponses['after-refresh'].reduce((sum, item) => sum + item.bytes, 0);
+    console.log(JSON.stringify({
+      test: 'browser-model-persistence',
+      firstInstallBytes,
+      repeatAfterRefreshBytes: repeatBytes,
+    }));
+    expect(firstInstallBytes).toBeGreaterThan(0);
+    expect(repeatBytes).toBe(0);
   });
 
   test('E. Editing, EDL human review, Undo/Redo, Mission 06 Render & 14-Subsystem Health check', async ({

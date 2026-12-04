@@ -54,6 +54,7 @@ interface RenderExportModalProps {
   defaultSampleRate?: SampleRate;
   defaultCrossfadeMs?: 0 | 5 | 10 | 15;
   defaultFilenamePrefix?: string;
+  masterGainDb?: number;
   onStartRender: (config: AudioRenderConfig, resumeFromCheckpoint: boolean) => Promise<void> | void;
   onPauseRender: () => void;
   onCancelRender: () => void;
@@ -119,7 +120,13 @@ function formatSrtTimestamp(sec: number): string {
   )},${String(ms).padStart(3, '0')}`;
 }
 
-function buildSrtSubtitles(tokens: PersianWordToken[]): string {
+function buildSrtSubtitles(
+  tokens: PersianWordToken[],
+  approvedCuts: readonly {
+    readonly startFlicks: number;
+    readonly endFlicks: number;
+  }[] = [],
+): string {
   const active = tokens.filter((t) => !t.isCrosstalkSuppressed);
   if (active.length === 0) return '';
   const blocks: string[] = [];
@@ -128,10 +135,25 @@ function buildSrtSubtitles(tokens: PersianWordToken[]): string {
 
   for (let i = 0; i < active.length; i += chunkSize) {
     const slice = active.slice(i, i + chunkSize);
-    const startSec = flicksToSeconds(slice[0].range.startFlicks);
-    const endSec = Math.max(
-      startSec + 0.4,
-      flicksToSeconds(slice[slice.length - 1].range.endFlicks),
+    const projectTimeAfterCuts = (sourceSec: number): number => {
+      let shifted = sourceSec;
+      for (const cut of approvedCuts) {
+        const cutStart = flicksToSeconds(cut.startFlicks);
+        const cutEnd = flicksToSeconds(cut.endFlicks);
+        if (sourceSec >= cutEnd) {
+          shifted -= Math.max(0, cutEnd - cutStart);
+        } else if (sourceSec > cutStart) {
+          shifted -= Math.max(0, sourceSec - cutStart);
+        }
+      }
+      return Math.max(0, shifted);
+    };
+    const startSec = projectTimeAfterCuts(flicksToSeconds(slice[0].range.startFlicks));
+    const endSec = projectTimeAfterCuts(
+      Math.max(
+        flicksToSeconds(slice[slice.length - 1].range.endFlicks),
+        flicksToSeconds(slice[0].range.startFlicks) + 0.4,
+      ),
     );
     const line = slice.map((w) => w.displayText).join(' ');
     blocks.push(
@@ -259,6 +281,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   defaultSampleRate,
   defaultCrossfadeMs = 10,
   defaultFilenamePrefix = '',
+  masterGainDb = 0,
   onStartRender,
   onPauseRender,
   onCancelRender,
@@ -280,6 +303,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   const [crossfadeMs, setCrossfadeMs] = useState<number>(defaultCrossfadeMs);
   const [enableLimiter, setEnableLimiter] = useState<boolean>(true);
   const [showAdvancedMastering, setShowAdvancedMastering] = useState(false);
+  const [exportResultDirty, setExportResultDirty] = useState(false);
 
   const sanitizedDefaultName = useMemo(
     () => sanitizeExportFileName(projectTitle, defaultFilenamePrefix),
@@ -316,7 +340,14 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     renderState === 'RENDERING' ||
     renderState === 'FINALIZING' ||
     renderState === 'VALIDATING_OUTPUT';
-  const isCompleted = renderState === 'COMPLETED' && result !== null && result.ok;
+  const isCompleted =
+    renderState === 'COMPLETED' &&
+    result !== null &&
+    result.ok &&
+    !exportResultDirty &&
+    result.output !== null &&
+    result.output.bitsPerSample === (encoding === 'pcm16' ? 16 : encoding === 'pcm24' ? 24 : 32) &&
+    result.output.sampleRate === targetSampleRate;
 
   const fileExtension = container === 'rf64' ? 'rf64.wav' : 'wav';
   const cleanBaseName = (customFileName || sanitizedDefaultName)
@@ -359,7 +390,13 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleExportSrt = () => {
-    const srt = buildSrtSubtitles(tokens);
+    const approvedCuts = workflowState.edlSnapshot?.proposals
+      .filter((proposal) => proposal.status === 'APPROVED')
+      .map((proposal) => ({
+        startFlicks: proposal.originalRange?.startFlicks ?? proposal.proposedRange?.startFlicks ?? 0,
+        endFlicks: proposal.originalRange?.endFlicks ?? proposal.proposedRange?.endFlicks ?? 0,
+      })) ?? [];
+    const srt = buildSrtSubtitles(tokens, approvedCuts);
     const fileName = `${cleanBaseName || 'subtitles'}.srt`;
     triggerBrowserDownload(srt || '', fileName, 'text/plain;charset=utf-8');
     setExportedArtifactNotice(
@@ -550,7 +587,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   data-testid="select-export-format"
                   value={encoding}
                   disabled={isRunning}
-                  onChange={(e) => setEncoding(e.target.value as RenderExportEncoding)}
+                  onChange={(e) => {
+                    setEncoding(e.target.value as RenderExportEncoding);
+                    setExportResultDirty(true);
+                  }}
                   className="w-full min-h-[44px] sm:min-h-[36px] sm:h-9 rounded-xl bg-[var(--avp-bg)] border border-[var(--avp-border)] px-3 text-xs text-[var(--avp-text)] focus:outline-none focus:border-[var(--avp-brand)] cursor-pointer"
                 >
                   <option value="pcm16">
@@ -577,7 +617,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   data-testid="select-export-samplerate"
                   value={targetSampleRate}
                   disabled={isRunning}
-                  onChange={(e) => setTargetSampleRate(Number(e.target.value) as SampleRate)}
+                  onChange={(e) => {
+                    setTargetSampleRate(Number(e.target.value) as SampleRate);
+                    setExportResultDirty(true);
+                  }}
                   className="w-full min-h-[44px] sm:min-h-[36px] sm:h-9 rounded-xl bg-[var(--avp-bg)] border border-[var(--avp-border)] px-3 text-xs text-[var(--avp-text)] focus:outline-none focus:border-[var(--avp-brand)] cursor-pointer"
                 >
                   <option value={48000}>
@@ -932,7 +975,8 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
             type="button"
             data-testid="btn-start-mission06-render"
             disabled={isRunning}
-            onClick={() =>
+            onClick={() => {
+              setExportResultDirty(false);
               void onStartRender(
                 {
                   encoding,
@@ -940,10 +984,11 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   targetSampleRate,
                   defaultCrossfadeMs: crossfadeMs,
                   enableTransitionLimiter: enableLimiter,
+                  masterGainDb,
                 },
                 false,
-              )
-            }
+              );
+            }}
             className="avp-btn avp-btn-primary px-5 min-h-[44px] sm:min-h-[36px] shadow-[var(--avp-shadow-xs)]"
           >
             {isCompleted ? (

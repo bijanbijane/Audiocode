@@ -223,6 +223,21 @@ export function validateShortcutBinding(
   if (!trimmed || trimmed.length > 32) {
     return { valid: false, reason: 'EMPTY_OR_TOO_LONG' };
   }
+  const parts = trimmed.split('+').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0 || parts.length > 4) {
+    return { valid: false, reason: 'UNPARSEABLE' };
+  }
+  const modifierTokens = new Set(['mod', 'ctrl', 'control', 'meta', 'cmd', 'command', 'shift', 'alt', 'option']);
+  const keyParts = parts.filter((part) => !modifierTokens.has(part.toLowerCase()));
+  if (keyParts.length !== 1) {
+    return { valid: false, reason: 'UNPARSEABLE' };
+  }
+  const key = keyParts[0];
+  const validKey =
+    /^(Key[A-Za-z]|Digit[0-9]|[A-Za-z]|[0-9]|Comma|Period|Slash|Space|Enter|Tab|Escape|Backspace|Delete|Home|End|Arrow(?:Left|Right|Up|Down)|F([1-9]|1[0-2]))$/i.test(key);
+  if (!validKey) {
+    return { valid: false, reason: 'UNPARSEABLE' };
+  }
   if (RESERVED_BROWSER_SHORTCUTS.has(trimmed)) {
     return { valid: false, reason: 'BROWSER_RESERVED' };
   }
