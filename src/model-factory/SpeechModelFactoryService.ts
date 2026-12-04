@@ -679,7 +679,13 @@ export class SpeechModelFactoryService {
   }): ModelDeploymentRecord {
     const mv = this.getModelVersion(params.tenantId, params.modelVersionId);
     const pkg = this.packages.get(params.packageId);
-    if (!pkg || pkg.tenantId !== params.tenantId || !pkg.verifiedSafeToLoad) {
+    if (!pkg) {
+      throw new Error('PACKAGE_VALIDATION_REQUIRED: Model package missing or unverified.');
+    }
+    if (pkg.tenantId !== params.tenantId) {
+      throw new Error('TENANT_ISOLATION_DENIED: Resource access denied.');
+    }
+    if (!pkg.verifiedSafeToLoad) {
       throw new Error('PACKAGE_VALIDATION_REQUIRED: Model package missing or unverified.');
     }
     const isProdLike =
@@ -734,6 +740,10 @@ export class SpeechModelFactoryService {
     if (!dep) throw new Error(`DEPLOYMENT_NOT_FOUND: ${deploymentId}`);
     if (dep.tenantId !== tenantId) throw new Error('TENANT_ISOLATION_DENIED: Resource access denied.');
     return dep;
+  }
+
+  public listDeployments(tenantId: string): ModelDeploymentRecord[] {
+    return [...this.deployments.values()].filter((deployment) => deployment.tenantId === tenantId);
   }
 
   public promoteCanaryDeployment(params: {

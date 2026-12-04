@@ -71,6 +71,88 @@ function createMlPrincipalKey(params: {
   };
 }
 
+function createReadyCanaryDeployment(params: {
+  readonly dfGw: DataFactoryGateway;
+  readonly mlGw: ModelFactoryGateway;
+  readonly cp: PlatformControlPlaneService;
+  readonly tenantId: string;
+  readonly ownerId: string;
+  readonly modelId: string;
+  readonly experimentName: string;
+}) {
+  const project = params.cp.listProjects(params.tenantId)[0];
+  const dataset = params.dfGw.service.listDatasets(params.tenantId)[0];
+  const release = params.dfGw.service.listDatasetReleases(params.tenantId, dataset.datasetId)[0];
+  const experiment = params.mlGw.service.createExperiment({
+    tenantId: params.tenantId,
+    projectId: project.id,
+    experimentName: params.experimentName,
+    primaryObjective: 'PERSIAN_CER_REDUCTION',
+    hypothesis: {
+      problemAddressed: 'Gateway deployment authorization',
+      proposedChange: 'Seed a valid deployment fixture',
+      expectedMeasurableEffect: 'Enable deterministic authorization tests',
+      affectedDatasetSlices: ['persian_fa'],
+      possibleNegativeEffects: 'None',
+      acceptanceCriterion: 'A valid deployment can be tested without bypassing lifecycle gates',
+    },
+    modelFamily: 'ZIPFORMER',
+    architecture: 'ZIPFORMER',
+    initializationType: 'ADAPTER_TUNING',
+    baseModelVersion: 'base-1.0.0',
+    datasetReleaseIds: [release.datasetReleaseId],
+    requestedResourceClass: 'CPU_ONLY',
+    ownerId: params.ownerId,
+  });
+  const previousModel = params.mlGw.service.registerModelVersion({
+    tenantId: params.tenantId,
+    modelId: params.modelId,
+    version: '1.0.0',
+    experimentId: experiment.experimentId,
+    initialStatus: 'TRAINED',
+  });
+  const model = params.mlGw.service.registerModelVersion({
+    tenantId: params.tenantId,
+    modelId: params.modelId,
+    version: '2.0.0',
+    experimentId: experiment.experimentId,
+    parentModelVersionId: previousModel.modelVersionId,
+    initialStatus: 'TRAINED',
+  });
+  const evaluation = params.mlGw.service.runEvaluation({
+    tenantId: params.tenantId,
+    modelVersionId: model.modelVersionId,
+    datasetReleaseId: release.datasetReleaseId,
+    bootstrapIterations: 300,
+  });
+  const pkg = params.mlGw.service.packageAndValidateModel({
+    tenantId: params.tenantId,
+    modelVersionId: model.modelVersionId,
+  });
+  params.mlGw.service.approveModelForRelease({
+    tenantId: params.tenantId,
+    modelVersionId: model.modelVersionId,
+    evaluationId: evaluation.evaluationId,
+    packageId: pkg.packageId,
+    approverId: params.ownerId,
+    approverRole: 'OWNER',
+    approvalScope: 'production',
+    reason: 'Valid fixture for gateway authorization test',
+  });
+  const deployment = params.mlGw.service.deployModelVersion({
+    tenantId: params.tenantId,
+    modelVersionId: model.modelVersionId,
+    packageId: pkg.packageId,
+    environment: 'CANARY',
+    strategy: 'CANARY',
+    trafficPercentage: 10,
+    actorId: params.ownerId,
+    actorRole: 'OWNER',
+    previousModelVersionId: previousModel.modelVersionId,
+  });
+  return { model, pkg, deployment };
+}
+
 describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tenant Isolation', () => {
   it('1. Preserves legitimate end-to-end ML workflow with verified server-side actor provenance', async () => {
     const cp = new PlatformControlPlaneService();
@@ -119,6 +201,13 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
     });
     expect(expRes.status).toBe(201);
     const expId = (expRes.body as { experimentId: string }).experimentId;
+    const previousModel = mlGw.service.registerModelVersion({
+      tenantId: orgId,
+      modelId: 'gw-test-model',
+      version: '1.0.0',
+      experimentId: expId,
+      initialStatus: 'TRAINED',
+    });
 
     const runRes = mlGw.createTrainingRun({
       bearerToken: owner.bearer,
@@ -135,6 +224,7 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
         version: '2.0.0',
         experimentId: expId,
         trainingRunId: runId,
+        parentModelVersionId: previousModel.modelVersionId,
         tokenizerVersion: 'fa-en-subword-v1',
       },
     });
@@ -171,6 +261,7 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
         environment: 'CANARY',
         strategy: 'CANARY',
         trafficPercentage: 10,
+        previousModelVersionId: previousModel.modelVersionId,
       },
     });
     expect(canaryDep.status).toBe(201);
@@ -190,9 +281,7 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
       reason: 'Controlled post-release rollback drill',
     });
     expect(rolledBack.status).toBe(200);
-    expect((rolledBack.body as { rolledBackDeployment: { status: string } }).rolledBackDeployment.status).toBe(
-      'ROLLED_BACK'
-    );
+    expect((rolledBack.body as { status: string }).status).toBe('ROLLED_BACK');
   });
 
   it('2. Blocks role spoofing, forged approver fields, unauthorized deploy/promote/rollback, and membership anomalies', async () => {
@@ -205,6 +294,13 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
 
     const owner = createMlPrincipalKey({ cp, orgId, projectId, userId: 'usr_studio_owner_01', role: 'OWNER' });
     const developer = createMlPrincipalKey({ cp, orgId, projectId, userId: 'usr_ml_dev', role: 'DEVELOPER' });
+    const securityAuditor = createMlPrincipalKey({
+      cp,
+      orgId,
+      projectId,
+      userId: 'usr_ml_security_auditor',
+      role: 'SECURITY_AUDITOR',
+    });
     const analyst = createMlPrincipalKey({ cp, orgId, projectId, userId: 'usr_ml_analyst', role: 'ANALYST' });
     const viewer = createMlPrincipalKey({ cp, orgId, projectId, userId: 'usr_ml_viewer', role: 'VIEWER' });
     const readOnlyOwner = createMlPrincipalKey({
@@ -292,7 +388,7 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
       }).status
     ).toBe(403);
 
-    // Forged approverRole / approverId in body rejected even for authorized DEVELOPER -> zero approval created
+    // Unauthorised DEVELOPER and forged approver fields are rejected without creating approvals.
     expect(
       mlGw.approveModel({
         bearerToken: developer.bearer,
@@ -317,15 +413,30 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
     ).toBe(403);
     expect(mlGw.service.listApprovals(orgId, mv.modelVersionId).length).toBe(0);
 
-    // Legitimate DEVELOPER approval records actual DEVELOPER role & principalId
-    const devAppr = mlGw.approveModel({
-      bearerToken: developer.bearer,
-      actorRole: 'OWNER', // ignored
+    // Security Auditor can approve, but forged provenance remains forbidden.
+    expect(
+      mlGw.approveModel({
+        bearerToken: securityAuditor.bearer,
+        body: {
+          modelVersionId: mv.modelVersionId,
+          evaluationId: ev.evaluationId,
+          packageId: pkg.packageId,
+          approverRole: 'OWNER',
+        },
+      }).status
+    ).toBe(403);
+    const auditedApproval = mlGw.approveModel({
+      bearerToken: securityAuditor.bearer,
+      actorRole: 'OWNER',
       body: { modelVersionId: mv.modelVersionId, evaluationId: ev.evaluationId, packageId: pkg.packageId },
     });
-    expect(devAppr.status).toBe(201);
-    expect((devAppr.body as { approverId: string; approverRole: string }).approverId).toBe('usr_ml_dev');
-    expect((devAppr.body as { approverId: string; approverRole: string }).approverRole).toBe('DEVELOPER');
+    expect(auditedApproval.status).toBe(201);
+    expect((auditedApproval.body as { approverId: string; approverRole: string }).approverId).toBe(
+      'usr_ml_security_auditor',
+    );
+    expect((auditedApproval.body as { approverId: string; approverRole: string }).approverRole).toBe(
+      'SECURITY_AUDITOR',
+    );
 
     // DEVELOPER attempting PRODUCTION/CANARY deployment with spoofed actorRole='OWNER' -> 403 & zero deployment created
     const depsBefore = mlGw.service.listDeployments(orgId).length;
@@ -435,13 +546,29 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
     await mlGw.service.ensureSandboxDemoSeeded(orgB.id);
     const ownerB = createMlPrincipalKey({ cp, orgId: orgB.id, projectId: prjB.id, userId: 'usr_owner_b_ml', role: 'OWNER' });
 
-    const summaryA = mlGw.service.getSandboxLifecycleSummary(orgA);
-    const summaryB = mlGw.service.getSandboxLifecycleSummary(orgB.id);
-    const modelA = summaryA.models[0];
-    const pkgA = summaryA.packages[0];
-    const depA = summaryA.deployments[0];
-    const modelB = summaryB.models[0];
-    const pkgB = summaryB.packages[0];
+    const fixtureA = createReadyCanaryDeployment({
+      dfGw,
+      mlGw,
+      cp,
+      tenantId: orgA,
+      ownerId: ownerA.userId,
+      modelId: 'cross-tenant-a-model',
+      experimentName: 'cross-tenant-a-fixture',
+    });
+    const fixtureB = createReadyCanaryDeployment({
+      dfGw,
+      mlGw,
+      cp,
+      tenantId: orgB.id,
+      ownerId: ownerB.userId,
+      modelId: 'cross-tenant-b-model',
+      experimentName: 'cross-tenant-b-fixture',
+    });
+    const modelA = fixtureA.model;
+    const pkgA = fixtureA.pkg;
+    const depA = fixtureA.deployment;
+    const modelB = fixtureB.model;
+    const pkgB = fixtureB.pkg;
 
     await withMlHttpServer(mlGw, async (baseUrl) => {
       // HTTP integration: VIEWER sends x-avapardaz-role: OWNER + ?role=OWNER + body actorRole='OWNER' on /v1/ml/deployments/:id/promote
@@ -489,6 +616,7 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
       });
       expect(crossModelDep.status).toBe(403);
 
+      const tenantBDeploymentsBefore = mlGw.service.listDeployments(orgB.id).length;
       const crossPkgDep = await fetch(`${baseUrl}/v1/ml/deployments`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: ownerB.bearer },
@@ -501,6 +629,7 @@ describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tena
         }),
       });
       expect(crossPkgDep.status).toBe(403);
+      expect(mlGw.service.listDeployments(orgB.id)).toHaveLength(tenantBDeploymentsBefore);
 
       // Cross-tenant deployment promotion & rollback: Tenant B tries to promote/rollback Tenant A's deployment -> 403
       const crossPromote = await fetch(`${baseUrl}/v1/ml/deployments/${depA.deploymentId}/promote`, {
