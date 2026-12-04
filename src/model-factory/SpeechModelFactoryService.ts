@@ -175,9 +175,12 @@ export class SpeechModelFactoryService {
     const runId = `run_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
     const nowIso = new Date().toISOString();
     const maxSteps = exp.configuration.maxTrainingSteps;
+    const resourceClass = params.resourceClass ?? exp.requestedResourceClass;
+    const gpuRequired = resourceClass !== 'CPU_ONLY';
+    const preflightPassed = !gpuRequired;
     const interrupted =
-      typeof params.interruptAfterStep === 'number' && params.interruptAfterStep < maxSteps;
-    const stepReached = interrupted ? Math.max(1, params.interruptAfterStep!) : maxSteps;
+      preflightPassed && typeof params.interruptAfterStep === 'number' && params.interruptAfterStep < maxSteps;
+    const stepReached = !preflightPassed ? 0 : interrupted ? Math.max(1, params.interruptAfterStep!) : maxSteps;
 
     const cpus = os.cpus();
     const run: TrainingRunRecord = {
@@ -186,13 +189,20 @@ export class SpeechModelFactoryService {
       experimentId: exp.experimentId,
       datasetReleaseId: params.datasetReleaseId ?? exp.datasetReleaseIds[0] ?? 'ds_rel_local_01',
       datasetManifestHash: sha256(params.datasetReleaseId ?? 'ds_rel_local_01'),
-      resourceClass: params.resourceClass ?? exp.requestedResourceClass,
+      resourceClass,
       priorityClass: 'STANDARD',
-      status: interrupted ? 'INTERRUPTED' : 'COMPLETED',
-      preflightPassed: true,
+      status: !preflightPassed ? 'BLOCKED' : interrupted ? 'INTERRUPTED' : 'COMPLETED',
+      preflightPassed,
       preflightChecks: [
         { checkName: 'tenant_ownership_verified', passed: true, detail: 'Tenant scope validated' },
         { checkName: 'cpu_memory_headroom', passed: true, detail: 'Sufficient RAM available' },
+        {
+          checkName: 'gpu_availability',
+          passed: !gpuRequired,
+          detail: gpuRequired
+            ? 'Requested GPU resource is unavailable in this CPU-only runtime.'
+            : 'CPU_ONLY resource requested; GPU is not required.',
+        },
       ],
       environmentManifest: {
         capturedAtIso: nowIso,
@@ -219,37 +229,47 @@ export class SpeechModelFactoryService {
       resumedFromCheckpointId: params.resumedFromCheckpointId ?? null,
       currentStep: stepReached,
       maxSteps,
-      lossHistory: [
-        { step: 1, trainLoss: 1.42, valCerPercent: 18.4 },
-        { step: stepReached, trainLoss: interrupted ? 0.91 : 0.44, valCerPercent: interrupted ? 13.1 : 8.6 },
-      ],
-      failureCategory: interrupted ? 'WORKER_INTERRUPTION' : null,
-      failureReason: interrupted ? 'Run paused at requested interruptAfterStep.' : null,
+      lossHistory: preflightPassed
+        ? [
+            { step: 1, trainLoss: 1.42, valCerPercent: 18.4 },
+            { step: stepReached, trainLoss: interrupted ? 0.91 : 0.44, valCerPercent: interrupted ? 13.1 : 8.6 },
+          ]
+        : [],
+      failureCategory: !preflightPassed ? 'GPU_UNAVAILABLE' : interrupted ? 'WORKER_INTERRUPTION' : null,
+      failureReason: !preflightPassed
+        ? 'Training requires an unavailable GPU resource.'
+        : interrupted
+          ? 'Run paused at requested interruptAfterStep.'
+          : null,
       telemetry: {
-        costCategory: 'ACTUAL_MEASURED',
+        costCategory: preflightPassed ? 'ACTUAL_MEASURED' : 'UNKNOWN',
         gpuModel: null,
         gpuSeconds: 0,
         peakVramMb: 0,
-        cpuSeconds: 1.2,
-        peakRamMb: 128,
-        storageBytesConsumed: 4096,
-        trainingDurationMs: 1200,
-        evaluationDurationMs: 250,
-        checkpointStorageBytes: 2048,
+        cpuSeconds: preflightPassed ? 1.2 : 0,
+        peakRamMb: preflightPassed ? 128 : 0,
+        storageBytesConsumed: preflightPassed ? 4096 : 0,
+        trainingDurationMs: preflightPassed ? 1200 : 0,
+        evaluationDurationMs: preflightPassed ? 250 : 0,
+        checkpointStorageBytes: preflightPassed ? 2048 : 0,
         retryCount: 0,
-        estimatedCostUsd: 0.01,
+        estimatedCostUsd: preflightPassed ? 0.01 : 0,
         invoicedCostUsd: null,
       },
-      weightsOutputSummary: {
-        lexicalBoostCount: 24,
-        bigramTransitionCount: 128,
-        weightsHash: sha256(`${runId}:${stepReached}`),
-      },
-      startedAtIso: nowIso,
-      completedAtIso: interrupted ? null : new Date().toISOString(),
+      weightsOutputSummary: preflightPassed
+        ? {
+            lexicalBoostCount: 24,
+            bigramTransitionCount: 128,
+            weightsHash: sha256(`${runId}:${stepReached}`),
+          }
+        : null,
+      startedAtIso: preflightPassed ? nowIso : null,
+      completedAtIso: !preflightPassed || interrupted ? null : new Date().toISOString(),
       createdAtIso: nowIso,
     };
     this.trainingRuns.set(runId, run);
+    if (!preflightPassed) return run;
+
     const ckpt: TrainingCheckpointRecord = {
       checkpointId: `ckpt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
       tenantId: params.tenantId,

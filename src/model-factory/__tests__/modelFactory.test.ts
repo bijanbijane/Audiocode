@@ -76,6 +76,9 @@ test('Phase 13.1 & 13.2: Experiment immutability, GPU preflight honesty, cancell
   assert.equal(blockedRun.status, 'BLOCKED');
   assert.equal(blockedRun.failureCategory, 'GPU_UNAVAILABLE');
   assert.equal(blockedRun.preflightPassed, false);
+  assert.equal(blockedRun.currentStep, 0);
+  assert.equal(blockedRun.weightsOutputSummary, null);
+  assert.equal(mf.listCheckpointsForRun(tenantId, blockedRun.trainingRunId).length, 0);
 
   // CPU_ONLY real run interrupted at step 4 -> verify atomic checkpoint -> resume to step 12!
   const cpuExp = mf.createExperiment({
