@@ -92,6 +92,9 @@ export class SpeechModelFactoryService {
     readonly requestedResourceClass: ResourceClass;
     readonly ownerId: string;
   }): MlExperimentRecord {
+    if (params.datasetReleaseIds.length === 0 || params.datasetReleaseIds.some((releaseId) => !releaseId.trim())) {
+      throw new Error('VALIDATION_ERROR: DATASET_REFERENCE_REQUIRED: At least one dataset release is required.');
+    }
     for (const ex of this.experiments.values()) {
       if (ex.tenantId === params.tenantId && ex.experimentName === params.experimentName) {
         throw new Error(`DUPLICATE_EXPERIMENT_CONFLICT: Experiment "${params.experimentName}" already exists.`);

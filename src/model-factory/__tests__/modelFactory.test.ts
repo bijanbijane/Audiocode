@@ -40,6 +40,7 @@ test('Phase 13.1 & 13.2: Experiment immutability, GPU preflight honesty, cancell
         initializationType: 'ADAPTER_TUNING',
         baseModelVersion: 'ASR-FA-EN-0.9.0-BASELINE',
         datasetReleaseIds: [],
+        requestedResourceClass: 'CPU_ONLY',
         ownerId: 'usr_1',
       }),
     /DATASET_REFERENCE_REQUIRED/

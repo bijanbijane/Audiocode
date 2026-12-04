@@ -154,6 +154,36 @@ function createReadyCanaryDeployment(params: {
 }
 
 describe('Phase 13 ModelFactoryGateway Hardened Authorization, Provenance & Tenant Isolation', () => {
+  it('rejects experiments without dataset lineage before creating a record', () => {
+    const cp = new PlatformControlPlaneService();
+    const mlGw = new ModelFactoryGateway(cp, new DataFactoryGateway(cp).service);
+
+    expect(() =>
+      mlGw.service.createExperiment({
+        tenantId: 'org_avapardaz_sandbox',
+        projectId: 'prj_test',
+        experimentName: 'missing-dataset-lineage',
+        primaryObjective: 'PERSIAN_CER_REDUCTION',
+        hypothesis: {
+          problemAddressed: 'Missing dataset lineage',
+          proposedChange: 'Reject an untraceable experiment',
+          expectedMeasurableEffect: 'Every experiment references an immutable release',
+          affectedDatasetSlices: ['persian_fa'],
+          possibleNegativeEffects: 'None',
+          acceptanceCriterion: 'Reject with DATASET_REFERENCE_REQUIRED',
+        },
+        modelFamily: 'ZIPFORMER',
+        architecture: 'ZIPFORMER',
+        initializationType: 'ADAPTER_TUNING',
+        baseModelVersion: 'base-1.0.0',
+        datasetReleaseIds: [],
+        requestedResourceClass: 'CPU_ONLY',
+        ownerId: 'usr_test',
+      }),
+    ).toThrow(/DATASET_REFERENCE_REQUIRED/);
+    expect(mlGw.service.listExperiments('org_avapardaz_sandbox')).toHaveLength(0);
+  });
+
   it('1. Preserves legitimate end-to-end ML workflow with verified server-side actor provenance', async () => {
     const cp = new PlatformControlPlaneService();
     const dfGw = new DataFactoryGateway(cp);
