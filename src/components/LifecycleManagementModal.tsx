@@ -33,6 +33,7 @@ import {
   StorageAndDiagnosticsManager,
   StorageBreakdownReport,
 } from '../lifecycle';
+import { validateOnnxModelBlob } from '../lifecycle/OnnxModelFileValidator';
 import { sha256Blob } from '../utils/StreamingSha256';
 import { projectLibraryStore } from '../projects/projectLibraryStore';
 import {
@@ -237,6 +238,21 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
           isFa
             ? 'حجم فایل مدل از سقف مجاز ۲ گیگابایت بیشتر است.'
             : 'Selected model file exceeds the 2 GiB maximum size limit.',
+        );
+        return;
+      }
+
+      // Validate the untrusted file's ONNX ModelProto envelope before hashing or
+      // entering the lifecycle manager's OPFS staging/activation transaction.
+      try {
+        await validateOnnxModelBlob(file);
+      } catch (validationError) {
+        const detail =
+          validationError instanceof Error ? validationError.message : String(validationError);
+        setStatusMessage(
+          isFa
+            ? 'فایل انتخاب‌شده ساختار معتبر ONNX ندارد و نصب نشد.'
+            : `Selected file is not a valid ONNX model and was rejected: ${detail}`,
         );
         return;
       }
