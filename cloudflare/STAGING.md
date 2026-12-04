@@ -47,12 +47,18 @@ dated snapshots below are historical unless explicitly superseded.
 
 - TypeScript, lint, Cloudflare asset build, both Wrangler dry-runs, Backend
   contract tests (21/21), Platform separation tests (36/36), Vitest (139/139),
-  and live Staging E2E (3/3) passed.
-- The broader Node unit suite reported 997 passing, 23 skipped, and one failed
-  CORE-02 multi-format probe test. The local `ffprobe-static` package resolves
-  to a binary under `darwin/arm64` that `file` identifies as x86_64; the probe
-  process exceeded its 8-second timeout. This is a local test-toolchain
-  architecture mismatch; it does not affect the deployed browser Worker.
+  local Chromium E2E (4/4), and live Staging E2E (3/3) passed.
+- The full Node unit suite was rerun with a verified native macOS arm64
+  `ffprobe` binary supplied through `FFPROBE_BINARY_PATH`: 1,021 tests,
+  998 passed, 23 skipped, 0 failed. The CORE-02 real multi-format decode test
+  passed against WAV, MP3, FLAC, OGG, M4A, and WebM.
+- The repository dependency remains unchanged: upstream `ffprobe-static@3.1.0`
+  resolves on this Apple Silicon host to a `darwin/arm64` path whose binary is
+  actually x86_64. The native arm64 test binary was obtained from the
+  `@w6s/ffprobe-static@3.1.1` compatibility fork, checked against its published
+  SHA-256 build metadata, and used only from a temporary directory. No package,
+  lockfile, or production runtime dependency was changed. A durable dependency
+  replacement still requires a separate compatibility and license review.
 
 ## Backend staging
 
