@@ -3291,7 +3291,7 @@ export default function App() {
         setAsrInlineFeedback({
           kind: 'NO_SPEECH',
           titleFa: 'گفتاری توسط موتور محلی تشخیص داده نشد',
-          messageFa: `موتور ${result.modelId} فایل صوتی را بررسی کرد اما کلمه گفتاری قابل تشخیصی نیافت. برای تست واقعی یک فایل گفتار فارسی وارد کنید.`,
+          messageFa: `موتور ${result.modelId} فایل صوتی را بررسی کرد اما کلمه گفتاری قابل تشخیصی نیافت (فایل پیش‌فرض شامل موج آزمایشی است). برای تست واقعی، دکمه «تست با نمونه صوت واقعی فارسی» را بزنید یا فایل گفتار فارسی خود را وارد کنید.`,
         });
         setStatusNotice(
           `گفتاری در این فایل صوتی تشخیص داده نشد (${result.modelId} | RTF=${result.realTimeFactor}).`,
@@ -3566,6 +3566,10 @@ export default function App() {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      workflowRef.current?.setAsrState({
+        state: 'INFERENCE_FAILED',
+        message: msg,
+      });
       setAsrInlineFeedback({
         kind: 'INFERENCE_ERROR',
         titleFa: 'خطا در اجرای نمونه صوتی محلی',
@@ -5660,6 +5664,11 @@ export default function App() {
               cloudAsrConfigured={cloudAsrConfigured}
               activeFailure={activeFailure}
               onDismissFailure={() => setActiveFailure(null)}
+              onRetryFailure={() => {
+                if (isTranscribingAsr || isInstallingBrowserModel) return;
+                setActiveFailure(null);
+                void handleRunPersianAsr();
+              }}
               onRecoverFailure={() => {
                 setLifecycleInitialTab('model');
                 setLifecycleModalOpen(true);

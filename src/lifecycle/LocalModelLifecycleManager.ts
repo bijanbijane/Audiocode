@@ -1341,4 +1341,25 @@ export class LocalModelLifecycleManager {
       // ignore best-effort cleanup failure
     }
   }
+
+  public async saveActiveModelTokensTxt(tokensText: string): Promise<boolean> {
+    if (!this.activeModel || typeof tokensText !== 'string' || tokensText.trim().length === 0) {
+      return false;
+    }
+    try {
+      await this.storage.writeTextFile(this.activeModel.storageDirectory, 'tokens.txt', tokensText);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async readActiveModelTokensTxt(): Promise<string | null> {
+    if (!this.activeModel) return null;
+    try {
+      return await this.storage.readTextFile(this.activeModel.storageDirectory, 'tokens.txt');
+    } catch {
+      return null;
+    }
+  }
 }

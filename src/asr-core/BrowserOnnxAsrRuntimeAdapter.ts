@@ -104,8 +104,8 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
 
     this.workerClient = new StudioAsrWorkerClient({
       workerFactory: options.workerFactory,
-      initTimeoutMs: options.initTimeoutMs ?? 45_000,
-      requestTimeoutMs: options.inferenceTimeoutMs ?? 60_000,
+      initTimeoutMs: options.initTimeoutMs ?? 90_000,
+      requestTimeoutMs: options.inferenceTimeoutMs ?? 120_000,
     });
   }
 

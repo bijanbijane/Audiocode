@@ -27,6 +27,7 @@ export interface OrtWebBindingLike {
       wasmPaths: string;
       simd: boolean;
       numThreads: number;
+      proxy?: boolean;
     };
   };
   Tensor: new (
@@ -115,10 +116,25 @@ export class WebWorkerOrtRuntimeProvider implements OrtRuntimeProvider {
     this.configuredNumThreads = isIsolated ? Math.min(4, Math.max(1, cores - 1)) : 1;
 
     if (this.customOrtWebBinding) {
-      this.customOrtWebBinding.env.wasm.wasmPaths = this.wasmAssetsBasePath;
+      this.customOrtWebBinding.env.wasm.wasmPaths = this.resolveWasmBasePath();
       this.customOrtWebBinding.env.wasm.simd = true;
       this.customOrtWebBinding.env.wasm.numThreads = this.configuredNumThreads;
+      this.customOrtWebBinding.env.wasm.proxy = false;
     }
+  }
+
+  private resolveWasmBasePath(): string {
+    const raw = this.wasmAssetsBasePath || '/ort/';
+    const withTrailingSlash = raw.endsWith('/') || raw.endsWith('\\') ? raw : `${raw}/`;
+    if (
+      withTrailingSlash.startsWith('/') &&
+      typeof self !== 'undefined' &&
+      self.location?.origin &&
+      self.location.origin !== 'null'
+    ) {
+      return `${self.location.origin}${withTrailingSlash}`;
+    }
+    return withTrailingSlash;
   }
 
   public createTensor(
@@ -158,6 +174,25 @@ export class WebWorkerOrtRuntimeProvider implements OrtRuntimeProvider {
     } catch (err) {
       // Automatic safe fallback to WASM SIMD if WebGPU driver rejects an ONNX operator
       if (providersToTry.includes('webgpu')) {
+        try {
+          return await ortBinding.InferenceSession.create(modelBytesOrPath, {
+            executionProviders: ['wasm'],
+            graphOptimizationLevel: 'all',
+          });
+        } catch (wasmErr) {
+          if (ortBinding.env.wasm.numThreads > 1) {
+            ortBinding.env.wasm.numThreads = 1;
+            return await ortBinding.InferenceSession.create(modelBytesOrPath, {
+              executionProviders: ['wasm'],
+              graphOptimizationLevel: 'all',
+            });
+          }
+          throw wasmErr;
+        }
+      }
+      // Fallback to single-thread WASM if multi-threaded pthread worker initialization fails
+      if (ortBinding.env.wasm.numThreads > 1) {
+        ortBinding.env.wasm.numThreads = 1;
         return await ortBinding.InferenceSession.create(modelBytesOrPath, {
           executionProviders: ['wasm'],
           graphOptimizationLevel: 'all',
@@ -172,9 +207,10 @@ export class WebWorkerOrtRuntimeProvider implements OrtRuntimeProvider {
       return this.loadedOrtBinding;
     }
     const ort = (await import('onnxruntime-web')) as unknown as OrtWebBindingLike;
-    ort.env.wasm.wasmPaths = this.wasmAssetsBasePath;
+    ort.env.wasm.wasmPaths = this.resolveWasmBasePath();
     ort.env.wasm.simd = true;
     ort.env.wasm.numThreads = this.configuredNumThreads;
+    ort.env.wasm.proxy = false;
     this.loadedOrtBinding = ort;
     return ort;
   }

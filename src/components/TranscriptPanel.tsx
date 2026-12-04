@@ -2038,6 +2038,18 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 </button>
               )}
 
+              {asrInlineFeedback.kind === 'NO_SPEECH' && onLoadAndTranscribeSamplePersianAudio && (
+                <button
+                  type="button"
+                  data-testid="btn-inline-test-sample-persian"
+                  disabled={isTranscribingAsr}
+                  onClick={onLoadAndTranscribeSamplePersianAudio}
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--avp-accent)] text-white font-semibold text-xs hover:bg-[var(--avp-accent-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  {isFa ? 'تست با نمونه صوت واقعی فارسی' : 'Test Real Persian Sample'}
+                </button>
+              )}
+
               {onRetryCompanionConnection && (
                 <button
                   type="button"
@@ -2135,19 +2147,17 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                     : 'Tip: Once transcribed, click any word to seek audio, edit spelling safely, or apply non-destructive cuts.'}
                 </span>
               </div>
-              {onLoadAndTranscribeSamplePersianAudio &&
-                (shahabRuntimeStatus?.available ||
-                  companionHealth?.runtime?.available ||
-                  hasBrowserInstalledModel) && (
-                  <button
-                    type="button"
-                    data-testid="btn-empty-test-sample-persian"
-                    onClick={onLoadAndTranscribeSamplePersianAudio}
-                    className="avp-btn avp-btn-tonal min-h-[44px] sm:min-h-[32px]"
-                  >
-                    {isFa ? 'تست با نمونه فارسی' : 'Test Persian Sample'}
-                  </button>
-                )}
+              {onLoadAndTranscribeSamplePersianAudio && (
+                <button
+                  type="button"
+                  data-testid="btn-empty-test-sample-persian"
+                  disabled={isTranscribingAsr}
+                  onClick={onLoadAndTranscribeSamplePersianAudio}
+                  className="avp-btn avp-btn-tonal min-h-[44px] sm:min-h-[32px] disabled:opacity-50"
+                >
+                  {isFa ? 'تست با نمونه فارسی' : 'Test Persian Sample'}
+                </button>
+              )}
             </div>
           </div>
         ) : (

@@ -509,6 +509,56 @@ async function startServer() {
     }),
   );
 
+  // Serve ONNX Runtime Web WASM/MJS workers (/ort/*) directly before Vite middlewares and SPA fallback
+  // so dynamic module imports like /ort/ort-wasm-simd-threaded.jsep.mjs?import always return 200 JS/WASM.
+  const ORT_RUNTIME_ASSET_RE = /^ort[\w.-]*\.(?:m?js|wasm|map)$/i;
+  const ortDistCandidates = IS_PROD
+    ? [
+        path.resolve(__dirname, 'dist', 'ort'),
+        path.resolve(__dirname, 'node_modules', 'onnxruntime-web', 'dist'),
+      ]
+    : [path.resolve(__dirname, 'node_modules', 'onnxruntime-web', 'dist')];
+  app.use('/ort', (req, res) => {
+    const relPath = req.path.replace(/^\/+/, '');
+    if (
+      !relPath ||
+      relPath.includes('/') ||
+      relPath.includes('\\') ||
+      !ORT_RUNTIME_ASSET_RE.test(relPath)
+    ) {
+      res.status(404).json({ error: 'ORT_ASSET_NOT_FOUND' });
+      return;
+    }
+
+    for (const dir of ortDistCandidates) {
+      if (!fs.existsSync(dir)) continue;
+      const realRoot = fs.realpathSync(dir);
+      const candidate = path.join(realRoot, relPath);
+      if (!fs.existsSync(candidate)) continue;
+      const realFile = fs.realpathSync(candidate);
+      if (!realFile.startsWith(realRoot + path.sep) || !fs.statSync(realFile).isFile()) {
+        continue;
+      }
+
+      const lower = relPath.toLowerCase();
+      if (lower.endsWith('.wasm')) {
+        res.setHeader('Content-Type', 'application/wasm');
+      } else if (lower.endsWith('.mjs') || lower.endsWith('.js')) {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      } else if (lower.endsWith('.map')) {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      }
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.sendFile(realFile);
+      return;
+    }
+
+    res.status(404).json({ error: 'ORT_ASSET_NOT_FOUND', file: relPath });
+  });
+
   // ── Phases 1–4 API Routes: Engines, Leaderboards, Model Development ─────────
   app.post('/api/v1/lab/provider-transcribe', (req, res) => {
     const body = req.body as { engineId?: string };

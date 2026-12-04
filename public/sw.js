@@ -22,6 +22,7 @@ var APP_SHELL_CRITICAL_ASSETS = [
 
 function shouldBypassShellInterception(url, origin, requestHeaders) {
   if (
+    url.pathname.startsWith("/ort/") ||
     url.pathname.startsWith("/models/") ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/v1/")
