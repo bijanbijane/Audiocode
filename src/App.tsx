@@ -2741,7 +2741,7 @@ export default function App() {
       speakerName: targetTrack.speakerLabel,
       rawTranscriptText: customPersianScript,
       acousticProfile: asset.acousticProfile,
-      alignmentSource: 'ForcedAlignment',
+      alignmentSource: 'Estimated',
     });
 
     const otherTrackTokens = tokens.filter((t) => t.trackId !== targetTrack.id);
@@ -3402,7 +3402,9 @@ export default function App() {
         setShahabRuntimeStatus(liveShahab);
       }
 
-      const useShahabServer = Boolean(liveShahab?.available);
+      const useShahabServer =
+        Boolean(liveShahab?.available) &&
+        import.meta.env.VITE_ENABLE_EXPERIMENTAL_ZIPFORMER_STUDIO === 'true';
       setStatusNotice(
         useShahabServer
           ? 'در حال بارگذاری نمونه صوتی واقعی فارسی و اجرای موتور شهاب (Zipformer INT8)...'

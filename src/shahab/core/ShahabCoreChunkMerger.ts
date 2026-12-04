@@ -97,7 +97,7 @@ export function planVadAwareAudioChunks(params: {
       };
     }
 
-    if (vad.hasSpeech && vad.segments.length > 0 && totalSamples / safeRate > maxChunkSec) {
+    if (vad.hasSpeech && vad.segments.length > 0) {
       const chunks: ChunkRangeSamples[] = vad.segments.map((seg, idx) => ({
         index: idx,
         startSample: seg.startSample,

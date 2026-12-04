@@ -134,7 +134,8 @@ export function buildCompanionTranscriptTokens(params: {
         startFlicks: startF,
         endFlicks: endF,
       },
-      confidence: item.confidence,
+      confidence: item.confidence ?? 0,
+      confidenceAvailable: item.confidence !== null,
       alignmentSource: item.alignmentSource,
       detectedLanguage: /[A-Za-z]/.test(item.word) ? 'EN' : 'FA',
     };

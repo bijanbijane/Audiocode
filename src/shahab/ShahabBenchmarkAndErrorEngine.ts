@@ -18,6 +18,8 @@ export interface DualTrackSampleResult {
   readonly trackBNormalized: DualTrackScoreMetric;
 }
 
+export type DualTrackEvaluationMetrics = DualTrackSampleResult;
+
 export interface ShahabDatasetManifest {
   readonly schemaVersion: string;
   readonly manifestId: string;
@@ -51,6 +53,27 @@ export interface ShahabDatasetLeakReport {
   readonly clean: boolean;
   readonly crossSplitTranscriptLeaks?: readonly string[];
   readonly crossSplitLineageLeaks?: readonly string[];
+}
+
+export interface ShahabBenchmarkRunArtifact {
+  readonly executionId: string;
+  readonly profile: unknown;
+  readonly aggregateTrackA: DualTrackScoreMetric;
+  readonly aggregateTrackB: DualTrackScoreMetric;
+  readonly performance: {
+    readonly totalLatencyMs: number;
+    readonly totalAudioDurationSec: number;
+    readonly realTimeFactor: number;
+  };
+  readonly perSampleOutputs: readonly {
+    readonly sampleId: string;
+    readonly rawHypothesis: string;
+    readonly normalizedHypothesis: string;
+    readonly latencyMs: number;
+    readonly realTimeFactor: number;
+    readonly trackA: DualTrackScoreMetric;
+    readonly trackB: DualTrackScoreMetric;
+  }[];
 }
 
 export function detectDatasetLeakage(manifest: ShahabDatasetManifest): ShahabDatasetLeakReport {
@@ -136,11 +159,14 @@ function computeTrackMetrics(reference: string, hypothesis: string): DualTrackSc
 export function evaluateDualTrackSample(params: {
   readonly referenceVerbatim: string;
   readonly rawHypothesis: string;
+  readonly normalizedHypothesis?: string;
 }): DualTrackSampleResult {
   const refRaw = params.referenceVerbatim.trim();
   const hypRaw = params.rawHypothesis.trim();
   const refNorm = normalizePersianTextDeterministic(refRaw).normalized;
-  const hypNorm = normalizePersianTextDeterministic(hypRaw).normalized;
+  const hypNorm = normalizePersianTextDeterministic(
+    params.normalizedHypothesis?.trim() || hypRaw,
+  ).normalized;
 
   return {
     trackAVerbatim: computeTrackMetrics(refRaw, hypRaw),
@@ -149,14 +175,100 @@ export function evaluateDualTrackSample(params: {
 }
 
 export class SHAHABBenchmarkRunner {
-  constructor(public readonly benchmarkDir: string) {}
-
   public async runBenchmark(params: {
     readonly manifest: ShahabDatasetManifest;
     readonly profile: unknown;
-  }): Promise<{ readonly passed: boolean; readonly sampleCount: number }> {
+    readonly transcribeSample: (sample: ShahabDatasetManifest['samples'][number]) => Promise<{
+      readonly rawText: string;
+      readonly normalizedText: string;
+      readonly latencyMs: number;
+    }>;
+  }): Promise<{
+    readonly passed: true;
+    readonly sampleCount: number;
+    readonly artifact: ShahabBenchmarkRunArtifact;
+  }> {
     const report = detectDatasetLeakage(params.manifest);
-    return { passed: report.clean, sampleCount: params.manifest.samples.length };
+    if (!report.clean) {
+      throw new Error(
+        `BENCHMARK_DATASET_LEAKAGE: ${JSON.stringify({
+          crossSplitTranscriptLeaks: report.crossSplitTranscriptLeaks ?? [],
+          crossSplitLineageLeaks: report.crossSplitLineageLeaks ?? [],
+        })}`,
+      );
+    }
+    if (params.manifest.samples.length === 0) {
+      throw new Error('BENCHMARK_EMPTY_DATASET: At least one sample is required.');
+    }
+
+    const outputs: ShahabBenchmarkRunArtifact['perSampleOutputs'][number][] = [];
+    for (const sample of params.manifest.samples) {
+      if (!Number.isFinite(sample.durationSec) || sample.durationSec <= 0) {
+        throw new Error(`BENCHMARK_INVALID_DURATION: ${sample.sampleId}`);
+      }
+      const result = await params.transcribeSample(sample);
+      if (
+        typeof result.rawText !== 'string' ||
+        typeof result.normalizedText !== 'string' ||
+        !Number.isFinite(result.latencyMs) ||
+        result.latencyMs < 0
+      ) {
+        throw new Error(`BENCHMARK_INVALID_INFERENCE_RESULT: ${sample.sampleId}`);
+      }
+      const dualTrack = evaluateDualTrackSample({
+        referenceVerbatim: sample.referenceTranscriptVerbatim,
+        rawHypothesis: result.rawText,
+        normalizedHypothesis: result.normalizedText,
+      });
+      outputs.push({
+        sampleId: sample.sampleId,
+        rawHypothesis: result.rawText,
+        normalizedHypothesis: result.normalizedText,
+        latencyMs: result.latencyMs,
+        realTimeFactor: result.latencyMs / (sample.durationSec * 1000),
+        trackA: dualTrack.trackAVerbatim,
+        trackB: dualTrack.trackBNormalized,
+      });
+    }
+
+    const aggregate = (track: 'trackA' | 'trackB'): DualTrackScoreMetric => {
+      const totals = outputs.reduce(
+        (sum, output) => ({
+          wordEdits: sum.wordEdits + output[track].wordEdits,
+          referenceWords: sum.referenceWords + output[track].referenceWords,
+          charEdits: sum.charEdits + output[track].charEdits,
+          referenceChars: sum.referenceChars + output[track].referenceChars,
+        }),
+        { wordEdits: 0, referenceWords: 0, charEdits: 0, referenceChars: 0 },
+      );
+      return {
+        ...totals,
+        wer: totals.referenceWords === 0
+          ? (totals.wordEdits === 0 ? 0 : 1)
+          : Number((totals.wordEdits / totals.referenceWords).toFixed(6)),
+        cer: totals.referenceChars === 0
+          ? (totals.charEdits === 0 ? 0 : 1)
+          : Number((totals.charEdits / totals.referenceChars).toFixed(6)),
+      };
+    };
+    const totalLatencyMs = outputs.reduce((sum, output) => sum + output.latencyMs, 0);
+    const totalAudioDurationSec = params.manifest.samples.reduce(
+      (sum, sample) => sum + sample.durationSec,
+      0,
+    );
+    const artifact: ShahabBenchmarkRunArtifact = {
+      executionId: `shahab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      profile: params.profile,
+      aggregateTrackA: aggregate('trackA'),
+      aggregateTrackB: aggregate('trackB'),
+      performance: {
+        totalLatencyMs,
+        totalAudioDurationSec,
+        realTimeFactor: totalLatencyMs / (totalAudioDurationSec * 1000),
+      },
+      perSampleOutputs: outputs,
+    };
+    return { passed: true, sampleCount: outputs.length, artifact };
   }
 }
 

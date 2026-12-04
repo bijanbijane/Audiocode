@@ -171,6 +171,30 @@ export interface ShahabMetadataIntegrityAudit {
   readonly findings: readonly string[];
 }
 
+function canonicalizeManifestJson(value: unknown): string {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error('Manifest contains a non-finite number.');
+    }
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeManifestJson(item)).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalizeManifestJson(record[key])}`);
+    return `{${entries.join(',')}}`;
+  }
+  throw new Error('Manifest contains a value that cannot be serialized as JSON.');
+}
+
 export function auditShahabMetadataIntegrity(params: {
   readonly parameterLineage?: {
     readonly inheritedFrozenParameters?: number;
@@ -197,15 +221,20 @@ export function auditShahabMetadataIntegrity(params: {
   if (params.manifestPath && fs.existsSync(params.manifestPath)) {
     try {
       const rawManifest = fs.readFileSync(params.manifestPath);
-      const parsedManifest = JSON.parse(rawManifest.toString('utf8')) as {
-        ed25519SignatureBase64?: string | null;
-      };
+      const parsedValue: unknown = JSON.parse(rawManifest.toString('utf8'));
+      if (!parsedValue || typeof parsedValue !== 'object' || Array.isArray(parsedValue)) {
+        throw new Error('Manifest root must be a JSON object.');
+      }
+      const parsedManifest = parsedValue as Record<string, unknown>;
       const canonicalManifest = { ...parsedManifest };
       delete canonicalManifest.ed25519SignatureBase64;
-      const canonicalBytes = Buffer.from(JSON.stringify(canonicalManifest), 'utf8');
+      const canonicalBytes = Buffer.from(canonicalizeManifestJson(canonicalManifest), 'utf8');
       const sigCheck = verifyManifestEd25519Signature({
         manifestBytes: canonicalBytes,
-        signatureBase64: parsedManifest.ed25519SignatureBase64 ?? null,
+        signatureBase64:
+          typeof parsedManifest.ed25519SignatureBase64 === 'string'
+            ? parsedManifest.ed25519SignatureBase64
+            : null,
         publicKeyPem: params.publicKeyPem ?? null,
       });
       manifestSignatureStatus = sigCheck.status;

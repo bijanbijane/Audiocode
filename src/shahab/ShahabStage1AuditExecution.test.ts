@@ -153,6 +153,45 @@ test('SHB-F01 / SHB-F07: verifyManifestEd25519Signature enforces strict cryptogr
   assert.equal(tampered.status, 'SIGNATURE_INVALID');
 });
 
+test('SHB-F07: metadata audit verifies signatures over key-sorted canonical manifest JSON', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shahab-signed-manifest-'));
+  try {
+    const manifestPath = path.join(tmpDir, 'manifest.json');
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const canonicalPayload = Buffer.from(
+      '{"modelId":"persian-zipformer-transducer","version":"1.0.0"}',
+      'utf8',
+    );
+    const signature = crypto.sign(null, canonicalPayload, privateKey).toString('base64');
+
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      version: '1.0.0',
+      ed25519SignatureBase64: signature,
+      modelId: 'persian-zipformer-transducer',
+    }));
+    const verified = auditShahabMetadataIntegrity({ manifestPath, publicKeyPem });
+    assert.equal(verified.manifestSignatureStatus, 'VERIFIED');
+    assert.equal(verified.manifestSignatureVerified, true);
+
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      version: '2.0.0',
+      ed25519SignatureBase64: signature,
+      modelId: 'persian-zipformer-transducer',
+    }));
+    const tampered = auditShahabMetadataIntegrity({ manifestPath, publicKeyPem });
+    assert.equal(tampered.manifestSignatureStatus, 'SIGNATURE_INVALID');
+    assert.equal(tampered.manifestSignatureVerified, false);
+
+    fs.writeFileSync(manifestPath, '[]');
+    const malformed = auditShahabMetadataIntegrity({ manifestPath, publicKeyPem });
+    assert.equal(malformed.manifestSignatureStatus, 'MALFORMED_INPUT');
+    assert.equal(malformed.manifestSignatureVerified, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 // ============================================================================
 // SHB-F02: Configurable Kaldi FBANK80 Amplitude Scaling & BASELINE === OPTIMIZED Parity
 // ============================================================================

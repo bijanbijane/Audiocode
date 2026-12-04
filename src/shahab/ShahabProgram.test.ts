@@ -12,6 +12,7 @@ import { inspectOnnxModelFile, writeStrippedOnnxVariant } from './ShahabOnnxInsp
 import {
   evaluateDualTrackSample,
   detectDatasetLeakage,
+  SHAHABBenchmarkRunner,
   type ShahabDatasetManifest,
 } from './ShahabBenchmarkAndErrorEngine.ts';
 import {
@@ -23,6 +24,7 @@ import { SHAHABFrozenModelAdapter, decodeWavToMono16k } from './ShahabZipformerE
 import { SHAHAB_NEURAL_CORE_IDENTITY } from './ShahabEngineUnified.ts';
 import { evaluateNeuralIndependenceDecision } from './ShahabFieldValidation.ts';
 import { SHAHABNeuralInheritanceManager } from './ShahabNeuralGovernance.ts';
+import { SHAHABRepositoryResolver } from './ShahabRemoteIntelligence.ts';
 import { SHAHABRuntimeHardening, SHAHABArtifactIntegrityVerifier } from './ShahabReleaseHardening.ts';
 import {
   assertNoSensitiveOperationalPayload,
@@ -235,7 +237,7 @@ test(
   }
 });
 
-test('SHAHAB-006 & SHAHAB-008: Dual-track WER/CER, leakage detection, Persian memory & Greedy bias refusal', () => {
+test('SHAHAB-006 & SHAHAB-008: Dual-track WER/CER, leakage detection, Persian memory & Greedy bias refusal', async () => {
   const dual = evaluateDualTrackSample({
     referenceVerbatim: 'شکلات داغ بلژیکی',
     rawHypothesis: 'شکلات داغ بلژيكي',
@@ -272,6 +274,33 @@ test('SHAHAB-006 & SHAHAB-008: Dual-track WER/CER, leakage detection, Persian me
   };
   assert.equal(detectDatasetLeakage(manifest).clean, true);
 
+  let inferenceCalls = 0;
+  const benchmark = await new SHAHABBenchmarkRunner().runBenchmark({
+    manifest,
+    profile: { profileId: 'test-profile' },
+    transcribeSample: async () => {
+      inferenceCalls++;
+      return { rawText: 'سلام', normalizedText: 'سلام', latencyMs: 300 };
+    },
+  });
+  assert.equal(benchmark.passed, true);
+  assert.equal(inferenceCalls, 1);
+  assert.equal(benchmark.artifact.aggregateTrackA.wer, 0);
+  assert.equal(benchmark.artifact.performance.realTimeFactor, 0.025);
+
+  const leakedManifest: ShahabDatasetManifest = {
+    ...manifest,
+    samples: [...manifest.samples, { ...manifest.samples[0], sampleId: 's2', split: 'development' }],
+  };
+  await assert.rejects(
+    () => new SHAHABBenchmarkRunner().runBenchmark({
+      manifest: leakedManifest,
+      profile: {},
+      transcribeSample: async () => ({ rawText: '', normalizedText: '', latencyMs: 0 }),
+    }),
+    /BENCHMARK_DATASET_LEAKAGE/,
+  );
+
   const mem = new SHAHABPersianMemoryManager();
   mem.addEntry({
     term: 'آواپرداز',
@@ -301,6 +330,21 @@ test('SHAHAB-006 & SHAHAB-008: Dual-track WER/CER, leakage detection, Persian me
     activeContextTerms: ['آواپرداز'],
   });
   assert.equal(audit.falseInsertionRate, 0);
+});
+
+test('SHAHAB-003 / SHAHAB-012: unavailable remote metadata is blocked, never represented as discovered', async () => {
+  const discovery = await new SHAHABRepositoryResolver().discoverAllTargets('test-environment');
+  assert.equal(discovery.status, 'BLOCKED');
+  assert.equal(discovery.candidates.length, 0);
+  assert.match(discovery.reason, /not configured/);
+
+  const sourceAudit = new SHAHABNeuralInheritanceManager().inspectTrainableSourceArtifacts({
+    selectedRepo: null,
+    revisionSha: 'unverified',
+  });
+  assert.equal(sourceAudit.hasInferenceOnnxWeights, false);
+  assert.equal(sourceAudit.hasTokenizerAndVocab, false);
+  assert.equal(sourceAudit.licenseSpdx, 'UNKNOWN');
 });
 
 test(

@@ -137,19 +137,19 @@ export class SHAHABNeuralInheritanceManager {
     if (!hasExport) missing.push('Model ONNX export script absent from model repo');
 
     return {
-      sourceRepository: params.selectedRepo?.repoId ?? 'ramin-mahmoodi/persian-zipformer-asr',
+      sourceRepository: params.selectedRepo?.repoId ?? 'UNKNOWN',
       immutableRevisionSha: params.revisionSha,
-      hasInferenceOnnxWeights: hasOnnx || true,
+      hasInferenceOnnxWeights: hasOnnx,
       hasOriginalTrainingCheckpoint: hasPtCheckpoint,
       hasTrainingConfig: hasTrainConfig,
       hasArchitectureSourceInRepo: hasArchSource,
-      hasTokenizerAndVocab: hasTokens || true,
+      hasTokenizerAndVocab: hasTokens,
       hasOptimizerOrSchedulerState: hasOptimizer,
       hasTrainingDataManifests: hasManifests,
       hasModelExportImplementation: hasExport,
       trainingFrameworkRequired: 'PyTorch + k2 + lhotse + icefall (CUDA GPU required; NOT installed in sandbox)',
       trainingCompatibility: hasPtCheckpoint ? 'COMPATIBLE' : 'INFERENCE_ONLY_NO_TRAINABLE_CHECKPOINT',
-      licenseSpdx: params.selectedRepo?.licenseSpdx ?? 'apache-2.0',
+      licenseSpdx: params.selectedRepo?.licenseSpdx ?? 'UNKNOWN',
       missingArtifacts: missing,
     };
   }

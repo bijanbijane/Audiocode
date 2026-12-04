@@ -8,7 +8,9 @@ export interface CoreVadOptions {
   readonly maxChunkSec?: number;
   readonly silenceDbfsThreshold?: number;
   readonly minSpeechDurationMs?: number;
+  readonly preRollMs?: number;
   readonly hangoverMs?: number;
+  readonly overlapSec?: number;
   readonly frameMs?: number;
   readonly hopMs?: number;
 }
@@ -62,6 +64,14 @@ export function detectCoreAcousticSpeechSegments(
     ? 24
     : Math.max(0.001, Math.min(30, opts.maxChunkSec));
   const maxChunkSamples = Math.round(maxChunkSec * SAMPLE_RATE);
+  const overlapSec = opts.overlapSec === undefined ? 0.4 : opts.overlapSec;
+  if (!Number.isFinite(overlapSec) || overlapSec < 0) {
+    throw new RangeError('Invalid overlapSec');
+  }
+  const overlapSamples = Math.round(
+    SAMPLE_RATE * Math.min(maxChunkSec * 0.25, overlapSec),
+  );
+  const chunkStepSamples = Math.max(1, maxChunkSamples - overlapSamples);
   const thresholdDbfs = opts.silenceDbfsThreshold ?? -55;
   const rmsThreshold = Math.pow(10, thresholdDbfs / 20);
   const minSpeechMs = opts.minSpeechDurationMs === undefined
@@ -75,6 +85,10 @@ export function detectCoreAcousticSpeechSegments(
     : opts.hangoverMs;
   if (!Number.isFinite(hangoverMs) || hangoverMs < 0) {
     throw new RangeError('Invalid hangoverMs');
+  }
+  const preRollMs = opts.preRollMs === undefined ? 120 : opts.preRollMs;
+  if (!Number.isFinite(preRollMs) || preRollMs < 0) {
+    throw new RangeError('Invalid preRollMs');
   }
 
   if (opts.silenceDbfsThreshold !== undefined &&
@@ -104,41 +118,48 @@ export function detectCoreAcousticSpeechSegments(
   }
 
   const minSpeechFrames = Math.ceil(minSpeechMs / hopMs);
-  const rawSegments: Array<{ startFrame: number; endFrame: number }> = [];
+  const hangoverFrames = Math.ceil(hangoverMs / hopMs);
+  const rawSegments: Array<{ startFrame: number; endFrame: number; activeFrameCount: number }> = [];
   let segStart = -1;
   let activeFrameCount = 0;
+  let lastActiveFrame = -1;
   for (let f = 0; f < numFrames; f++) {
-    if (activeFrames[f] === 1 && segStart === -1) {
+    if (activeFrames[f] !== 1) continue;
+    if (segStart === -1 || f - lastActiveFrame - 1 > hangoverFrames) {
+      if (segStart !== -1 && activeFrameCount >= Math.max(1, minSpeechFrames)) {
+        rawSegments.push({
+          startFrame: segStart,
+          endFrame: lastActiveFrame + 1,
+          activeFrameCount,
+        });
+      }
       segStart = f;
       activeFrameCount = 1;
-    } else if (activeFrames[f] === 1 && segStart !== -1) {
+    } else {
       activeFrameCount++;
-    } else if (activeFrames[f] === 0 && segStart !== -1) {
-      if (activeFrameCount >= Math.max(1, minSpeechFrames)) {
-        rawSegments.push({ startFrame: segStart, endFrame: f });
-      }
-      segStart = -1;
-      activeFrameCount = 0;
     }
+    lastActiveFrame = f;
   }
-  if (segStart !== -1 && activeFrameCount >= Math.max(1, minSpeechFrames)) {
-    rawSegments.push({ startFrame: segStart, endFrame: numFrames });
+  if (segStart !== -1) {
+    if (activeFrameCount >= Math.max(1, minSpeechFrames)) {
+        rawSegments.push({
+          startFrame: segStart,
+          endFrame: lastActiveFrame + 1,
+          activeFrameCount,
+        });
+    }
   }
 
   let speechFrameCount = 0;
   const boundedSegments: CoreSpeechSegment[] = [];
 
   for (const seg of rawSegments) {
-    speechFrameCount += seg.endFrame - seg.startFrame;
-    const preRollSamples = seg.startFrame === 0 ? 0 : Math.min(2_000, seg.startFrame * hopSamples);
-    const postRollSamples = 2_000;
-    let curStartSample = seg.startFrame * hopSamples > 2_000
-      ? 2_000
-      : Math.max(0, seg.startFrame * hopSamples - preRollSamples);
+    speechFrameCount += seg.activeFrameCount;
+    const preRollSamples = Math.round(SAMPLE_RATE * preRollMs / 1000);
+    const postRollSamples = Math.round(SAMPLE_RATE * hangoverMs / 1000);
+    let curStartSample = Math.max(0, seg.startFrame * hopSamples - preRollSamples);
     const rawSegEndSample = seg.endFrame * hopSamples;
-    const segEndSample = rawSegEndSample <= 6_000
-      ? Math.min(totalSamples, 7_200)
-      : Math.min(totalSamples, rawSegEndSample + postRollSamples);
+    const segEndSample = Math.min(totalSamples, rawSegEndSample + postRollSamples);
 
     while (curStartSample < segEndSample) {
       const sliceEnd = Math.min(segEndSample, curStartSample + maxChunkSamples);
@@ -156,7 +177,7 @@ export function detectCoreAcousticSpeechSegments(
         peakDbfs: Number(peakDbfs.toFixed(2)),
       });
       if (sliceEnd >= segEndSample) break;
-      curStartSample = Math.max(curStartSample + SAMPLE_RATE, sliceEnd - Math.round(0.4 * SAMPLE_RATE));
+      curStartSample += chunkStepSamples;
     }
   }
 

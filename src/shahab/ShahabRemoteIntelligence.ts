@@ -2,6 +2,11 @@
  * SHAHAB Remote Intelligence & Artifact Download URL Policy Guards
  */
 
+import type {
+  ShahabCandidateModelRecord,
+  ShahabThirdPartyReuseItem,
+} from './ShahabContracts';
+
 const SHA1_COMMIT_RE = /^[a-f0-9]{40}$/i;
 
 export function isImmutableCommitSha(revision: string): boolean {
@@ -71,11 +76,15 @@ export function assertAllowedRemoteUrl(rawUrl: string, opts: AllowedRemoteUrlOpt
 export class SHAHABRepositoryResolver {
   public async discoverAllTargets(environmentId: string): Promise<{
     readonly environmentId: string;
-    readonly candidates: readonly unknown[];
-    readonly thirdPartyReuseInventory: readonly unknown[];
+    readonly status: 'BLOCKED';
+    readonly reason: string;
+    readonly candidates: readonly ShahabCandidateModelRecord[];
+    readonly thirdPartyReuseInventory: readonly ShahabThirdPartyReuseItem[];
   }> {
     return {
       environmentId,
+      status: 'BLOCKED',
+      reason: 'Remote repository metadata discovery is not configured; no repositories were inspected.',
       candidates: [],
       thirdPartyReuseInventory: [],
     };

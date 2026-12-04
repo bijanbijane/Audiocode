@@ -211,7 +211,7 @@ export class ShahabCoreEngine {
     const policy = config?.decodePolicy ?? 'BALANCED';
     const isGreedy = policy === 'SPEED';
     const beamSize = policy === 'PRECISION' ? 6 : policy === 'VOCABULARY' ? 6 : 4;
-    const blankPenalty = policy === 'VERBATIM' ? 0.25 : 0;
+    const blankPenalty = policy === 'VERBATIM' ? -0.05 : 0;
 
     const chunkBuckets: ChunkWordBucket<TimedWordLike>[] = [];
     const rawChunkTexts: string[] = [];

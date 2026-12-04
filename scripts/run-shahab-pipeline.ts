@@ -283,16 +283,16 @@ async function main() {
 
   // ── SHAHAB-003: Live Remote Metadata Discovery (9 Repos, ZERO Weight Downloads) ──
   const envId = `${hw.cpuArch}-${hw.cpuCores}c-cpu`;
-  console.log('[SHAHAB-003] Discovering 9 remote repositories (metadata-only, zero weight downloads)...');
+  console.log('[SHAHAB-003] Remote repository metadata discovery status:', 'BLOCKED');
   const resolver = new SHAHABRepositoryResolver();
   const discovery = await resolver.discoverAllTargets(envId);
-  console.log('[SHAHAB-003] Discovered candidates:', discovery.candidates.length, 'reuseItems:', discovery.thirdPartyReuseInventory.length);
+  console.log('[SHAHAB-003] Discovery result:', discovery.reason);
 
-  emit('SHAHAB-003', 'REMOTE_METADATA_DISCOVERY', `Inspected ${discovery.candidates.length} remote repositories metadata-only with immutable commit SHA pinning.`, 'VERIFIED', {
+  emit('SHAHAB-003', 'REMOTE_METADATA_DISCOVERY', discovery.reason, 'BLOCKED', {
     repositoriesInspected: discovery.candidates.length,
-    weightsDownloaded: 0,
-    selectedRepo: 'ramin-mahmoodi/persian-zipformer-asr',
-    selectedRevisionSha: PINNED_SHA,
+    weightsDownloaded: null,
+    selectedRepo: null,
+    selectedRevisionSha: null,
   });
 
   // ── SHAHAB-004: Selected Zipformer INT8 Verification & ONNX Protobuf Forensics ──
@@ -398,13 +398,12 @@ async function main() {
         annotationStatus: 'UPSTREAM_DOCUMENTED',
         speechCategories: ['CLEAN_FORMAL_PERSIAN', 'PROPER_NOUNS'],
         recordingConditions: 'Clean 16kHz mono studio speech',
-        properNouns: ['بلژیکی'],
       },
       {
         sampleId: 'fa_stress_low_gain_002',
         datasetId: 'upstream-zipformer-demo-stress',
         datasetRevision: PINNED_SHA,
-        split: 'development',
+        split: 'frozen_test',
         originalSource: 'Derived -12dB gain stress variant from sample.wav',
         license: 'apache-2.0',
         audioPath: lowGainPath,
@@ -418,13 +417,14 @@ async function main() {
         annotationStatus: 'DERIVED_STRESS_TEST',
         speechCategories: ['NOISY_RECORDINGS'],
         recordingConditions: '-12dB attenuated microphone level',
-        properNouns: ['بلژیکی'],
+        derivedFromSampleId: 'fa_sample_clean_001',
+        isDerivedVariant: true,
       },
       {
         sampleId: 'fa_stress_noise_003',
         datasetId: 'upstream-zipformer-demo-stress',
         datasetRevision: PINNED_SHA,
-        split: 'development',
+        split: 'frozen_test',
         originalSource: 'Derived additive white-noise stress variant from sample.wav',
         license: 'apache-2.0',
         audioPath: noisyPath,
@@ -438,13 +438,14 @@ async function main() {
         annotationStatus: 'DERIVED_STRESS_TEST',
         speechCategories: ['NOISY_RECORDINGS'],
         recordingConditions: 'Additive broadband noise stress',
-        properNouns: ['بلژیکی'],
+        derivedFromSampleId: 'fa_sample_clean_001',
+        isDerivedVariant: true,
       },
       {
         sampleId: 'fa_stress_clipped_004',
         datasetId: 'upstream-zipformer-demo-stress',
         datasetRevision: PINNED_SHA,
-        split: 'development',
+        split: 'frozen_test',
         originalSource: 'Derived hard-clipped (+7.6dB) stress variant from sample.wav',
         license: 'apache-2.0',
         audioPath: clippedPath,
@@ -458,7 +459,8 @@ async function main() {
         annotationStatus: 'DERIVED_STRESS_TEST',
         speechCategories: ['NOISY_RECORDINGS'],
         recordingConditions: 'Hard-clipped microphone distortion',
-        properNouns: ['بلژیکی'],
+        derivedFromSampleId: 'fa_sample_clean_001',
+        isDerivedVariant: true,
       },
     ],
   };
@@ -476,7 +478,7 @@ async function main() {
   await frozenAdapter.initializeRuntime();
   const coldLoadMs = frozenAdapter.getExecutionCounters().loadTimeMs ?? 0;
 
-  const benchRunner = new SHAHABBenchmarkRunner(BENCH_DIR);
+  const benchRunner = new SHAHABBenchmarkRunner();
   const baselineRun = await benchRunner.runBenchmark({
     manifest: benchmarkManifest,
     profile: {
@@ -523,6 +525,7 @@ async function main() {
   });
 
   const baselineArtifact = baselineRun.artifact;
+  writeJsonAtomic(path.join(BENCH_DIR, `${baselineArtifact.executionId}.json`), baselineArtifact);
   console.log('[SHAHAB-006] Baseline Benchmark Run:', {
     id: baselineArtifact.executionId,
     trackAWer: baselineArtifact.aggregateTrackA.wer,
@@ -1396,8 +1399,7 @@ async function main() {
   console.log('[SHAHAB-014] Evaluating SHAHAB-013 Entry Gate & Operational Governance...');
   const entryGate013 = evaluateShahab013EntryGate(DOCS_DIR);
   const observer = new SHAHABOperationalObserver();
-  observer.recordEvent({
-    eventType: 'ENGINE_INITIALIZED',
+  observer.recordEvent('ENGINE_INITIALIZED', JSON.stringify({
     engineVersion: SHAHAB_RELEASE_CANDIDATE_VERSION,
     modelVersion: SHAHAB_NEURAL_CORE_IDENTITY,
     modelArtifactHash: origEncHash.sha256,
@@ -1406,9 +1408,8 @@ async function main() {
     sessionCorrelationId: 'sess_ops_001',
     provenanceStatus: 'VERIFIED',
     fields: { entryGateState: entryGate013.gateState, trainableParameters: 0 },
-  });
-  observer.recordEvent({
-    eventType: 'MODEL_LOAD_COMPLETED',
+  }));
+  observer.recordEvent('MODEL_LOAD_COMPLETED', JSON.stringify({
     engineVersion: SHAHAB_RELEASE_CANDIDATE_VERSION,
     modelVersion: PINNED_SHA,
     modelArtifactHash: origEncHash.sha256,
@@ -1417,9 +1418,8 @@ async function main() {
     sessionCorrelationId: 'sess_ops_001',
     provenanceStatus: 'MEASURED',
     fields: { loadDurationMs: coldLoadMs, peakRssBytes: process.memoryUsage().rss },
-  });
-  observer.recordEvent({
-    eventType: 'INFERENCE_COMPLETED',
+  }));
+  observer.recordEvent('INFERENCE_COMPLETED', JSON.stringify({
     engineVersion: SHAHAB_RELEASE_CANDIDATE_VERSION,
     modelVersion: PINNED_SHA,
     modelArtifactHash: origEncHash.sha256,
@@ -1427,16 +1427,13 @@ async function main() {
     executionMode: 'LOCAL',
     sessionCorrelationId: 'sess_ops_001',
     provenanceStatus: 'MEASURED',
-    fields: {
-      audioDurationSec: decodedClean.durationSec,
-      inferenceDurationMs: localRes.metrics.totalLatencyMs,
-      rtf: localRes.metrics.rtf,
-      peakRssBytes: localRes.metrics.peakRssBytes,
-      policy: 'BALANCED',
-    },
-  });
-  observer.recordEvent({
-    eventType: 'CACHE_HIT',
+    audioDurationSec: decodedClean.durationSec,
+    inferenceDurationMs: localRes.metrics.totalLatencyMs,
+    rtf: localRes.metrics.rtf,
+    peakRssBytes: localRes.metrics.peakRssBytes,
+    policy: 'BALANCED',
+  }));
+  observer.recordEvent('CACHE_HIT', JSON.stringify({
     engineVersion: SHAHAB_RELEASE_CANDIDATE_VERSION,
     modelVersion: PINNED_SHA,
     modelArtifactHash: origEncHash.sha256,
@@ -1444,10 +1441,9 @@ async function main() {
     executionMode: 'LOCAL',
     sessionCorrelationId: 'sess_ops_001',
     provenanceStatus: 'MEASURED',
-    fields: { savedEncoderMs: encoderSavedMsPerReuse },
-  });
-  observer.recordEvent({
-    eventType: 'ROLLBACK_COMPLETED',
+    savedEncoderMs: encoderSavedMsPerReuse,
+  }));
+  observer.recordEvent('ROLLBACK_COMPLETED', JSON.stringify({
     engineVersion: SHAHAB_RELEASE_CANDIDATE_VERSION,
     modelVersion: PINNED_SHA,
     modelArtifactHash: origEncHash.sha256,
@@ -1455,8 +1451,8 @@ async function main() {
     executionMode: 'LOCAL',
     sessionCorrelationId: 'sess_ops_001',
     provenanceStatus: 'VERIFIED',
-    fields: { rolledBackTo: 'v1_upstream_original' },
-  });
+    rolledBackTo: 'v1_upstream_original',
+  }));
 
   const feedbackMgr = new SHAHABFeedbackGovernanceManager();
   const updateMgr = new SHAHABUpdateLifecycleManager('SHAHAB-R1.4.0');
@@ -1574,7 +1570,7 @@ async function main() {
   writeJsonAtomic(path.join(DOCS_DIR, 'SHAHAB_MODEL_COMPARISON.json'), {
     generatedAtIso: new Date().toISOString(),
     status: 'NOT_EXECUTED_BY_DESIGN',
-    note: 'Comparator models (Taraneh-WLarge, Taraneh-Q1.7B, Taraneh-Q0.6B) were inspected metadata-only in SHAHAB-003; no unselected multi-GB weights were downloaded.',
+    note: 'Comparator metadata discovery is blocked because no remote discovery provider is configured; no comparator repositories were inspected or weights downloaded.',
     inspectedComparators: discovery.candidates
       .filter((c) => c.repoId !== 'ramin-mahmoodi/persian-zipformer-asr')
       .map((c) => ({ repoId: c.repoId, pinnedRevisionSha: c.pinnedRevisionSha, licenseSpdx: c.licenseSpdx, licenseStatus: c.licenseStatus })),
@@ -1892,7 +1888,7 @@ async function main() {
 
   setMission('SHAHAB-001', 'VERIFIED', 'Measured host OS/CPU/RAM/disk, confirmed 0 GPUs, initialized docs/shahab/ ledger & state.', ['docs/shahab/SHAHAB_ARCHITECTURE.md', 'docs/shahab/SHAHAB_IMPLEMENTATION_STATE.json']);
   setMission('SHAHAB-002', 'VERIFIED', 'Built persistent SHAHAB LAB observatory, Express API, and append-only JSONL ledger with strict evidence labels.', ['src/components/ShahabLabView.tsx', 'server.ts']);
-  setMission('SHAHAB-003', 'VERIFIED', `Inspected all ${discovery.candidates.length} target remote repos metadata-only with 40-char immutable SHA pins and zero weight downloads.`, ['src/shahab/ShahabRemoteIntelligence.ts']);
+  setMission('SHAHAB-003', 'BLOCKED', discovery.reason, ['src/shahab/ShahabRemoteIntelligence.ts']);
   setMission('SHAHAB-004', 'VERIFIED', `Verified Persian Zipformer INT8 minimum artifacts (${formatBytesDual(totalMandatoryBytes).display}), parsed ${totalLogicalParams.toLocaleString('en-US')} logical parameters via ONNX protobuf.`, ['src/shahab/ShahabOnnxInspector.ts', 'src/shahab/ShahabArtifactAcquisition.ts']);
   setMission('SHAHAB-005', 'VERIFIED', `Executed real unmocked Persian Zipformer inference on sample.wav (load=${coldLoadMs}ms, trainable_parameters=0).`, ['src/shahab/ShahabZipformerEngine.ts']);
   setMission('SHAHAB-006', 'VERIFIED', `Completed immutable baseline run ${baselineArtifact.executionId} with dual-track Track A/B WER/CER & Persian error analyzer.`, [`docs/shahab/benchmarks/${baselineArtifact.executionId}.json`]);

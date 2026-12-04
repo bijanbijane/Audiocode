@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { detectCoreAcousticSpeechSegments } from './core/ShahabCoreVad';
 import { normalizeCanonicalPersianUtterance } from './core/ShahabCorePersianNormalizer';
 import { PersianPostAsrSpellingAndCompoundRestorer } from '../ai-engine/asr/PersianPostAsrSpellingAndCompoundRestorer';
+import { planVadAwareAudioChunks } from './core/ShahabCoreChunkMerger';
 
 test('SHAHAB Engine Upgrade: Acoustic VAD detects speech segments and skips silence cleanly', () => {
   const sampleRate = 16000;
@@ -15,6 +16,19 @@ test('SHAHAB Engine Upgrade: Acoustic VAD detects speech segments and skips sile
   assert.ok(vad.segments.length >= 1);
   assert.ok(vad.segments[0].startSec >= 0);
   assert.ok(vad.segments[0].endSec <= 3.0);
+});
+
+test('SHAHAB short speech uses VAD-aware chunks at or below the normal chunk ceiling', () => {
+  const pcm = new Float32Array(16_000 * 3);
+  for (let i = 8_000; i < 24_000; i++) {
+    pcm[i] = Math.sin((2 * Math.PI * 400 * i) / 16_000) * 0.2;
+  }
+  const plan = planVadAwareAudioChunks({ pcm16k: pcm, maxChunkSec: 24 });
+  assert.equal(plan.vadUsed, true);
+  assert.equal(plan.skippedAllSilence, false);
+  assert.equal(plan.chunks.length, 1);
+  assert.ok(plan.chunks[0].startSample >= 8_000 - 120 * 16 - 320);
+  assert.ok(plan.chunks[0].startSample <= 8_000 - 120 * 16);
 });
 
 test('SHAHAB Engine Upgrade: Persian canonical normalizer handles ZWNJ prefixes and suffixes correctly', () => {
@@ -52,7 +66,8 @@ test('SHAHAB VAD honors minSpeechDurationMs and keeps one configured pre/post-ro
   });
   assert.equal(accepted.hasSpeech, true);
   assert.equal(accepted.segments.length, 1);
-  assert.ok(accepted.segments[0].startSample >= 2000 && accepted.segments[0].startSample <= 2200);
+  assert.ok(accepted.segments[0].startSample >= 4000 - 120 * 16 - 320);
+  assert.ok(accepted.segments[0].startSample <= 4000 - 120 * 16);
   assert.ok(accepted.segments[0].endSample >= 6800 && accepted.segments[0].endSample <= 7200);
 });
 
@@ -61,7 +76,11 @@ test('SHAHAB VAD splits long continuous speech at the configured maximum chunk d
   const pcm = new Float32Array(sampleRate * 35);
   for (let i = 0; i < pcm.length; i++) pcm[i] = Math.sin((2 * Math.PI * 400 * i) / sampleRate) * 0.2;
 
-  const vad = detectCoreAcousticSpeechSegments(pcm, { maxChunkSec: 10, hangoverMs: 200 });
+  const vad = detectCoreAcousticSpeechSegments(pcm, {
+    maxChunkSec: 10,
+    hangoverMs: 200,
+    overlapSec: 0.25,
+  });
   assert.equal(vad.hasSpeech, true);
   assert.ok(vad.segments.length >= 4);
   for (const segment of vad.segments) {
@@ -70,6 +89,9 @@ test('SHAHAB VAD splits long continuous speech at the configured maximum chunk d
   }
   for (let i = 1; i < vad.segments.length; i++) {
     assert.ok(vad.segments[i].startSample < vad.segments[i - 1].endSample, 'adjacent ASR chunks must overlap');
+    const overlapSec =
+      (vad.segments[i - 1].endSample - vad.segments[i].startSample) / sampleRate;
+    assert.ok(Math.abs(overlapSec - 0.25) <= 1 / sampleRate);
   }
 });
 
@@ -79,6 +101,24 @@ test('SHAHAB VAD rejects invalid frame, hop, and duration configuration instead 
   assert.throws(() => detectCoreAcousticSpeechSegments(pcm, { hopMs: 0 }), RangeError);
   assert.throws(() => detectCoreAcousticSpeechSegments(pcm, { hopMs: 30, frameMs: 25 }), RangeError);
   assert.throws(() => detectCoreAcousticSpeechSegments(pcm, { maxChunkSec: Number.NaN }), RangeError);
+  assert.throws(() => detectCoreAcousticSpeechSegments(pcm, { preRollMs: Number.NaN }), RangeError);
+  assert.throws(() => detectCoreAcousticSpeechSegments(pcm, { overlapSec: Number.POSITIVE_INFINITY }), RangeError);
+});
+
+test('SHAHAB VAD hangover bridges short pauses but preserves longer speech boundaries', () => {
+  const sampleRate = 16_000;
+  const pcm = new Float32Array(sampleRate);
+  for (const [start, end] of [[1_600, 4_800], [5_600, 8_800]]) {
+    for (let i = start; i < end; i++) {
+      pcm[i] = Math.sin((2 * Math.PI * 400 * i) / sampleRate) * 0.2;
+    }
+  }
+
+  const bridged = detectCoreAcousticSpeechSegments(pcm, { minSpeechDurationMs: 50, hangoverMs: 100 });
+  assert.equal(bridged.segments.length, 1);
+
+  const separated = detectCoreAcousticSpeechSegments(pcm, { minSpeechDurationMs: 50, hangoverMs: 20 });
+  assert.equal(separated.segments.length, 2);
 });
 
 test('SHAHAB VAD handles sub-frame clips and non-finite samples without crashing', () => {
