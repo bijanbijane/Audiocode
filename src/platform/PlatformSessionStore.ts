@@ -1,93 +1,68 @@
+/**
+ * AVAPARDAZ — Browser Tab Session Persistence for AudioCode Platform Auth
+ */
+
 import type { PlatformApiUserSession } from './PlatformApiClient';
 
-const STORAGE_KEY = 'audiocode.platform.session.v1';
+const SESSION_KEY = 'avapardaz.platform_session.v1';
 
-interface SessionStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
-interface JwtIdentity {
-  readonly sub: string;
-  readonly exp: number;
-}
-
-function decodeJwtIdentity(token: string): JwtIdentity | null {
-  const parts = token.split('.');
-  if (parts.length !== 3 || parts.some((part) => !part)) return null;
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
   try {
-    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const payload = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))) as Record<string, unknown>;
-    if (typeof payload.sub !== 'string' || !payload.sub ||
-        typeof payload.exp !== 'number' || !Number.isSafeInteger(payload.exp)) return null;
-    return { sub: payload.sub, exp: payload.exp };
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? b64 : b64 + '='.repeat(4 - (b64.length % 4));
+    const json = typeof atob === 'function'
+      ? atob(pad)
+      : Buffer.from(pad, 'base64').toString('utf8');
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
 
 export function getPlatformSessionExpiryMs(accessToken: string): number | null {
-  const identity = decodeJwtIdentity(accessToken);
-  return identity ? identity.exp * 1000 : null;
+  if (typeof accessToken !== 'string' || accessToken.trim().length === 0) {
+    return null;
+  }
+  const payload = decodeJwtPayload(accessToken);
+  if (payload && typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
+    return payload.exp * 1000;
+  }
+  return null;
 }
 
-/**
- * Tab-scoped persistence for short-lived access tokens.
- * Never falls back to localStorage or cookies; unavailable sessionStorage means memory-only auth.
- */
 export class PlatformSessionStore {
-  private readonly storage: SessionStorageLike | null;
-
-  constructor(storage?: SessionStorageLike | null) {
-    if (storage !== undefined) {
-      this.storage = storage;
-      return;
-    }
+  public load(): PlatformApiUserSession | null {
     try {
-      this.storage = typeof window === 'undefined' ? null : window.sessionStorage;
-    } catch {
-      this.storage = null;
-    }
-  }
-
-  public load(nowMs = Date.now()): PlatformApiUserSession | null {
-    if (!this.storage) return null;
-    try {
-      const raw = this.storage.getItem(STORAGE_KEY);
+      if (typeof sessionStorage === 'undefined') return null;
+      const raw = sessionStorage.getItem(SESSION_KEY);
       if (!raw) return null;
-      const value: unknown = JSON.parse(raw);
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        this.clear();
+      const parsed = JSON.parse(raw) as Partial<PlatformApiUserSession>;
+      if (
+        typeof parsed?.userId !== 'string' ||
+        parsed.userId.length === 0 ||
+        typeof parsed?.accessToken !== 'string' ||
+        parsed.accessToken.length === 0
+      ) {
         return null;
       }
-      const record = value as Record<string, unknown>;
-      if (typeof record.userId !== 'string' || typeof record.accessToken !== 'string') {
-        this.clear();
+      const expMs = getPlatformSessionExpiryMs(parsed.accessToken);
+      if (expMs !== null && expMs <= Date.now()) {
+        sessionStorage.removeItem(SESSION_KEY);
         return null;
       }
-      const identity = decodeJwtIdentity(record.accessToken);
-      if (!identity || identity.sub !== record.userId || identity.exp * 1000 <= nowMs) {
-        this.clear();
-        return null;
-      }
-      return { userId: record.userId, accessToken: record.accessToken };
+      return { userId: parsed.userId, accessToken: parsed.accessToken };
     } catch {
-      this.clear();
       return null;
     }
   }
 
-  public save(session: PlatformApiUserSession, nowMs = Date.now()): boolean {
-    if (!this.storage || !session || typeof session.userId !== 'string' ||
-        typeof session.accessToken !== 'string') return false;
-    const identity = decodeJwtIdentity(session.accessToken);
-    if (!identity || identity.sub !== session.userId || identity.exp * 1000 <= nowMs) return false;
+  public save(session: PlatformApiUserSession): boolean {
     try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify({
-        userId: session.userId,
-        accessToken: session.accessToken,
-      }));
+      if (typeof sessionStorage === 'undefined') return false;
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
       return true;
     } catch {
       return false;
@@ -96,9 +71,11 @@ export class PlatformSessionStore {
 
   public clear(): void {
     try {
-      this.storage?.removeItem(STORAGE_KEY);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(SESSION_KEY);
+      }
     } catch {
-      // Storage may be disabled or unavailable; in-memory session is still cleared by the caller.
+      // ignore storage errors
     }
   }
 }

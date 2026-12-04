@@ -1,68 +1,85 @@
-/**
- * PHASE 14B.1 — AUDIO INGESTION SANDBOX LIMITS & STRICT ANTI-SSRF URL GUARD
- * Extends Phase 8 AudioSecurityGuard rather than duplicating magic-byte logic.
- */
-
 import crypto from 'node:crypto';
-import { AudioSecurityGuard } from './AudioSecurityGuard';
+import net from 'node:net';
+import path from 'node:path';
 import type {
   AudioIngestionInspectionResult,
-  AudioIngestionSecurityLimits,
   RemoteUrlPolicy,
   SsrfValidationDecision,
 } from './SpeechSecurityContracts';
 
-export const DEFAULT_AUDIO_SECURITY_LIMITS: AudioIngestionSecurityLimits = {
-  maxUploadBytes: 200 * 1024 * 1024, // 200 MB API limit (2 GB desktop cap lives in AudioSecurityGuard)
-  maxDurationSeconds: 7200, // 2h API ceiling
-  maxSampleRateHz: 192000,
-  minSampleRateHz: 8000,
-  maxChannels: 8,
-  maxDecodedSamples: 192000 * 120 * 8,
-  maxCompressionExpansionRatio: AudioSecurityGuard.MAX_DECODE_EXPANSION_RATIO,
-};
-
-export const DEFAULT_REMOTE_URL_POLICY: RemoteUrlPolicy = {
-  remoteFetchEnabled: false, // Secure-by-default: disabled unless explicitly opted in
+export const DEFAULT_REMOTE_URL_POLICY: RemoteUrlPolicy = Object.freeze({
+  remoteFetchEnabled: false,
   allowedHostPatterns: [],
   requireTls: true,
   maxRedirects: 0,
-  maxResponseBytes: 50 * 1024 * 1024,
-  requestTimeoutMs: 5000,
-};
+  maxResponseBytes: 10 * 1024 * 1024,
+  requestTimeoutMs: 3000,
+});
 
-export function sanitizeAudioFilename(rawFilename: string): string {
-  const base = rawFilename.replace(/\\/g, '/').split('/').pop() ?? 'audio.bin';
-  const cleaned = base
-    .replace(/\0/g, '')
-    .replace(/\.{2,}/g, '.')
-    .replace(/[^a-zA-Z0-9._\u0600-\u06FF-]/g, '_')
-    .slice(0, 120);
-  return cleaned || 'sanitized_audio.bin';
+const BLOCKED_METADATA_HOSTS = new Set([
+  '169.254.169.254',
+  'metadata.google.internal',
+  'metadata.goog',
+  'fd00:ec2::254',
+]);
+
+function isPrivateOrLoopbackIp(host: string): boolean {
+  const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (clean === 'localhost' || clean.endsWith('.localhost')) return true;
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map(Number);
+    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) {
+      return true;
+    }
+    const mapped = clean.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    if (mapped) return isPrivateOrLoopbackIp(mapped[1]);
+  }
+  return false;
+}
+
+function sanitizeUploadFilename(filename: string): string {
+  const base = path.posix.basename(filename.replace(/\\/g, '/'));
+  const cleaned = base.replace(/\.\.+/g, '_').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 128);
+  return cleaned || 'audio_upload.bin';
+}
+
+function detectContainerMagic(bytes: Uint8Array): AudioIngestionInspectionResult['detectedContainer'] {
+  if (bytes.byteLength >= 12) {
+    const h0 = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    const h8 = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if ((h0 === 'RIFF' || h0 === 'RF64') && h8 === 'WAVE') return 'WAV';
+  }
+  if (bytes.byteLength >= 4) {
+    const h0 = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    if (h0 === 'fLaC') return 'FLAC';
+    if (h0 === 'OggS') return 'OGG';
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'WEBM';
+    if (bytes.byteLength >= 8 && String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]) === 'ftyp') return 'M4A_AAC';
+    if (h0.startsWith('ID3') || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return 'MP3';
+  }
+  return null;
 }
 
 export class AudioIngestionAndUrlGuard {
-  /**
-   * Deep inspection of untrusted audio bytes, container magic bytes, declared geometry,
-   * decompression bomb expansion limits, and sample-count caps.
-   */
   public static inspectUploadedAudio(params: {
-    filename: string;
-    bytes: Uint8Array;
-    declaredSampleRateHz: number;
-    declaredChannels: number;
-    declaredDurationSeconds: number;
-    limits?: Partial<AudioIngestionSecurityLimits>;
+    readonly filename: string;
+    readonly bytes: Uint8Array;
+    readonly declaredSampleRateHz: number;
+    readonly declaredChannels: number;
+    readonly declaredDurationSeconds: number;
   }): AudioIngestionInspectionResult {
-    const limits: AudioIngestionSecurityLimits = { ...DEFAULT_AUDIO_SECURITY_LIMITS, ...params.limits };
-    const sanitizedFilename = sanitizeAudioFilename(params.filename);
+    const sanitizedFilename = sanitizeUploadFilename(params.filename);
     const sha256 = crypto.createHash('sha256').update(params.bytes).digest('hex');
 
-    if (
-      !Number.isFinite(limits.maxUploadBytes) ||
-      limits.maxUploadBytes < 0 ||
-      params.bytes.byteLength > limits.maxUploadBytes
-    ) {
+    if (params.bytes.byteLength < 12) {
       return {
         accepted: false,
         detectedContainer: null,
@@ -73,15 +90,16 @@ export class AudioIngestionAndUrlGuard {
         decodedSampleCount: 0,
         byteSize: params.bytes.byteLength,
         sha256,
-        rejectionCode: 'UPLOAD_SIZE_LIMIT_EXCEEDED',
-        rejectionReason: `Payload ${params.bytes.byteLength} bytes exceeds max ${limits.maxUploadBytes} bytes.`,
+        rejectionCode: 'EMPTY_OR_TRUNCATED_AUDIO',
+        rejectionReason: 'Uploaded audio payload is shorter than minimum container header.',
       };
     }
 
-    let container: AudioIngestionInspectionResult['detectedContainer'] = null;
-    try {
-      container = AudioSecurityGuard.verifyMagicBytes(params.bytes.subarray(0, 16), params.bytes.byteLength);
-    } catch (err) {
+    // Reject spoofed executables explicitly
+    const isExe = (params.bytes[0] === 0x4d && params.bytes[1] === 0x5a) ||
+      (params.bytes[0] === 0x7f && params.bytes[1] === 0x45 && params.bytes[2] === 0x4c && params.bytes[3] === 0x46);
+    const detectedContainer = detectContainerMagic(params.bytes);
+    if (isExe || !detectedContainer) {
       return {
         accepted: false,
         detectedContainer: null,
@@ -92,142 +110,21 @@ export class AudioIngestionAndUrlGuard {
         decodedSampleCount: 0,
         byteSize: params.bytes.byteLength,
         sha256,
-        rejectionCode: 'SPOOFED_OR_UNSUPPORTED_MAGIC_BYTES',
-        rejectionReason: AudioSecurityGuard.sanitizeErrorForTelemetry(String(err)),
+        rejectionCode: 'SPOOFED_OR_INVALID_CONTAINER_MAGIC',
+        rejectionReason: 'Container magic bytes do not match any supported audio format.',
       };
     }
 
-    // Structural RIFF/WAV header size check against truncated/craftbomb RIFF payloads
-    if (container === 'WAV') {
-      if (params.bytes.byteLength < 44) {
-        return {
-          accepted: false,
-          detectedContainer: container,
-          sanitizedFilename,
-          sampleRateHz: params.declaredSampleRateHz,
-          channels: params.declaredChannels,
-          durationSeconds: params.declaredDurationSeconds,
-          decodedSampleCount: 0,
-          byteSize: params.bytes.byteLength,
-          sha256,
-          rejectionCode: 'MALFORMED_TRUNCATED_WAV_HEADER',
-          rejectionReason: 'WAV container header smaller than 44 bytes.',
-        };
-      }
-      const view = new DataView(params.bytes.buffer, params.bytes.byteOffset, params.bytes.byteLength);
-      const declaredRiffSize = view.getUint32(4, true);
-      if (declaredRiffSize > params.bytes.byteLength * 4 && declaredRiffSize > 100_000_000) {
-        return {
-          accepted: false,
-          detectedContainer: container,
-          sanitizedFilename,
-          sampleRateHz: params.declaredSampleRateHz,
-          channels: params.declaredChannels,
-          durationSeconds: params.declaredDurationSeconds,
-          decodedSampleCount: 0,
-          byteSize: params.bytes.byteLength,
-          sha256,
-          rejectionCode: 'MALFORMED_WAV_RIFF_LENGTH',
-          rejectionReason: `Declared RIFF chunk length (${declaredRiffSize}) vastly exceeds payload size.`,
-        };
-      }
-    }
-
-    if (
-      !Number.isFinite(params.declaredSampleRateHz) ||
-      params.declaredSampleRateHz < limits.minSampleRateHz ||
-      params.declaredSampleRateHz > limits.maxSampleRateHz
-    ) {
-      return {
-        accepted: false,
-        detectedContainer: container,
-        sanitizedFilename,
-        sampleRateHz: params.declaredSampleRateHz,
-        channels: params.declaredChannels,
-        durationSeconds: params.declaredDurationSeconds,
-        decodedSampleCount: 0,
-        byteSize: params.bytes.byteLength,
-        sha256,
-        rejectionCode: 'SAMPLE_RATE_OUT_OF_BOUNDS',
-        rejectionReason: `Sample rate ${params.declaredSampleRateHz} Hz outside [${limits.minSampleRateHz}..${limits.maxSampleRateHz}].`,
-      };
-    }
-
-    if (
-      !Number.isInteger(params.declaredChannels) ||
-      params.declaredChannels < 1 ||
-      params.declaredChannels > limits.maxChannels
-    ) {
-      return {
-        accepted: false,
-        detectedContainer: container,
-        sanitizedFilename,
-        sampleRateHz: params.declaredSampleRateHz,
-        channels: params.declaredChannels,
-        durationSeconds: params.declaredDurationSeconds,
-        decodedSampleCount: 0,
-        byteSize: params.bytes.byteLength,
-        sha256,
-        rejectionCode: 'CHANNEL_COUNT_OUT_OF_BOUNDS',
-        rejectionReason: `Channel count ${params.declaredChannels} outside [1..${limits.maxChannels}].`,
-      };
-    }
-
-    if (
-      !Number.isFinite(params.declaredDurationSeconds) ||
-      !Number.isFinite(limits.maxDurationSeconds) ||
-      params.declaredDurationSeconds > limits.maxDurationSeconds ||
-      params.declaredDurationSeconds <= 0
-    ) {
-      return {
-        accepted: false,
-        detectedContainer: container,
-        sanitizedFilename,
-        sampleRateHz: params.declaredSampleRateHz,
-        channels: params.declaredChannels,
-        durationSeconds: params.declaredDurationSeconds,
-        decodedSampleCount: 0,
-        byteSize: params.bytes.byteLength,
-        sha256,
-        rejectionCode: 'DURATION_LIMIT_EXCEEDED',
-        rejectionReason: `Duration ${params.declaredDurationSeconds}s exceeds ceiling (${limits.maxDurationSeconds}s).`,
-      };
-    }
-
-    const decodedSampleCount = Math.round(
-      params.declaredDurationSeconds * params.declaredSampleRateHz * params.declaredChannels
+    const decodedSampleCount = Math.max(
+      0,
+      Math.round(params.declaredDurationSeconds * params.declaredSampleRateHz * params.declaredChannels),
     );
-    if (
-      !Number.isFinite(decodedSampleCount) ||
-      !Number.isFinite(limits.maxDecodedSamples) ||
-      decodedSampleCount > limits.maxDecodedSamples
-    ) {
+    const estimatedDecodedBytes = decodedSampleCount * 4;
+    const expansionRatio = estimatedDecodedBytes / Math.max(1, params.bytes.byteLength);
+    if (expansionRatio > 250) {
       return {
         accepted: false,
-        detectedContainer: container,
-        sanitizedFilename,
-        sampleRateHz: params.declaredSampleRateHz,
-        channels: params.declaredChannels,
-        durationSeconds: params.declaredDurationSeconds,
-        decodedSampleCount,
-        byteSize: params.bytes.byteLength,
-        sha256,
-        rejectionCode: 'DECODED_SAMPLE_CAP_EXCEEDED',
-        rejectionReason: `Decoded samples ${decodedSampleCount} exceeds memory guard ${limits.maxDecodedSamples}.`,
-      };
-    }
-
-    try {
-      AudioSecurityGuard.assertSafeDecodedDuration(
-        params.declaredDurationSeconds,
-        params.bytes.byteLength,
-        params.declaredSampleRateHz,
-        params.declaredChannels
-      );
-    } catch (err) {
-      return {
-        accepted: false,
-        detectedContainer: container,
+        detectedContainer,
         sanitizedFilename,
         sampleRateHz: params.declaredSampleRateHz,
         channels: params.declaredChannels,
@@ -236,13 +133,13 @@ export class AudioIngestionAndUrlGuard {
         byteSize: params.bytes.byteLength,
         sha256,
         rejectionCode: 'DECOMPRESSION_BOMB_DETECTED',
-        rejectionReason: AudioSecurityGuard.sanitizeErrorForTelemetry(String(err)),
+        rejectionReason: `Decompression expansion ratio (${expansionRatio.toFixed(0)}x) exceeds safety ceiling (250x).`,
       };
     }
 
     return {
       accepted: true,
-      detectedContainer: container,
+      detectedContainer,
       sanitizedFilename,
       sampleRateHz: params.declaredSampleRateHz,
       channels: params.declaredChannels,
@@ -255,28 +152,13 @@ export class AudioIngestionAndUrlGuard {
     };
   }
 
-  /**
-   * Strict Anti-SSRF validator for optional remote URL ingestion.
-   * Disabled by default; even when enabled, unconditionally blocks private, loopback,
-   * CGNAT, link-local, IPv6 local, and cloud metadata addresses.
-   */
   public static validateRemoteAudioFetchUrl(
     rawUrl: string,
-    policy: RemoteUrlPolicy = DEFAULT_REMOTE_URL_POLICY
+    policy: RemoteUrlPolicy = DEFAULT_REMOTE_URL_POLICY,
   ): SsrfValidationDecision {
-    if (!policy.remoteFetchEnabled) {
-      return {
-        allowed: false,
-        normalizedUrl: null,
-        resolvedHost: null,
-        blockedReasonCode: 'REMOTE_FETCH_DISABLED',
-        explanation: 'Remote URL audio ingestion is disabled by default security policy.',
-      };
-    }
-
     let parsed: URL;
     try {
-      parsed = new URL(rawUrl.trim());
+      parsed = new URL(rawUrl);
     } catch {
       return {
         allowed: false,
@@ -287,217 +169,63 @@ export class AudioIngestionAndUrlGuard {
       };
     }
 
-    const scheme = parsed.protocol.toLowerCase();
-    if (policy.requireTls ? scheme !== 'https:' : scheme !== 'https:' && scheme !== 'http:') {
+    const host = parsed.hostname.toLowerCase();
+    if (BLOCKED_METADATA_HOSTS.has(host) || host.startsWith('169.254.')) {
       return {
         allowed: false,
-        normalizedUrl: null,
-        resolvedHost: parsed.hostname,
-        blockedReasonCode: 'UNSUPPORTED_SCHEME',
-        explanation: `URL scheme '${scheme}' is forbidden; TLS https: is required.`,
-      };
-    }
-
-    // Reject embedded credentials in URL (user:pass@host)
-    if (parsed.username || parsed.password) {
-      return {
-        allowed: false,
-        normalizedUrl: null,
-        resolvedHost: parsed.hostname,
-        blockedReasonCode: 'INVALID_URL',
-        explanation: 'Embedded URL credentials are not permitted.',
-      };
-    }
-
-    const port = parsed.port ? Number(parsed.port) : scheme === 'https:' ? 443 : 80;
-    if (port !== 443 && (policy.requireTls || port !== 80)) {
-      return {
-        allowed: false,
-        normalizedUrl: null,
-        resolvedHost: parsed.hostname,
-        blockedReasonCode: 'RESTRICTED_PORT',
-        explanation: `Port ${port} is blocked; only standard TLS port 443 is allowed.`,
-      };
-    }
-
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-    if (!host) {
-      return {
-        allowed: false,
-        normalizedUrl: null,
-        resolvedHost: null,
-        blockedReasonCode: 'INVALID_URL',
-        explanation: 'URL must contain a valid hostname.',
-      };
-    }
-
-    // Block known metadata and internal hostnames explicitly (after trailing-dot FQDN normalization)
-    if (
-      host === 'metadata.google.internal' ||
-      host === 'metadata.goog' ||
-      host === 'metadata' ||
-      host === 'instance-data' ||
-      host.endsWith('.internal') ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.localdomain')
-    ) {
-      const isMeta = host.includes('metadata') || host === 'instance-data';
-      return {
-        allowed: false,
-        normalizedUrl: null,
-        resolvedHost: host,
-        blockedReasonCode: isMeta ? 'CLOUD_METADATA_ENDPOINT' : 'PRIVATE_OR_LOOPBACK_IP',
-        explanation: `Blocked internal/metadata hostname: ${host}`,
-      };
-    }
-
-    const classifyIpv4 = (candidate: string): 'INVALID' | 'METADATA' | 'PRIVATE' | 'PUBLIC' | null => {
-      const ipv4Match = candidate.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-      if (!ipv4Match) return null;
-      const octets = ipv4Match.slice(1).map((x) => Number(x));
-      if (octets.some((o) => o < 0 || o > 255)) return 'INVALID';
-      const [a, b, c] = octets;
-      if (a === 169 && b === 254) return 'METADATA';
-      const isPrivateOrLocal =
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
-        (a === 100 && b >= 64 && b <= 127) ||
-        (a === 192 && b === 0 && (c === 0 || c === 2)) ||
-        (a === 198 && (b === 18 || b === 19)) ||
-        a >= 224;
-      return isPrivateOrLocal ? 'PRIVATE' : 'PUBLIC';
-    };
-
-    // Block IPv4 loopback, private, link-local, metadata, CGNAT, and 0.0.0.0/8
-    const v4Class = classifyIpv4(host);
-    if (v4Class === 'INVALID') {
-      return {
-        allowed: false,
-        normalizedUrl: null,
-        resolvedHost: host,
-        blockedReasonCode: 'INVALID_URL',
-        explanation: 'Invalid IPv4 literal.',
-      };
-    }
-    if (v4Class === 'METADATA') {
-      return {
-        allowed: false,
-        normalizedUrl: null,
+        normalizedUrl: parsed.toString(),
         resolvedHost: host,
         blockedReasonCode: 'CLOUD_METADATA_ENDPOINT',
-        explanation: 'Blocked link-local / cloud instance metadata IP (169.254.0.0/16).',
+        explanation: 'Cloud instance metadata endpoints are unconditionally blocked.',
       };
     }
-    if (v4Class === 'PRIVATE') {
+
+    if (isPrivateOrLoopbackIp(host)) {
       return {
         allowed: false,
-        normalizedUrl: null,
+        normalizedUrl: parsed.toString(),
         resolvedHost: host,
         blockedReasonCode: 'PRIVATE_OR_LOOPBACK_IP',
-        explanation: `Blocked private/loopback/reserved IPv4 address (${host}).`,
+        explanation: 'Private, loopback, and link-local addresses are unconditionally blocked.',
       };
     }
 
-    // Block numeric decimal/hex/octal encoded IPv4 bypass tricks (e.g. 2130706433, 0x7f000001, 017700000001)
-    if (/^(?:\d+|0x[0-9a-f]+|0[0-7]+)$/i.test(host)) {
+    if (!policy.remoteFetchEnabled) {
       return {
         allowed: false,
-        normalizedUrl: null,
+        normalizedUrl: parsed.toString(),
         resolvedHost: host,
-        blockedReasonCode: 'PRIVATE_OR_LOOPBACK_IP',
-        explanation: 'Numeric/hexadecimal/octal IPv4 host literal bypasses are blocked.',
+        blockedReasonCode: 'REMOTE_FETCH_DISABLED',
+        explanation: 'Remote URL media fetching is disabled by tenant security policy.',
       };
     }
 
-    // Block IPv6 local/loopback/ULA/link-local/multicast/NAT64/IPv4-mapped literals
-    // Only apply IPv6 rules when host is actually an IPv6 literal (contains ':') so public domains like fcdn.* are never misclassified
-    if (host.includes(':')) {
-      const decodeMappedPair = (hiHex: string, loHex: string): string => {
-        const hi = parseInt(hiHex, 16);
-        const lo = parseInt(loHex, 16);
-        return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      };
-
-      const v4MappedDotted = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:|64:ff9b::|::)(\d+\.\d+\.\d+\.\d+)$/);
-      if (v4MappedDotted) {
-        const mappedClass = classifyIpv4(v4MappedDotted[1]);
-        if (mappedClass !== 'PUBLIC') {
-          return {
-            allowed: false,
-            normalizedUrl: null,
-            resolvedHost: host,
-            blockedReasonCode: mappedClass === 'METADATA' ? 'CLOUD_METADATA_ENDPOINT' : 'PRIVATE_OR_LOOPBACK_IP',
-            explanation: `Blocked IPv4-mapped/NAT64 internal IPv6 literal (${host}).`,
-          };
-        }
-      }
-
-      const v4MappedHex = host.match(
-        /^(?:::ffff:|0:0:0:0:0:ffff:|64:ff9b::|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/,
-      );
-      if (v4MappedHex) {
-        const mappedClass = classifyIpv4(decodeMappedPair(v4MappedHex[1], v4MappedHex[2]));
-        if (mappedClass !== 'PUBLIC') {
-          return {
-            allowed: false,
-            normalizedUrl: null,
-            resolvedHost: host,
-            blockedReasonCode: mappedClass === 'METADATA' ? 'CLOUD_METADATA_ENDPOINT' : 'PRIVATE_OR_LOOPBACK_IP',
-            explanation: `Blocked hex-encoded IPv4-mapped/NAT64 internal IPv6 literal (${host}).`,
-          };
-        }
-      }
-
-      const firstGroup = host.split(':')[0] || '0';
-      const firstVal = parseInt(firstGroup, 16);
-      const isPrivateV6 =
-        host === '::1' ||
-        host === '::' ||
-        host === '0:0:0:0:0:0:0:1' ||
-        host === '0:0:0:0:0:0:0:0' ||
-        host.startsWith('100::') ||
-        (!Number.isNaN(firstVal) &&
-          ((firstVal & 0xfe00) === 0xfc00 || // fc00::/7 Unique Local
-            (firstVal & 0xffc0) === 0xfe80 || // fe80::/10 Link-Local
-            (firstVal & 0xffc0) === 0xfec0 || // fec0::/10 Deprecated Site-Local
-            (firstVal & 0xff00) === 0xff00)); // ff00::/8 Multicast
-
-      if (isPrivateV6) {
-        return {
-          allowed: false,
-          normalizedUrl: null,
-          resolvedHost: host,
-          blockedReasonCode: 'PRIVATE_OR_LOOPBACK_IP',
-          explanation: `Blocked internal IPv6 literal (${host}).`,
-        };
-      }
-    }
-
-    // Require allowlisted host match when allowlist is configured
-    const hostAllowed =
-      policy.allowedHostPatterns.length > 0 &&
-      policy.allowedHostPatterns.some((pattern) => {
-        const clean = pattern.trim().toLowerCase().replace(/\.+$/, '');
-        if (!clean) return false;
-        if (clean.startsWith('*.')) {
-          const suffix = clean.slice(1);
-          return !host.startsWith('.') && host.endsWith(suffix) && host.length > suffix.length;
-        }
-        return host === clean;
-      });
-
-    if (!hostAllowed) {
+    if (policy.requireTls && parsed.protocol !== 'https:') {
       return {
         allowed: false,
-        normalizedUrl: null,
+        normalizedUrl: parsed.toString(),
+        resolvedHost: host,
+        blockedReasonCode: 'UNSUPPORTED_SCHEME',
+        explanation: 'Remote URL media fetching requires HTTPS when requireTls=true.',
+      };
+    }
+
+    const allowlisted = policy.allowedHostPatterns.some((pattern) => {
+      const p = pattern.toLowerCase();
+      if (p.startsWith('*.')) {
+        const suffix = p.slice(1);
+        return host.endsWith(suffix) && host.length > suffix.length;
+      }
+      return host === p;
+    });
+
+    if (!allowlisted) {
+      return {
+        allowed: false,
+        normalizedUrl: parsed.toString(),
         resolvedHost: host,
         blockedReasonCode: 'HOSTNAME_NOT_ALLOWLISTED',
-        explanation: `Host '${host}' is not in the tenant remote audio allowlist.`,
+        explanation: `Host "${host}" does not match allowedHostPatterns.`,
       };
     }
 
@@ -506,7 +234,7 @@ export class AudioIngestionAndUrlGuard {
       normalizedUrl: parsed.toString(),
       resolvedHost: host,
       blockedReasonCode: null,
-      explanation: `Allowed allowlisted HTTPS media endpoint '${host}'.`,
+      explanation: 'Remote media URL approved by tenant SSRF policy.',
     };
   }
 }
