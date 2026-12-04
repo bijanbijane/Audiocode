@@ -27,6 +27,25 @@ test('PlatformApiClient sends login to the isolated same-origin prefix', async (
   assert.equal(capturedInit?.method, 'POST');
 });
 
+test('default fetch implementation is invoked with the global host receiver', async () => {
+  const originalFetch = globalThis.fetch;
+  let receiver: unknown;
+  globalThis.fetch = function (this: typeof globalThis) {
+    receiver = this;
+    return Promise.resolve(new Response(JSON.stringify({ userId: 'user-1', accessToken: 'jwt-test' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+  } as typeof fetch;
+
+  try {
+    await new PlatformApiClient().login('user@example.com', 'password');
+    assert.equal(receiver, globalThis);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('public key and model manifest use the isolated prefix and validate the model identifier', async () => {
   const urls: string[] = [];
   const client = new PlatformApiClient({

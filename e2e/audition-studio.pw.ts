@@ -528,6 +528,63 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await expect(page.locator('html')).not.toHaveClass(/dark/);
   });
 
+  test('J. Persisted source replacement updates the project card atomically and invalid replacement stays a validation message', async ({
+    page,
+  }) => {
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('projects-hub-view')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('btn-new-project').click();
+    await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
+    await page.getByTestId('new-project-name-input').fill('QA Bluebird');
+    await page.getByTestId('btn-confirm-create-project').click();
+    await expect(page.getByTestId('project-title')).toContainText('QA Bluebird', { timeout: 15_000 });
+
+    const studioFileInput = page.getByTestId('audio-file-input');
+    await studioFileInput.setInputFiles(fixtures.malformedWavPath);
+    await expect(page.getByTestId('studio-status-notice')).toContainText(/سپر امنیتی|دیکد فایل صوتی|نامعتبر یا خراب/);
+    await expect(page.getByTestId('reliability-failure-banner')).toBeHidden();
+    await expect(page.getByTestId('project-title')).toContainText('QA Bluebird');
+
+    await studioFileInput.setInputFiles(fixtures.replacementWavPath);
+    await expect(page.getByTestId('studio-status-notice')).toContainText('QA Finch.wav', { timeout: 20_000 });
+    await expect(page.getByTestId('project-title')).toContainText('QA Finch.wav');
+    await page.getByTestId('btn-back-to-projects').click();
+
+    const replacedCard = page.locator('[data-testid^="project-card-"]').filter({ hasText: 'QA Finch.wav' });
+    await expect(replacedCard).toBeVisible({ timeout: 10_000 });
+    await expect(replacedCard).toContainText('22kHz');
+    await expect(replacedCard).toContainText('00:05');
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const reloadedCard = page.locator('[data-testid^="project-card-"]').filter({ hasText: 'QA Finch.wav' });
+    await expect(reloadedCard).toBeVisible({ timeout: 10_000 });
+    await expect(reloadedCard).toContainText('22kHz');
+    await expect(reloadedCard).toContainText('00:05');
+  });
+
+  test('K. Signed-out Studio authentication control stays above the marker list instead of covering its first row', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto('/?view=studio', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 15_000 });
+    await page.evaluate(() => { document.documentElement.lang = 'en'; });
+    const signIn = page.getByRole('button', { name: 'Sign in / Sign up' });
+    await expect(signIn).toBeVisible({ timeout: 10_000 });
+    const studioBounds = await signIn.boundingBox();
+    expect(studioBounds).not.toBeNull();
+    expect(studioBounds!.y).toBeGreaterThanOrEqual(100);
+    expect(studioBounds!.x + studioBounds!.width).toBeLessThan(1920 - 340);
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => { document.documentElement.lang = 'en'; });
+    await expect(signIn).toBeVisible({ timeout: 10_000 });
+    const projectsBounds = await signIn.boundingBox();
+    expect(projectsBounds).not.toBeNull();
+    expect(projectsBounds!.y).toBeLessThan(60);
+    expect(projectsBounds!.x + projectsBounds!.width).toBeGreaterThan(1920 - 200);
+  });
+
   test('I. Controlled runtime-status HTTP 500 keeps local ASR unavailable without overwriting Studio action notices', async ({
     page,
   }) => {

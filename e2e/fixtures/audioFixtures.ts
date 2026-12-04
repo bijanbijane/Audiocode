@@ -7,6 +7,7 @@ export interface GeneratedAudioFixtureSet {
   readonly validSpeechWavPath: string;
   readonly emptyWavPath: string;
   readonly malformedWavPath: string;
+  readonly replacementWavPath: string;
   readonly unsupportedTxtPath: string;
   readonly cleanup: () => void;
 }
@@ -61,11 +62,13 @@ export function createTempAudioFixtures(): GeneratedAudioFixtureSet {
   const validSpeechWavPath = path.join(dirPath, 'deterministic-speech-fixture.wav');
   const emptyWavPath = path.join(dirPath, 'empty-zero-bytes.wav');
   const malformedWavPath = path.join(dirPath, 'malformed-corrupt.wav');
+  const replacementWavPath = path.join(dirPath, 'QA Finch.wav');
   const unsupportedTxtPath = path.join(dirPath, 'unsupported-notes.txt');
 
   fs.writeFileSync(validSpeechWavPath, buildDeterministicSpeechWavBuffer(2.4, 16_000));
   fs.writeFileSync(emptyWavPath, Buffer.alloc(0));
   fs.writeFileSync(malformedWavPath, Buffer.from('RIFF\x00\x00\x00\x00BAD_HEADER_NOT_WAVE_PAYLOAD', 'ascii'));
+  fs.writeFileSync(replacementWavPath, buildDeterministicSpeechWavBuffer(5, 22_050));
   fs.writeFileSync(unsupportedTxtPath, 'This is plain text, not an audio recording.', 'utf-8');
 
   return {
@@ -73,6 +76,7 @@ export function createTempAudioFixtures(): GeneratedAudioFixtureSet {
     validSpeechWavPath,
     emptyWavPath,
     malformedWavPath,
+    replacementWavPath,
     unsupportedTxtPath,
     cleanup: () => {
       fs.rmSync(dirPath, { recursive: true, force: true });

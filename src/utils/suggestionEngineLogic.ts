@@ -321,6 +321,7 @@ export function buildSuggestionEditPlan(
 
   // Sort applicable edits in DESCENDING timeline order so sequential ripple cuts preserve earlier timestamps!
   const sortedApplicable = [...applicableItems].sort((a, b) => b.startSec - a.startSec);
+  // Room-tone suppression preserves timeline duration; only ripple-cut actions remove time.
   const totalRemovalSec = computeDeduplicatedDurationSec(
     sortedApplicable
       .filter((item) => item.recommendation.recommendedMode === 'sync-locked-ripple-cut')

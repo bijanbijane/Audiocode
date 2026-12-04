@@ -348,6 +348,8 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     result.output !== null &&
     result.output.bitsPerSample === (encoding === 'pcm16' ? 16 : encoding === 'pcm24' ? 24 : 32) &&
     result.output.sampleRate === targetSampleRate;
+  const hasStaleRender =
+    renderState === 'COMPLETED' && result !== null && result.ok && !isCompleted;
 
   const fileExtension = container === 'rf64' ? 'rf64.wav' : 'wav';
   const cleanBaseName = (customFileName || sanitizedDefaultName)
@@ -737,6 +739,18 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
             locale={effectiveLocale}
             persianDigits={persianDigits}
           />
+
+          {hasStaleRender && (
+            <div
+              role="status"
+              data-testid="render-result-outdated"
+              className="rounded-xl border border-[var(--avp-warning)]/40 bg-[var(--avp-warning-soft)] p-3 text-xs text-[var(--avp-text)]"
+            >
+              {isFa
+                ? 'تنظیمات خروجی تغییر کرده‌اند؛ فایل قبلی منسوخ است. برای دریافت فرمت جدید، رندر را دوباره اجرا کنید.'
+                : 'Export settings changed. The previous render is outdated; render again before downloading.'}
+            </div>
+          )}
 
           {/* Post-Render Verification Result */}
           {isCompleted && result && result.output && (

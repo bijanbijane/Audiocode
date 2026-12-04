@@ -532,6 +532,20 @@ test('Phase 04: 4-category mapping, conflict/duplicate/stale detection, deduplic
   assert.equal(plan.applicableItems.length, 1); // only rec-a is conflict-free & valid
   assert.equal(plan.applicableItems[0].recommendation.id, 'rec-a');
 
+  const roomToneRecommendation = {
+    ...makeFakeRec('rec-room-tone', 'standalone-filler', 1, 2),
+    recommendedMode: 'in-place-room-tone-suppression' as const,
+  };
+  const roomToneAnalyzed = analyzeSuggestionsForReview({
+    recommendations: [roomToneRecommendation],
+    approvedIds: new Set(['rec-room-tone']),
+    tokens: [],
+    durationSec: 10,
+  });
+  const roomTonePlan = buildSuggestionEditPlan(roomToneAnalyzed, new Set(['rec-room-tone']));
+  assert.equal(roomTonePlan.applicableItems.length, 1);
+  assert.equal(roomTonePlan.totalRemovalSec, 0, 'Room Tone must not be predicted as a timeline reduction');
+
   // 1,200-suggestion scale test (non-overlapping)
   const bulkRecs: SmartRecommendation[] = [];
   for (let i = 0; i < 1200; i++) {

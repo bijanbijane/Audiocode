@@ -42,6 +42,7 @@ import {
 } from './settings/settingsStore';
 import {
   extractDownsampledWaveformPeaks,
+  extractRealWaveformPreviewPeaks,
   PersistedProjectSummary,
 } from './projects/projectLibraryLogic';
 import { projectLibraryStore } from './projects/projectLibraryStore';
@@ -328,6 +329,10 @@ export default function App() {
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
   const [appView, setAppView] = useState<'projects' | 'studio'>(() => initialRoute.appView);
+  useEffect(() => {
+    document.documentElement.dataset.appView = appView;
+    return () => { delete document.documentElement.dataset.appView; };
+  }, [appView]);
   const [activePersistedProjectId, setActivePersistedProjectId] = useState<string | null>(
     () => initialRoute.projectId,
   );
@@ -1267,6 +1272,8 @@ export default function App() {
         setWordDeletionSnapshotId(null);
         setWordDeletionSnapshotDigest(null);
         setWordDeletionSnapshot(null);
+        activeEditRevisionRef.current = loadedRec.record.editRevision ?? 0;
+        projectRevisionRef.current = Math.max(1, loadedRec.record.editRevision ?? 1);
         void projectLibraryStore
           .getDurableEditJournal(loadedRec.record.id)
           .then((journalEntries) => {
@@ -1418,7 +1425,10 @@ export default function App() {
       setWordDeletionSnapshotId(null);
       setWordDeletionSnapshotDigest(null);
       setWordDeletionSnapshot(null);
-      activeEditRevisionRef.current = 0;
+      // Project creation commits revision 1 and writes its PROJECT_CREATE journal entry.
+      // Keep both live revision cursors aligned before the first autosave/edit/checkpoint.
+      activeEditRevisionRef.current = 1;
+      projectRevisionRef.current = 1;
       wordDeletionBaseTracksRef.current = cloneTracks(imported.tracks);
       setTracks(cloneTracks(imported.tracks));
       setTokens(cloneTokens(imported.tokens));
@@ -1529,20 +1539,44 @@ export default function App() {
 
   const handleOpenSampleStudio = useCallback(() => {
     projectOpenSequenceRef.current += 1;
+    transportRef.current?.stop();
+    setIsPlaying(false);
+    setPreviewingId(null);
+
+    // A sample session must be reconstructed from its canonical fixture, never
+    // inherited from the previously opened persisted project in React state.
+    const sampleProject = buildDefaultPersianPodcastProject();
+    projectResourceLeaseRef.current.replaceWith(sampleProject.runtimeResourceLease ?? null);
+    historyRef.current = new TimelineHistoryManager();
+    advanceProjectSession();
+    projectRevisionRef.current = 1;
+    setProject(sampleProject);
+    setTracks(cloneTracks(sampleProject.tracks));
+    wordDeletionBaseTracksRef.current = cloneTracks(sampleProject.tracks);
+    setWordDeletionMode(
+      interactionModeControllerRef.current.reset({
+        projectId: `avapardaz-${Object.keys(sampleProject.assets)[0]?.replace(/[^A-Za-z0-9_-]/g, '_') ?? 'demo-ep42'}`,
+      }).toMode,
+    );
+    setTokens(cloneTokens(sampleProject.tokens));
+    setRecommendations(cloneRecommendations(sampleProject.recommendations));
+    setSelectedRecId(sampleProject.recommendations[0]?.id ?? null);
     setActivePersistedProjectId(null);
+    activeEditRevisionRef.current = 0;
+    setWordDeletionDecisions([]);
+    setWordDeletionSnapshotId(null);
+    setWordDeletionSnapshotDigest(null);
+    setWordDeletionSnapshot(null);
+    setSelection(null);
+    setPlayheadSec(0);
+    setCustomMarkers([]);
     setProjectSaveStatus('sample');
     setLoopSelection(globalSettings.playback.loopEnabledByDefault);
-    if (globalSettings.workspace.resetZoomOnProjectOpen) {
-      setZoom(1);
-    }
+    setZoom(1);
     setAppView('studio');
     setActiveTab('studio');
     navigateRoute({ appView: 'studio', projectId: null, activeTab: 'studio' });
-  }, [
-    globalSettings.playback.loopEnabledByDefault,
-    globalSettings.workspace.resetZoomOnProjectOpen,
-    navigateRoute,
-  ]);
+  }, [globalSettings.playback.loopEnabledByDefault, navigateRoute]);
 
   // Debounced autosave to IndexedDB for persisted projects
   const autosaveTimerRef = useRef<number | null>(null);
@@ -2138,7 +2172,7 @@ export default function App() {
           .filter((marker) => marker.startSec < cutStartSec || marker.startSec >= cutEndSec)
           .map((marker) =>
             marker.startSec >= cutEndSec
-              ? { ...marker, startSec: Number((marker.startSec - removedDurationSec).toFixed(3)) }
+              ? { ...marker, startSec: Math.max(0, Number((marker.startSec - removedDurationSec).toFixed(3))) }
               : marker,
           ),
       );
@@ -4797,6 +4831,33 @@ export default function App() {
         );
       }
 
+      // Persist a source replacement before swapping the live editor session. The source
+      // blob, project metadata, revision, journal and ref-count update commit atomically.
+      if (activePersistedProjectId) {
+        try {
+          const persisted = await projectLibraryStore.replaceProjectSourceAudio({
+            projectId: activePersistedProjectId,
+            expectedRevision: activeEditRevisionRef.current,
+            file,
+            detectedContainer: primaryAsset.container,
+            durationSec: flicksToSeconds(primaryAsset.durationFlicks),
+            sampleRate: primaryAsset.nativeSampleRate,
+            tracks: loaded.tracks,
+            tokens: loaded.tokens,
+            recommendations: loaded.recommendations,
+            waveformPreviewPeaks: extractRealWaveformPreviewPeaks(loaded.pcmSources[primaryAsset.id]),
+            name: loaded.projectName,
+          });
+          activeEditRevisionRef.current = persisted.editRevision ?? activeEditRevisionRef.current + 1;
+          projectRevisionRef.current += 1;
+          setProjectSaveStatus('saved');
+          void refreshProjectsHub();
+        } catch (persistError) {
+          loaded.runtimeResourceLease?.dispose();
+          throw persistError;
+        }
+      }
+
       // Transaction-safe activation commit: stop existing playback and replace lease/state
       // ONLY after full ingestion, OPFS manifest verification, and memory ownership succeed.
       transportRef.current?.stop();
@@ -4808,6 +4869,11 @@ export default function App() {
       interactionModeControllerRef.current.reset({ projectId: activeProjectId });
       setWordDeletionMode('NAVIGATION');
       setWordDeletionDecisions([]);
+      setWordDeletionSnapshotId(null);
+      setWordDeletionSnapshotDigest(null);
+      setWordDeletionSnapshot(null);
+      wordDeletionBaseTracksRef.current = cloneTracks(loaded.tracks);
+      setCustomMarkers([]);
       setTracks(cloneTracks(loaded.tracks));
       setTokens(cloneTokens(loaded.tokens));
       setRecommendations(cloneRecommendations(loaded.recommendations));
@@ -4871,6 +4937,15 @@ export default function App() {
             ? 'Audio import storage/manifest verification failed; previous session preserved.'
             : 'Uploaded audio failed validation/decode; previous session preserved.',
       });
+      const isExpectedAudioValidationFailure =
+        activePersistedProjectId !== null &&
+        (classified.code === 'AUDIO_DECODE_FAILED' || msg.startsWith('SECURITY_'));
+      if (isExpectedAudioValidationFailure) {
+        // Invalid/corrupt input is a user validation outcome, not an unexpected runtime incident.
+        setActiveFailure(null);
+      } else {
+        setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
+      }
       if (isMemoryPressure) {
         setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
         setStatusNotice(
@@ -5293,6 +5368,8 @@ export default function App() {
       return;
     }
 
+    if (hasOpenModal) return;
+
     const shortcuts = globalSettings.shortcuts;
     if (matchesShortcutBinding(e, shortcuts.openSettings)) {
       e.preventDefault();
@@ -5300,11 +5377,7 @@ export default function App() {
       setSettingsModalOpen(true);
       return;
     }
-
-    if (hasOpenModal || appView !== 'studio') {
-      return;
-    }
-
+    if (appView !== 'studio') return;
     if (matchesShortcutBinding(e, shortcuts.openExport)) {
       e.preventDefault();
       setRenderModalOpen(true);

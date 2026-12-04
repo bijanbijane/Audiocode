@@ -3,7 +3,6 @@ import {
   PlatformAuthSessionManager,
   type PlatformAuthSnapshot,
 } from './PlatformAuthSession';
-import { loadGlobalSettings } from '../settings/settingsStore';
 
 const initialSnapshot: PlatformAuthSnapshot = {
   status: 'initializing',
@@ -11,7 +10,7 @@ const initialSnapshot: PlatformAuthSnapshot = {
   errorCode: null,
 };
 
-function errorMessage(code: string | null): string {
+function errorMessage(code: string | null, locale: 'fa' | 'en'): string {
   const messages: Record<string, string> = {
     INVALID_EMAIL: 'نشانی ایمیل معتبر نیست.',
     WEAK_PASSWORD: 'رمز عبور باید حداقل ۱۰ نویسه داشته باشد.',
@@ -24,13 +23,31 @@ function errorMessage(code: string | null): string {
     PLATFORM_API_SESSION_RESPONSE_INVALID: 'پاسخ سرویس احراز هویت معتبر نیست.',
   };
   if (!code) return '';
+  if (locale === 'en') {
+    const englishMessages: Record<string, string> = {
+      INVALID_EMAIL: 'Enter a valid email address.',
+      WEAK_PASSWORD: 'Password must contain at least 10 characters.',
+      EMAIL_ALREADY_EXISTS: 'An account with this email already exists.',
+      INVALID_CREDENTIALS: 'The email or password is incorrect.',
+      RATE_LIMITED: 'Too many requests. Try again shortly.',
+      RATE_LIMIT_UNAVAILABLE: 'Authentication is temporarily unavailable.',
+      PLATFORM_SIGNING_NOT_CONFIGURED: 'Authentication is not configured yet.',
+      SESSION_STORAGE_UNAVAILABLE: 'Secure session storage is unavailable in this browser.',
+      PLATFORM_API_SESSION_RESPONSE_INVALID: 'The authentication service returned an invalid response.',
+    };
+    return englishMessages[code] ?? 'Sign-in or sign-up failed. Check the service and try again.';
+  }
   return messages[code] ?? 'ورود یا ثبت‌نام انجام نشد. وضعیت سرویس را بررسی کنید.';
 }
 
 export function PlatformAuthShell({ children }: { readonly children: React.ReactNode }) {
   const manager = useMemo(() => new PlatformAuthSessionManager(), []);
-  const [isFa, setIsFa] = useState(() => loadGlobalSettings().language.locale === 'fa');
   const [snapshot, setSnapshot] = useState<PlatformAuthSnapshot>(initialSnapshot);
+  const [locale, setLocale] = useState<'fa' | 'en'>(() =>
+    typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('en') ? 'en' : 'fa',
+  );
+  const isFa = locale === 'fa';
+  const [studioView, setStudioView] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -38,9 +55,22 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const refreshLocale = () => setIsFa(loadGlobalSettings().language.locale === 'fa');
-    window.addEventListener('storage', refreshLocale);
-    return () => window.removeEventListener('storage', refreshLocale);
+    if (typeof document === 'undefined') return;
+    const syncLocale = () => setLocale(
+      document.documentElement.lang.toLowerCase().startsWith('en') ? 'en' : 'fa',
+    );
+    syncLocale();
+    const observer = new MutationObserver(syncLocale);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const syncView = () => setStudioView(document.documentElement.dataset.appView === 'studio');
+    syncView();
+    const observer = new MutationObserver(syncView);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-app-view'] });
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
@@ -86,15 +116,23 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
   return (
     <>
       {children}
-      <div style={{ position: 'fixed', zIndex: 40, top: 112, right: 12, display: 'flex', gap: 8, alignItems: 'center' }}>
+      <div style={{
+        position: 'fixed',
+        zIndex: 40,
+        top: studioView ? 112 : 'max(12px, env(safe-area-inset-top))',
+        right: studioView ? 'clamp(12px, 28vw, 380px)' : 12,
+        display: 'flex',
+        gap: 8,
+        alignItems: 'center',
+      }}>
         {snapshot.status === 'initializing' ? (
-          <span role="status" style={{ ...controlStyle, opacity: 0.75 }}>در حال بازیابی نشست…</span>
+          <span role="status" style={{ ...controlStyle, opacity: 0.75 }}>{isFa ? 'در حال بازیابی نشست…' : 'Restoring session…'}</span>
         ) : authenticated ? (
           <>
             <span title={snapshot.session!.userId} style={{ ...controlStyle, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              حساب: {snapshot.session!.userId.slice(0, 16)}
+              {isFa ? 'حساب: ' : 'Account: '}{snapshot.session!.userId.slice(0, 16)}
             </span>
-            <button type="button" style={controlStyle} onClick={logout}>خروج</button>
+            <button type="button" style={controlStyle} onClick={logout}>{isFa ? 'خروج' : 'Sign out'}</button>
           </>
         ) : (
           <button type="button" style={controlStyle} onClick={() => { setMode('login'); setDialogOpen(true); }}>
@@ -116,7 +154,9 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
             style={{ width: 'min(420px, 100%)', borderRadius: 14, padding: 24, background: 'var(--panel-bg, #20232b)', color: 'var(--text-primary, #f3f4f6)', boxShadow: '0 18px 60px rgba(0,0,0,.35)' }}
           >
             <h2 id="platform-auth-title" style={{ margin: '0 0 18px', fontSize: 20 }}>
-              {isFa ? (mode === 'login' ? 'ورود به AudioCode' : 'ایجاد حساب AudioCode') : (mode === 'login' ? 'Sign in to AudioCode' : 'Create an AudioCode account')}
+              {mode === 'login'
+                ? isFa ? 'ورود به AudioCode' : 'Sign in to AudioCode'
+                : isFa ? 'ایجاد حساب AudioCode' : 'Create an AudioCode account'}
             </h2>
             <form onSubmit={submit}>
               <label htmlFor="platform-auth-email" style={{ display: 'block', marginBottom: 6 }}>{isFa ? 'ایمیل' : 'Email'}</label>
@@ -143,15 +183,19 @@ export function PlatformAuthShell({ children }: { readonly children: React.React
                 style={{ display: 'block', boxSizing: 'border-box', width: '100%', marginBottom: 14, padding: 10, borderRadius: 8, border: '1px solid #777', background: 'var(--input-bg, #111318)', color: 'inherit' }}
               />
               {snapshot.errorCode && (
-                <p role="alert" style={{ color: '#ff9b9b', fontSize: 13 }}>{errorMessage(snapshot.errorCode)}</p>
+                <p role="alert" style={{ color: '#ff9b9b', fontSize: 13 }}>{errorMessage(snapshot.errorCode, locale)}</p>
               )}
               <button type="submit" disabled={busy} style={{ ...controlStyle, width: '100%', opacity: busy ? 0.6 : 1 }}>
-                {busy ? (isFa ? 'در حال ارسال…' : 'Sending…') : mode === 'login' ? (isFa ? 'ورود' : 'Sign in') : (isFa ? 'ثبت‌نام' : 'Sign up')}
+                {busy
+                  ? isFa ? 'در حال ارسال…' : 'Submitting…'
+                  : mode === 'login' ? isFa ? 'ورود' : 'Sign in' : isFa ? 'ثبت‌نام' : 'Sign up'}
               </button>
             </form>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, marginTop: 16, alignItems: 'center' }}>
               <button type="button" style={{ ...controlStyle, border: 0, background: 'transparent' }} disabled={busy} onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); }}>
-                {isFa ? (mode === 'login' ? 'ایجاد حساب جدید' : 'قبلاً حساب دارم') : (mode === 'login' ? 'Create a new account' : 'I already have an account')}
+                {mode === 'login'
+                  ? isFa ? 'ایجاد حساب جدید' : 'Create an account'
+                  : isFa ? 'قبلاً حساب دارم' : 'I already have an account'}
               </button>
               <button type="button" style={{ ...controlStyle, background: 'transparent' }} disabled={busy} onClick={() => setDialogOpen(false)}>{isFa ? 'بستن' : 'Close'}</button>
             </div>

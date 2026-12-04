@@ -140,7 +140,8 @@ export class PlatformApiClient {
       throw new Error('PLATFORM_API_BASE_PATH_MUST_BE_PLATFORM_PREFIX');
     }
     this.basePath = basePath;
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+    // Browser fetch is an illegal-invocation host method when detached from Window.
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.onUnauthorized = options.onUnauthorized;
   }
 

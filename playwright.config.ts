@@ -19,6 +19,7 @@ function resolveChromiumExecutable(): string | undefined {
 }
 
 const resolvedExecutable = resolveChromiumExecutable();
+const testPort = Number(process.env.PLAYWRIGHT_PORT ?? 3000);
 
 export default defineConfig({
   testDir: './e2e',
@@ -37,7 +38,7 @@ export default defineConfig({
     ['html', { outputFolder: './test-results/playwright-report', open: 'never' }],
   ],
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3000',
+    baseURL: process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${testPort}`,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     launchOptions: {
@@ -55,8 +56,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'DISABLE_HMR=true PORT=3000 npm run dev',
-    url: 'http://127.0.0.1:3000/api/v1/asr-core/health',
+    command: `DISABLE_HMR=true APP_PORT=${testPort} npm run dev`,
+    url: `http://127.0.0.1:${testPort}/api/v1/asr-core/health`,
     reuseExistingServer: true,
     timeout: 60_000,
     stdout: 'pipe',

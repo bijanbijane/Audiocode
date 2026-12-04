@@ -1959,6 +1959,412 @@ class ProjectLibraryRepository {
     }
   }
 
+  public async replaceProjectSourceAudio(params: {
+    projectId: string;
+    expectedRevision: number;
+    file: File;
+    detectedContainer: string;
+    durationSec: number;
+    sampleRate: number;
+    tracks: Track[];
+    tokens: PersianWordToken[];
+    recommendations: SmartRecommendation[];
+    waveformPreviewPeaks: number[] | null;
+    name?: string;
+  }): Promise<PersistedProjectRecord> {
+    if (!(params.file instanceof Blob) || params.file.size <= 0) {
+      throw new ProjectStoreError(
+        'VALIDATION_ERROR',
+        'Replacement source audio is missing or empty.',
+        'فایل صوتی جایگزین خالی یا نامعتبر است.',
+      );
+    }
+    if (params.file.size > MAX_IMPORTED_SOURCE_BYTES) {
+      throw new ProjectStoreError(
+        'VALIDATION_ERROR',
+        'Replacement source audio exceeds the import limit.',
+        'حجم فایل صوتی جایگزین از حد مجاز بیشتر است.',
+      );
+    }
+    const normalizedContainer = params.detectedContainer.trim().toLowerCase();
+    if (!SUPPORTED_IMPORT_CONTAINERS.has(normalizedContainer)) {
+      throw new ProjectStoreError(
+        'VALIDATION_ERROR',
+        `Unsupported replacement source container "${params.detectedContainer}".`,
+        'فرمت فایل صوتی جایگزین پشتیبانی نمی‌شود.',
+      );
+    }
+
+    const sha256 = await computeBlobSha256Hex(params.file);
+    const blobId = `blob_${sha256.slice(0, 24)}`;
+    const nowMs = Date.now();
+    const durationSec = Number.isFinite(params.durationSec) ? Math.max(0, params.durationSec) : 0;
+    const sampleRate = Number.isFinite(params.sampleRate) && params.sampleRate > 0
+      ? Math.round(params.sampleRate)
+      : 0;
+    if (sampleRate <= 0) {
+      throw new ProjectStoreError(
+        'VALIDATION_ERROR',
+        'Replacement audio sample rate is invalid.',
+        'نرخ نمونه‌برداری فایل صوتی جایگزین معتبر نیست.',
+      );
+    }
+    try {
+      const preflight = await this.preflightProjectWrite(params.file.size);
+      if (preflight.decision === 'INSUFFICIENT') {
+        throw new ProjectStoreError(
+          'STORAGE_QUOTA_EXCEEDED',
+          'Estimated storage capacity is insufficient for source replacement.',
+          'ظرفیت تخمینی ذخیره‌سازی برای جایگزینی فایل کافی نیست.',
+        );
+      }
+      const db = await this.openDb();
+      if (db) {
+        let updated: PersistedProjectRecord | null = null;
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(
+            [
+              STORE_PROJECTS,
+              STORE_AUDIO_BLOBS,
+              STORE_EDIT_JOURNAL,
+              STORE_COMMIT_OPERATIONS,
+              STORE_PROJECT_HISTORY,
+              STORE_EDIT_CHECKPOINTS,
+              STORE_PROJECT_CHECKPOINTS,
+              STORE_RESTORE_CANDIDATES,
+            ],
+            'readwrite',
+          );
+          const projectStore = tx.objectStore(STORE_PROJECTS);
+          const blobStore = tx.objectStore(STORE_AUDIO_BLOBS);
+          const journalStore = tx.objectStore(STORE_EDIT_JOURNAL);
+          const commitStore = tx.objectStore(STORE_COMMIT_OPERATIONS);
+          const projectReq = projectStore.get(params.projectId);
+
+          projectReq.onsuccess = () => {
+            const existing = projectReq.result as PersistedProjectRecord | undefined;
+            if (!isPersistedProjectRecordValid(existing)) {
+              reject(new ProjectStoreError(
+                'PROJECT_NOT_FOUND',
+                'Project not found during source replacement.',
+                'پروژه برای جایگزینی فایل منبع پیدا نشد.',
+              ));
+              tx.abort();
+              return;
+            }
+            const previousRevision = existing.editRevision ?? 0;
+            if (previousRevision !== params.expectedRevision) {
+              reject(new ProjectStoreError(
+                'STALE_REVISION',
+                'Project revision changed before source replacement.',
+                'نسخه پروژه پیش از جایگزینی فایل صوتی تغییر کرده است.',
+              ));
+              tx.abort();
+              return;
+            }
+
+            const oldBlobReq = blobStore.get(existing.audioBlobId);
+            const newBlobReq = blobStore.get(blobId);
+            let oldBlob: PersistedAudioBlobRecord | undefined;
+            let newBlob: PersistedAudioBlobRecord | undefined;
+            let oldReady = false;
+            let newReady = false;
+
+            const finalizeReplacement = () => {
+              if (!oldReady || !newReady) return;
+              if (!oldBlob || !(oldBlob.blob instanceof Blob)) {
+                reject(new ProjectStoreError(
+                  'AUDIO_BLOB_MISSING',
+                  'The existing source audio blob is missing; replacement was not committed.',
+                  'فایل صوتی فعلی پیدا نشد؛ جایگزینی انجام نشد.',
+                ));
+                tx.abort();
+                return;
+              }
+
+              const nextRevision = previousRevision + 1;
+              const transactionId = `source_replace_${params.projectId}_${nextRevision}_${sha256.slice(0, 16)}`;
+              const entry: DurableEditJournalEntry = {
+                schemaVersion: '1.0.0',
+                transactionId,
+                projectId: params.projectId,
+                sourceAssetId: blobId,
+                sourceAudioHash: sha256,
+                operationType: 'SOURCE_REPLACE',
+                decisionId: null,
+                tokenIds: [],
+                previousRevision,
+                newRevision: nextRevision,
+                snapshotId: null,
+                snapshotDigest: null,
+                payloadDigest: sha256,
+                createdAtMs: nowMs,
+                provenance: 'USER',
+                validationStatus: 'VALID',
+                commitId: transactionId,
+                projectSequence: nextRevision,
+                operationState: 'COMMITTED',
+                parentOperationId: existing.latestEditTransactionId ?? null,
+                completedAtMs: nowMs,
+              };
+              const journalEntry: DurableEditJournalEntry = {
+                ...entry,
+                integrityDigest: buildDurableJournalIntegrityDigest(entry),
+              };
+              let operation = createDurableCommitOperation({
+                operationId: transactionId,
+                projectId: params.projectId,
+                sourceAssetId: blobId,
+                sourceAudioHash: sha256,
+                payloadDigest: sha256,
+                previousRevision,
+                newRevision: nextRevision,
+                nowMs,
+              });
+              operation = transitionDurableCommit(operation, 'VALIDATED', nowMs);
+              operation = transitionDurableCommit(operation, 'PREPARING', nowMs);
+              operation = transitionDurableCommit(operation, 'WRITING', nowMs);
+              operation = transitionDurableCommit(operation, 'VERIFYING', nowMs);
+              operation = transitionDurableCommit(operation, 'COMMITTED', nowMs);
+
+              if (existing.audioBlobId !== blobId) {
+                if (newBlob) {
+                  const existingNewBlobRefCount = Number.isFinite(newBlob.refCount)
+                    ? Math.max(1, newBlob.refCount)
+                    : 1;
+                  blobStore.put({ ...newBlob, refCount: existingNewBlobRefCount + 1 });
+                } else {
+                  const createdBlob: PersistedAudioBlobRecord = {
+                    blobId,
+                    sha256,
+                    fileName: params.file.name,
+                    mimeType: params.file.type || 'audio/wav',
+                    sizeBytes: params.file.size,
+                    refCount: 1,
+                    createdAtMs: nowMs,
+                    blob: params.file,
+                  };
+                  blobStore.put(createdBlob);
+                }
+                const oldBlobRefCount = Number.isFinite(oldBlob.refCount)
+                  ? Math.max(1, oldBlob.refCount)
+                  : 1;
+                if (oldBlobRefCount <= 1) blobStore.delete(existing.audioBlobId);
+                else blobStore.put({ ...oldBlob, refCount: oldBlobRefCount - 1 });
+              }
+
+              updated = {
+                ...existing,
+                ...(params.name ? { name: params.name.trim() } : {}),
+                sourceFileName: params.file.name,
+                sourceFileType: normalizedContainer,
+                sourceFileSizeBytes: params.file.size,
+                sourceSha256: sha256,
+                sourceIntegrityState: 'VERIFIED',
+                audioBlobId: blobId,
+                durationSec,
+                sampleRate,
+                waveformPreviewPeaks: params.waveformPreviewPeaks,
+                tracks: structuredClone(params.tracks),
+                tokens: structuredClone(params.tokens),
+                recommendations: structuredClone(params.recommendations),
+                wordDeletionDecisions: [],
+                projectPreferences: {
+                  ...(existing.projectPreferences ?? {}),
+                  selectedTrackId: params.tracks[0]?.id ?? null,
+                  markers: [],
+                },
+                trackCount: params.tracks.length,
+                wordCount: params.tokens.length,
+                pendingSuggestionCount: params.recommendations.filter((item) => item.status === 'Pending').length,
+                status: deriveProjectStatus({
+                  wordCount: params.tokens.length,
+                  recommendations: params.recommendations,
+                }),
+                editRevision: nextRevision,
+                latestEditTransactionId: transactionId,
+                latestJournalSequence: nextRevision,
+                updatedAtMs: nowMs,
+              };
+              projectStore.put(updated);
+              journalStore.put(structuredClone(journalEntry));
+              commitStore.put(structuredClone(operation));
+
+              // Source-bound undo, checkpoint and restore snapshots cannot be replayed
+              // against a different audio asset. Invalidate them in the same transaction.
+              tx.objectStore(STORE_PROJECT_HISTORY).delete(params.projectId);
+              tx.objectStore(STORE_EDIT_CHECKPOINTS).delete(params.projectId);
+              const projectCheckpointsReq = tx.objectStore(STORE_PROJECT_CHECKPOINTS).getAll();
+              projectCheckpointsReq.onsuccess = () => {
+                for (const checkpoint of projectCheckpointsReq.result as ProjectCheckpointRecord[]) {
+                  if (checkpoint.projectId === params.projectId) {
+                    tx.objectStore(STORE_PROJECT_CHECKPOINTS).delete(checkpoint.checkpointId);
+                  }
+                }
+              };
+              const restoreCandidatesReq = tx.objectStore(STORE_RESTORE_CANDIDATES).getAll();
+              restoreCandidatesReq.onsuccess = () => {
+                for (const candidate of restoreCandidatesReq.result as RestoreCandidateRecord[]) {
+                  if (
+                    candidate.originalProjectId === params.projectId ||
+                    candidate.targetProjectId === params.projectId ||
+                    candidate.promotedProjectId === params.projectId
+                  ) {
+                    tx.objectStore(STORE_RESTORE_CANDIDATES).delete(candidate.candidateId);
+                  }
+                }
+              };
+            };
+
+            oldBlobReq.onsuccess = () => {
+              oldBlob = oldBlobReq.result as PersistedAudioBlobRecord | undefined;
+              oldReady = true;
+              finalizeReplacement();
+            };
+            newBlobReq.onsuccess = () => {
+              newBlob = newBlobReq.result as PersistedAudioBlobRecord | undefined;
+              newReady = true;
+              finalizeReplacement();
+            };
+            oldBlobReq.onerror = () => reject(oldBlobReq.error ?? new Error('Failed to read current audio blob.'));
+            newBlobReq.onerror = () => reject(newBlobReq.error ?? new Error('Failed to read replacement audio blob.'));
+          };
+          projectReq.onerror = () => reject(projectReq.error ?? new Error('Failed to read project metadata.'));
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error('Source replacement transaction failed.'));
+          tx.onabort = () => reject(tx.error ?? new Error('Source replacement transaction aborted.'));
+        });
+
+        if (!updated) {
+          throw new ProjectStoreError(
+            'PROJECT_CORRUPTED',
+            'Source replacement completed without a verified project record.',
+            'جایگزینی فایل منبع بدون رکورد تأییدشده پایان یافت.',
+          );
+        }
+        const verified = await this.getProjectWithAudio(params.projectId);
+        if (
+          verified.record.sourceSha256 !== sha256 ||
+          verified.record.sourceFileName !== params.file.name ||
+          verified.audioFile.size !== params.file.size
+        ) {
+          throw new ProjectStoreError(
+            'PROJECT_CORRUPTED',
+            'Replacement source failed post-commit verification.',
+            'راستی‌آزمایی فایل منبع پس از ذخیره ناموفق بود.',
+          );
+        }
+        return updated;
+      }
+
+      const existing = this.memProjects.get(params.projectId);
+      if (!existing) {
+        throw new ProjectStoreError('PROJECT_NOT_FOUND', 'Project not found.', 'پروژه پیدا نشد.');
+      }
+      const previousRevision = existing.editRevision ?? 0;
+      if (previousRevision !== params.expectedRevision) {
+        throw new ProjectStoreError(
+          'STALE_REVISION',
+          'Project revision changed before source replacement.',
+          'نسخه پروژه پیش از جایگزینی فایل صوتی تغییر کرده است.',
+        );
+      }
+      const oldBlob = this.memBlobs.get(existing.audioBlobId);
+      if (!oldBlob) {
+        throw new ProjectStoreError(
+          'AUDIO_BLOB_MISSING',
+          'The existing source audio blob is missing.',
+          'فایل صوتی فعلی پیدا نشد.',
+        );
+      }
+      if (existing.audioBlobId !== blobId) {
+        const nextBlob = this.memBlobs.get(blobId);
+        this.memBlobs.set(blobId, nextBlob
+          ? { ...nextBlob, refCount: (Number.isFinite(nextBlob.refCount) ? Math.max(1, nextBlob.refCount) : 1) + 1 }
+          : {
+              blobId,
+              sha256,
+              fileName: params.file.name,
+              mimeType: params.file.type || 'audio/wav',
+              sizeBytes: params.file.size,
+              refCount: 1,
+              createdAtMs: nowMs,
+              blob: params.file,
+            });
+        const oldBlobRefCount = Number.isFinite(oldBlob.refCount)
+          ? Math.max(1, oldBlob.refCount)
+          : 1;
+        if (oldBlobRefCount <= 1) this.memBlobs.delete(existing.audioBlobId);
+        else this.memBlobs.set(existing.audioBlobId, { ...oldBlob, refCount: oldBlobRefCount - 1 });
+      }
+
+      const nextRevision = previousRevision + 1;
+      const transactionId = `source_replace_${params.projectId}_${nextRevision}_${sha256.slice(0, 16)}`;
+      const entry: DurableEditJournalEntry = {
+        schemaVersion: '1.0.0',
+        transactionId,
+        projectId: params.projectId,
+        sourceAssetId: blobId,
+        sourceAudioHash: sha256,
+        operationType: 'SOURCE_REPLACE',
+        decisionId: null,
+        tokenIds: [],
+        previousRevision,
+        newRevision: nextRevision,
+        snapshotId: null,
+        snapshotDigest: null,
+        payloadDigest: sha256,
+        createdAtMs: nowMs,
+        provenance: 'USER',
+        validationStatus: 'VALID',
+        commitId: transactionId,
+        projectSequence: nextRevision,
+        operationState: 'COMMITTED',
+        parentOperationId: existing.latestEditTransactionId ?? null,
+        completedAtMs: nowMs,
+      };
+      const updated: PersistedProjectRecord = {
+        ...existing,
+        ...(params.name ? { name: params.name.trim() } : {}),
+        sourceFileName: params.file.name,
+        sourceFileType: normalizedContainer,
+        sourceFileSizeBytes: params.file.size,
+        sourceSha256: sha256,
+        sourceIntegrityState: 'VERIFIED',
+        audioBlobId: blobId,
+        durationSec,
+        sampleRate,
+        waveformPreviewPeaks: params.waveformPreviewPeaks,
+        tracks: structuredClone(params.tracks),
+        tokens: structuredClone(params.tokens),
+        recommendations: structuredClone(params.recommendations),
+        wordDeletionDecisions: [],
+        projectPreferences: {
+          ...(existing.projectPreferences ?? {}),
+          selectedTrackId: params.tracks[0]?.id ?? null,
+          markers: [],
+        },
+        trackCount: params.tracks.length,
+        wordCount: params.tokens.length,
+        pendingSuggestionCount: params.recommendations.filter((item) => item.status === 'Pending').length,
+        status: deriveProjectStatus({ wordCount: params.tokens.length, recommendations: params.recommendations }),
+        editRevision: nextRevision,
+        latestEditTransactionId: transactionId,
+        latestJournalSequence: nextRevision,
+        updatedAtMs: nowMs,
+      };
+      this.memProjects.set(params.projectId, updated);
+      this.memCheckpoints.delete(params.projectId);
+      this.memJournal.set(transactionId, {
+        ...entry,
+        integrityDigest: buildDurableJournalIntegrityDigest(entry),
+      });
+      return updated;
+    } catch (err) {
+      throw classifyStorageError(err);
+    }
+  }
+
   public async saveProjectEdits(
     projectId: string,
     patch: {

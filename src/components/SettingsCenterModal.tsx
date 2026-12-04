@@ -99,6 +99,10 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
     );
 
   useEffect(() => {
+    if (isOpen) setActiveTab(initialTab);
+  }, [isOpen, initialTab]);
+
+  useEffect(() => {
     if (!isOpen || activeTab !== 'storage') return;
     let active = true;
     void projectLibraryStore.getStorageEstimate().then((est) => {
