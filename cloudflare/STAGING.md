@@ -6,6 +6,54 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
+## Latest verified live Staging state — 2026-12-04
+
+### Frontend deployment
+
+- `audiocode-frontend-staging` was deployed from the isolated local branch
+  `fix/staging-release-recovery-20261204`, commit
+  `6022e37e528085c55dd7ed9efac8d58330eac954` (not pushed to GitHub).
+- Active Worker version ID: `068e2104-eb8f-48d0-9e43-019aec3a4065`.
+- Build ID: `avp-20261204T141257Z-web`; main bundle:
+  `/assets/index-C59iPqdO.js`.
+- Static asset manifest: 60 application assets, 33,631,826 bytes.
+  Both `ASSETS` and `BACKEND` bindings were confirmed in Wrangler's deploy
+  output.
+- Live smoke checks passed: frontend root HTTP 200, `/healthz` HTTP 200,
+  `release-manifest.json` HTTP 200, main JavaScript HTTP 200, and the ONNX
+  Runtime WASM route HTTP 200 with `Content-Type: application/wasm` and
+  `Content-Encoding: gzip`.
+- Live Backend `/healthz` returned HTTP 200 with
+  `status=ok,database=connected`. Backend Worker and Staging D1 were not
+  redeployed or modified during this frontend-only deployment.
+- Chromium E2E against the live Staging URL passed audio ingestion, waveform /
+  transport, and transcript / honest-ASR-unavailability scenarios (3/3).
+  Local Chromium E2E passed startup, audio ingestion, waveform / transport,
+  and transcript scenarios (4/4).
+
+### Source and deployment boundary
+
+- The release branch is based on `origin/main` source SHA
+  `0604e57c06b5f9147980a9d59adfa290c48ca25f` plus the compatibility recovery
+  and the isolated Staging regression fixes. The original primary worktree
+  and its untracked user files were left unchanged.
+- Deployment was performed directly with the local Wrangler OAuth session;
+  no Cloudflare API token was added to GitHub. The deployment targeted only
+  `audiocode-frontend-staging`.
+- Production Workers, Production D1, routes, custom domains, DNS, and secrets
+  were not changed. The Backend Worker was not redeployed.
+
+### Verification caveat
+
+- TypeScript, lint, Cloudflare asset build, both Wrangler dry-runs, Backend
+  contract tests (21/21), Platform separation tests (36/36), Vitest (139/139),
+  and live Staging E2E (3/3) passed.
+- The broader Node unit suite reported 997 passing, 23 skipped, and one failed
+  CORE-02 multi-format probe test. The local `ffprobe-static` package resolves
+  to a binary under `darwin/arm64` that `file` identifies as x86_64; the probe
+  process exceeded its 8-second timeout. This is a local test-toolchain
+  architecture mismatch; it does not affect the deployed browser Worker.
+
 ## Backend staging
 
 - Config: `cloudflare/backend/wrangler.staging.toml`
