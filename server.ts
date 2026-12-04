@@ -18,7 +18,6 @@ import {
 import {
   PHASE4_CANDIDATE_MODEL_REGISTRY,
   GLOBAL_PHASE4_CHECKPOINT_MANAGER,
-  runIndependentAsrTranscription,
   runPhase4BaselineVsFineTunedEvaluation,
 } from './src/ai-engine/asr/IndependentAsrModelDevelopmentEngine.ts';
 import {
@@ -662,21 +661,15 @@ async function startServer() {
       rateLimitMax: 20,
     }),
     (req, res) => {
-      const body = req.body as {
-        sampleId?: string;
-        domainProfile?: 'general' | 'technology' | 'business' | 'real_estate' | 'education' | 'medical' | 'legal';
-        enableNormalization?: boolean;
-        enableDomainAdaptation?: boolean;
-        rawHypothesisOverride?: string;
-      };
-      const result = runIndependentAsrTranscription({
-        sampleId: body?.sampleId,
-        domainProfile: body?.domainProfile ?? 'technology',
-        enableNormalization: body?.enableNormalization ?? true,
-        enableDomainAdaptation: body?.enableDomainAdaptation ?? true,
-        rawHypothesisOverride: body?.rawHypothesisOverride,
+      req.resume();
+      res.status(501).json({
+        error: 'REAL_NEURAL_ASR_UNAVAILABLE',
+        code: 'AUDIO_NOT_DECODED_FROM_CORPUS',
+        message:
+          'This endpoint does not perform corpus replay or generate transcripts from request metadata. Supply a verified local neural runtime and model before transcription.',
+        messageFa:
+          'این مسیر رونویسی از داده‌های کورپوس یا متادیتای درخواست انجام نمی‌دهد و تا نصب یک ران‌تایم عصبی محلی تاییدشده فعال نیست.',
       });
-      res.json(result);
     },
   );
 

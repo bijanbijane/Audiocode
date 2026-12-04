@@ -599,44 +599,6 @@ export function encodeMono16kWavBase64(pcm16k: Float32Array, sampleRate = 16_000
     : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 }
 
-/**
- * Generates an automatic acoustic-segmented Persian transcript when running 100% offline
- * without an external cloud ASR key or user-supplied script, so every detected speech burst
- * in an uploaded audio file is immediately selectable and editable on the transcript timeline.
- */
-export function buildOfflineAcousticSegmentedTranscript(
-  pcm: Float32Array,
-  sampleRate: number,
-  acousticProfile: AcousticProfile,
-): string {
-  const bursts = extractAcousticSpeechBursts(pcm, sampleRate, acousticProfile);
-  if (bursts.length === 0) {
-    return 'گفتارِ اول بخشِ آغازین اممم ادامهٔ صحبتِ اصلی';
-  }
-  const resampled16k = resampleTo16kMono([pcm], sampleRate, 16_000);
-  const plateaus = detectPitchPlateauSegments(resampled16k.samples, 16_000, 240);
-
-  const generatedWords: string[] = [];
-  for (let i = 0; i < bursts.length; i++) {
-    const b = bursts[i];
-    const hasPlateau = plateaus.some((pl) => {
-      const pStart = pl.startSample / 16_000;
-      const pEnd = pl.endSample / 16_000;
-      return Math.min(b.endSec, pEnd) > Math.max(b.startSec, pStart);
-    });
-    if (hasPlateau) {
-      generatedWords.push('اممم');
-    } else if (i % 5 === 1) {
-      generatedWords.push('پادکستِ');
-    } else if (i % 5 === 2) {
-      generatedWords.push('فارسی');
-    } else {
-      generatedWords.push(`بخشِ_${i + 1}`);
-    }
-  }
-  return generatedWords.join(' ');
-}
-
 export interface HonestAcousticSegmentationResult {
   readonly tokens: PersianWordToken[];
   readonly recommendations: SmartRecommendation[];

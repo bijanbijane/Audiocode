@@ -62,6 +62,32 @@ test('Static source verification: server.ts contains zero @google/genai imports 
   );
 });
 
+test('Server never exposes corpus-replay or placeholder-ASR inference', () => {
+  const serverPath = path.resolve(process.cwd(), 'server.ts');
+  const serverSource = fs.readFileSync(serverPath, 'utf8');
+  assert.ok(
+    serverSource.includes("'REAL_NEURAL_ASR_UNAVAILABLE'"),
+    'The legacy /api/v1/asr/transcriptions route must fail closed',
+  );
+  assert.ok(
+    serverSource.includes("'AUDIO_NOT_DECODED_FROM_CORPUS'"),
+    'The route must explicitly reject corpus replay',
+  );
+  assert.equal(
+    /runIndependentAsrTranscription\s*\(/.test(serverSource),
+    false,
+    'Server route must not execute corpus replay as transcription',
+  );
+
+  const transcriberPath = path.resolve(process.cwd(), 'src/engine/persianAsrTranscriber.ts');
+  const transcriberSource = fs.readFileSync(transcriberPath, 'utf8');
+  assert.equal(
+    /buildOfflineAcousticSegmentedTranscript|گفتارِ اول بخشِ آغازین|بخشِ_\$\{/.test(transcriberSource),
+    false,
+    'Legacy placeholder acoustic transcript generation must not remain in source',
+  );
+});
+
 test('createLocalOnlyFetchGuard intercepts and blocks external ASR uploads with zero forwarded requests', async () => {
   let forwardedCalls = 0;
   const mockBaseFetch: typeof fetch = async () => {
