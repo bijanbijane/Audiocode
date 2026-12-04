@@ -574,4 +574,3 @@ export function normalizePersianTextDeterministic(
     raw: text,
   };
 }
-

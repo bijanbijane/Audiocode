@@ -323,4 +323,3 @@ export async function sha256Blob(
 export function sha256Bytes(bytes: Uint8Array): string {
   return new IncrementalSha256().update(bytes).digestHex();
 }
-

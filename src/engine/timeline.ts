@@ -948,4 +948,3 @@ export class TimelineHistoryManager {
     return this.projectVersion;
   }
 }
-

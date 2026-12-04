@@ -329,4 +329,3 @@ export function extractRealWaveformPreviewPeaks(
 }
 
 export const extractDownsampledWaveformPeaks = extractRealWaveformPreviewPeaks;
-
