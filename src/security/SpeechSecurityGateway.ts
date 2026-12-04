@@ -378,7 +378,7 @@ export class SpeechSecurityGateway {
     });
     if (!auth.ok) return auth.response;
 
-    const validated = validateRetentionPolicyPatch(params.body, auth.context.organizationId);
+    const validated = validateRetentionPolicyPatch(params.body);
     if (!validated.ok) {
       return {
         status: validated.httpStatus,

@@ -101,6 +101,9 @@ export interface StreamingModelChunkStorage {
     temporary: string[];
   }>;
 
+  writeTextFile?(directoryKey: string, fileName: string, text: string): Promise<void>;
+  readTextFile?(directoryKey: string, fileName: string): Promise<string | null>;
+
   // Optional persistent registry & quota methods supported by OPFS and test adapters
   isStorageAvailable?(): boolean;
   getStorageBackendName?(): 'OPFS' | 'MEMORY_TEST';

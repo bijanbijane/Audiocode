@@ -1346,6 +1346,7 @@ export class LocalModelLifecycleManager {
     if (!this.activeModel || typeof tokensText !== 'string' || tokensText.trim().length === 0) {
       return false;
     }
+    if (!this.storage.writeTextFile) return false;
     try {
       await this.storage.writeTextFile(this.activeModel.storageDirectory, 'tokens.txt', tokensText);
       return true;
@@ -1356,6 +1357,7 @@ export class LocalModelLifecycleManager {
 
   public async readActiveModelTokensTxt(): Promise<string | null> {
     if (!this.activeModel) return null;
+    if (!this.storage.readTextFile) return null;
     try {
       return await this.storage.readTextFile(this.activeModel.storageDirectory, 'tokens.txt');
     } catch {

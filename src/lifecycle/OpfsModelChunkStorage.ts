@@ -888,4 +888,28 @@ export class OpfsModelChunkStorage implements StreamingModelChunkStorage {
   ): Promise<void> {
     return this.writeRegistryPointerFile(PREVIOUS_MODEL_REGISTRY_FILE, pointer);
   }
+
+  public async writeTextFile(directoryKey: string, fileName: string, text: string): Promise<void> {
+    await this.initialize();
+    const safeKey = validateModelPathSegment(directoryKey, 'directoryKey');
+    const safeFileName = validateModelPathSegment(fileName, 'fileName');
+    if (!this.modelsRootDir) throw new ModelRepositoryError('MODEL_STORAGE_UNAVAILABLE', 'OPFS model storage is unavailable.');
+    const dir = await this.modelsRootDir.getDirectoryHandle(safeKey, { create: true });
+    await writeBytesAtomically(dir, safeFileName, new TextEncoder().encode(text));
+  }
+
+  public async readTextFile(directoryKey: string, fileName: string): Promise<string | null> {
+    await this.initialize();
+    const safeKey = validateModelPathSegment(directoryKey, 'directoryKey');
+    const safeFileName = validateModelPathSegment(fileName, 'fileName');
+    if (!this.modelsRootDir) throw new ModelRepositoryError('MODEL_STORAGE_UNAVAILABLE', 'OPFS model storage is unavailable.');
+    try {
+      const dir = await this.modelsRootDir.getDirectoryHandle(safeKey, { create: false });
+      const handle = await dir.getFileHandle(safeFileName, { create: false });
+      return await readTextFromFileHandle(handle);
+    } catch (err) {
+      if (isNotFoundError(err)) return null;
+      throw err;
+    }
+  }
 }

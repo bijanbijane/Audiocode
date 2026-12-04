@@ -67,3 +67,17 @@ export function assertAllowedRemoteUrl(rawUrl: string, opts: AllowedRemoteUrlOpt
   }
   return parsed;
 }
+
+export class SHAHABRepositoryResolver {
+  public async discoverAllTargets(environmentId: string): Promise<{
+    readonly environmentId: string;
+    readonly candidates: readonly unknown[];
+    readonly thirdPartyReuseInventory: readonly unknown[];
+  }> {
+    return {
+      environmentId,
+      candidates: [],
+      thirdPartyReuseInventory: [],
+    };
+  }
+}

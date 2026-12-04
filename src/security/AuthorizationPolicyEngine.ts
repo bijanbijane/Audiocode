@@ -96,9 +96,19 @@ const ML_WRITE_ROLES = new Set<OrganizationRole>(['OWNER', 'ADMIN', 'DEVELOPER']
 const ML_APPROVE_ROLES = new Set<OrganizationRole>(['OWNER', 'ADMIN', 'SECURITY_AUDITOR']);
 const SECURITY_ADMIN_ROLES = new Set<OrganizationRole>(['OWNER', 'ADMIN', 'SECURITY_AUDITOR']);
 
+export const VALID_ORGANIZATION_ROLES: readonly OrganizationRole[] = [
+  'OWNER',
+  'ADMIN',
+  'DEVELOPER',
+  'BILLING_ADMIN',
+  'ANALYST',
+  'VIEWER',
+  'SECURITY_AUDITOR',
+];
+
 const OPERATION_RULES: Record<AnyPlatformOperationId, PolicyRule> = {
   // Security operations
-  SECURITY_READ_THREAT_MODEL: { scope: 'security:read', roles: ALL_ROLES },
+  SECURITY_READ_THREAT_MODEL: { scope: 'models:read', roles: new Set(['OWNER', 'ADMIN', 'DEVELOPER', 'ANALYST', 'VIEWER', 'SECURITY_AUDITOR']) },
   SECURITY_INSPECT_AUDIO_UPLOAD: { scope: 'security:write', roles: new Set(['OWNER', 'ADMIN', 'DEVELOPER', 'SECURITY_AUDITOR']) },
   SECURITY_VALIDATE_REMOTE_URL: { scope: 'security:write', roles: new Set(['OWNER', 'ADMIN', 'DEVELOPER', 'SECURITY_AUDITOR']) },
   SECURITY_RUN_ROBUSTNESS_EVALUATION: { scope: 'security:audit', roles: new Set(['OWNER', 'ADMIN', 'DEVELOPER', 'SECURITY_AUDITOR']) },
@@ -136,6 +146,13 @@ const OPERATION_RULES: Record<AnyPlatformOperationId, PolicyRule> = {
   ML_READ_MONITORING: { scope: 'models:read', roles: ALL_ROLES },
 };
 
+export const PLATFORM_AUTHORIZATION_POLICIES = Object.fromEntries(
+  Object.entries(OPERATION_RULES).map(([operation, rule]) => [
+    operation,
+    { scope: rule.scope, allowedRoles: [...rule.roles] },
+  ]),
+) as Record<AnyPlatformOperationId, { readonly scope: ApiCredentialScope; readonly allowedRoles: readonly OrganizationRole[] }>;
+
 export function extractClaimedTenantId(body: unknown): string | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const obj = body as Record<string, unknown>;
@@ -148,9 +165,9 @@ export function extractClaimedTenantId(body: unknown): string | null {
 
 export function validateRetentionPolicyPatch(raw: unknown):
   | { readonly ok: true; readonly patch: Record<string, unknown> }
-  | { readonly ok: false; readonly message: string } {
+  | { readonly ok: false; readonly httpStatus: 400; readonly code: 'VALIDATION_ERROR'; readonly message: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ok: false, message: 'Retention policy update must be a JSON object.' };
+    return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: 'Retention policy update must be a JSON object.' };
   }
   const allowedKeys = new Set([
     'rawAudioTtlDays',
@@ -165,17 +182,17 @@ export function validateRetentionPolicyPatch(raw: unknown):
   const patch: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!allowedKeys.has(k)) {
-      return { ok: false, message: `Forbidden or unknown retention policy field '${k}'.` };
+      return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `Forbidden or unknown retention policy field '${k}'.` };
     }
     if (k === 'externalApiTransferAllowed') {
-      if (typeof v !== 'boolean') return { ok: false, message: `${k} must be a boolean.` };
+      if (typeof v !== 'boolean') return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `${k} must be a boolean.` };
     } else if (k === 'allowedResidencyRegion') {
       if (v !== 'IR_LOCAL_ONLY' && v !== 'REGIONAL_EU' && v !== 'GLOBAL_EXPLICIT_OPT_IN') {
-        return { ok: false, message: 'Invalid allowedResidencyRegion value.' };
+        return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: 'Invalid allowedResidencyRegion value.' };
       }
     } else {
       if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 3650) {
-        return { ok: false, message: `${k} must be a finite number between 0 and 3650.` };
+        return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `${k} must be a finite number between 0 and 3650.` };
       }
     }
     patch[k] = v;
@@ -218,10 +235,23 @@ export function authorizePlatformOperation(params: {
 
   const orgId = auth.organization.id;
   const principalId = auth.credential.principalId;
-  const membership = params.controlPlane
-    .listOrganizationMemberships?.(orgId)
-    ?.find((m) => m.userId === principalId && m.membershipStatus === 'ACTIVE');
-  const verifiedRole: OrganizationRole = membership?.role ?? 'OWNER';
+  const membership = params.controlPlane.getOrganizationMembership(orgId, principalId);
+  if (!membership || membership.membershipStatus !== 'ACTIVE') {
+    return {
+      allowed: false,
+      httpStatus: 403,
+      reasonCode: 'DENIED_MEMBERSHIP_REQUIRED',
+      organizationId: orgId,
+      principalId,
+      role: null,
+      errorEnvelope: buildPlatformErrorEnvelope({
+        code: 'AUTHORIZATION_DENIED',
+        message: 'Active organization membership is required.',
+        requestId: reqId,
+      }),
+    };
+  }
+  const verifiedRole: OrganizationRole = membership.role;
 
   if (params.claimedTenantId && params.claimedTenantId !== orgId) {
     return {

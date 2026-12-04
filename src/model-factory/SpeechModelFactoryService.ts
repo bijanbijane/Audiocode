@@ -65,6 +65,17 @@ export class SpeechModelFactoryService {
     private readonly dataFactory?: SpeechDataFactoryService,
   ) {}
 
+  public async ensureSandboxDemoSeeded(tenantId = 'org_avapardaz_sandbox'): Promise<void> {
+    if (this.controlPlane.listProjects(tenantId).length === 0) {
+      this.controlPlane.createProject({
+        organizationId: tenantId,
+        projectName: 'Sandbox ML Project',
+        environment: 'DEVELOPMENT',
+      });
+    }
+    await this.dataFactory?.ensureSandboxDemoSeeded(tenantId);
+  }
+
   public createExperiment(params: {
     readonly tenantId: string;
     readonly projectId: string;

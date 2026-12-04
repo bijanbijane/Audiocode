@@ -243,31 +243,6 @@ export function createShahabHttpRouter(options: ShahabHttpRouterOptions): Router
         validatedProjectId = rawProjectHeader.trim();
       }
 
-      // 5. Enforce per-owner and global concurrency limit
-      const slot = securityGuard.acquireConcurrencySlot({
-        bucket: 'shahab-transcribe',
-        ownerId,
-        maxPerOwner: maxConcurrentPerOwner,
-        maxGlobal: maxConcurrentGlobal,
-      });
-      if (!slot.ok) {
-        res.setHeader('Retry-After', '2');
-        securityGuard.recordSecurityEvent({
-          eventType: 'CONCURRENCY_LIMITED',
-          method: req.method,
-          path: req.originalUrl || req.path,
-          statusCode: 429,
-          code: slot.code,
-          ownerId,
-        });
-        res.status(429).json({
-          error: slot.code,
-          code: slot.code,
-          message: slot.message,
-        });
-        return;
-      }
-
       const rawNameHeader = req.headers['x-audio-filename'];
       let filename = 'studio-track.wav';
       if (typeof rawNameHeader === 'string' && rawNameHeader.trim().length > 0) {
@@ -305,6 +280,31 @@ export function createShahabHttpRouter(options: ShahabHttpRouterOptions): Router
         return;
       }
       const decodePolicy = rawPolicy as ShahabDecodePolicyId;
+
+      // 5. Acquire capacity only after request validation.
+      const slot = securityGuard.acquireConcurrencySlot({
+        bucket: 'shahab-transcribe',
+        ownerId,
+        maxPerOwner: maxConcurrentPerOwner,
+        maxGlobal: maxConcurrentGlobal,
+      });
+      if (!slot.ok) {
+        res.setHeader('Retry-After', '2');
+        securityGuard.recordSecurityEvent({
+          eventType: 'CONCURRENCY_LIMITED',
+          method: req.method,
+          path: req.originalUrl || req.path,
+          statusCode: 429,
+          code: slot.code,
+          ownerId,
+        });
+        res.status(429).json({
+          error: slot.code,
+          code: slot.code,
+          message: slot.message,
+        });
+        return;
+      }
 
       const abortController = new AbortController();
       let timedOut = false;
