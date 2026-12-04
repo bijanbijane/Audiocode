@@ -43,11 +43,14 @@ export interface NodeAsrBackendSpec {
     readonly windowStartSample: number;
     readonly windowEndSample: number;
     readonly language: 'auto' | 'fa' | 'en' | 'fa-en';
+    readonly abortSignal?: AbortSignal;
   }) => Promise<{
     readonly rawText: string;
     readonly segments?: readonly PublicInferenceSegment[];
   }>;
 }
+
+export type ProvisionedAsrWindowRunner = NodeAsrBackendSpec;
 
 const SYNTHETIC_PLACEHOLDER_PATTERNS: readonly RegExp[] = [
   /^\[?(?:mock|placeholder|dummy|synthetic|stub|simulated)[\s_-]/i,
@@ -148,7 +151,7 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
           modelVersion: installed.quantization,
           availability: 'MODEL_NOT_READY',
           ready: false,
-          reason: status.reason || 'Sherpa-ONNX native worker binary unavailable.',
+          reason: 'Sherpa-ONNX native worker binary or runtime unavailable.',
           timestampsSupported: false,
           diarizationSupported: false,
         };
@@ -162,7 +165,7 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
         timestampsSupported: true,
         diarizationSupported: false,
         backendEngine: 'sherpa-onnx-cpu',
-        modelDigestSha256: installed.sha256 ?? SHAHAB_FA_LITE_MANIFEST.files[0].sha256Hex,
+        modelDigestSha256: SHAHAB_FA_LITE_MANIFEST.files[0].sha256Hex,
       };
     }
 
@@ -204,9 +207,10 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
         windowStartSample: 0,
         windowEndSample: totalSamples,
         language: request.language,
+        abortSignal: request.abortSignal,
       });
       const rawText = out.rawText.trim();
-      const normalizedText = normalizePersianTranscript(rawText, 'FA-STRICT-V1');
+      const normalizedText = normalizePersianTranscript(rawText, 'normalized');
       return {
         provenance: 'MODEL_INFERENCE',
         modelId: request.modelId,
@@ -231,16 +235,22 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
           httpStatus: 503,
         });
       }
-      const res = await this.neuralEngine.transcribeFloat32(
-        artifact.pcm16kMono,
-        16000,
-        {
-          languageHint: request.language === 'en' ? 'en' : 'fa',
-          signal: request.abortSignal,
-        },
-      );
+      if (!artifact.tempFilePath) {
+        throw new PublicInferenceExecutionError({
+          code: 'AUDIO_DECODE_FAILED',
+          message: 'Native ASR requires a staged canonical audio file.',
+          httpStatus: 422,
+        });
+      }
+      const res = await this.neuralEngine.transcribe({
+        modelId: request.modelId,
+        languageHint: request.language === 'en' ? 'en' : request.language === 'fa-en' ? 'fa-en' : 'fa',
+        audioFilePath: artifact.tempFilePath,
+        filename: `${request.modelId}.wav`,
+        signal: request.abortSignal,
+      });
       const rawText = res.rawText.trim();
-      const normalizedText = normalizePersianTranscript(rawText, 'FA-STRICT-V1');
+      const normalizedText = normalizePersianTranscript(rawText, 'normalized');
       return {
         provenance: 'MODEL_INFERENCE',
         modelId: request.modelId,

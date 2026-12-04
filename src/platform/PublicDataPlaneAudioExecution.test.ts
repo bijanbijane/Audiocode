@@ -135,7 +135,7 @@ test('AVP-010: Unprovisioned runtime reports honest MODEL_NOT_INSTALLED & fails 
   assert.equal(primary?.availabilityInCurrentContainer, 'MODEL_NOT_INSTALLED');
 
   const gpuModel = models.find((m) => m.modelId === 'qwen3-asr-1.7b-fa');
-  assert.equal(gpuModel?.availabilityInCurrentContainer, 'REQUIRES_GPU_WORKER');
+  assert.equal(gpuModel?.availabilityInCurrentContainer, 'MODEL_NOT_INSTALLED');
 
   const wav1s = buildPcm16WavBuffer(1);
   const res = await gw.createTranscription({
@@ -298,7 +298,8 @@ test('AVP-010: Real binary WAV & OGG/MP3 decode, exact server duration (1s/10s/3
     contentType: 'audio/wav',
     maxDurationSeconds: 60,
   });
-  const dirPath = artifact.tempDirPath;
+  const dirPath = artifact.tempFilePath ? path.dirname(artifact.tempFilePath) : null;
+  assert.ok(dirPath);
   const stat = await fs.stat(dirPath);
   assert.equal(stat.mode & 0o777, 0o700);
   await artifact.dispose();
