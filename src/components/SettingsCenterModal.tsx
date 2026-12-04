@@ -1282,38 +1282,6 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         ))}
                       </div>
                     </div>
-
-                    {isLabMode && (
-                      <div className="space-y-2 pt-2 border-t border-[var(--avp-border)]">
-                        <h4 className="text-xs font-bold text-[var(--avp-warning-text)]">
-                          {isFa ? 'ابزارهای مهندسی و آزمایشگاه (?mode=lab)' : 'Engineering & R&D Lab Tools (?mode=lab)'}
-                        </h4>
-                        <div className="flex flex-wrap gap-2">
-                          {(
-                            [
-                              { id: 'graph', label: isFa ? 'گراف پردازش و PDC' : 'Processing Graph & PDC' },
-                              { id: 'storage', label: isFa ? 'ذخیره‌سازی OPFS' : 'OPFS Storage Broker' },
-                              { id: 'shahab', label: 'SHAHAB LAB' },
-                              { id: 'asr-lab', label: isFa ? 'آزمایشگاه ASR' : 'ASR Research Lab' },
-                              { id: 'security', label: isFa ? 'امنیت و حریم خصوصی' : 'Speech Security' },
-                              { id: 'dev-portal', label: isFa ? 'پورتال توسعه‌دهندگان API' : 'Developer API Portal' },
-                            ] as const
-                          ).map((tool) => (
-                            <button
-                              key={tool.id}
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onOpenDeveloperView(tool.id);
-                              }}
-                              className="avp-btn avp-btn-sm avp-btn-outline"
-                            >
-                              {tool.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
               </section>

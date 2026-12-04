@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildStudioRouteUrl, parseStudioRoute } from './studioRouter';
+import { shouldShowStudioWorkbenchChrome } from '../studio/layoutUtils';
 
-test('parseStudioRoute handles default root and /projects', () => {
+test('parseStudioRoute resolves Hub root and /projects paths cleanly', () => {
   assert.deepEqual(parseStudioRoute({ pathname: '/', search: '' }), {
     appView: 'projects',
     projectId: null,
@@ -10,93 +11,84 @@ test('parseStudioRoute handles default root and /projects', () => {
     isLabMode: false,
   });
 
-  assert.deepEqual(parseStudioRoute({ pathname: '/projects', search: '?mode=lab' }), {
+  assert.deepEqual(parseStudioRoute({ pathname: '/projects/', search: '' }), {
     appView: 'projects',
     projectId: null,
     activeTab: 'studio',
-    isLabMode: true,
-  });
-});
-
-test('parseStudioRoute resolves /studio and /studio/:projectId plus legacy ?view=studio', () => {
-  assert.deepEqual(parseStudioRoute({ pathname: '/studio', search: '' }), {
-    appView: 'studio',
-    projectId: null,
-    activeTab: 'studio',
-    isLabMode: false,
-  });
-
-  assert.deepEqual(parseStudioRoute({ pathname: '/studio/prj_123', search: '?mode=lab' }), {
-    appView: 'studio',
-    projectId: 'prj_123',
-    activeTab: 'studio',
-    isLabMode: true,
-  });
-
-  assert.deepEqual(parseStudioRoute({ pathname: '/', search: '?view=studio&project=prj_legacy' }), {
-    appView: 'studio',
-    projectId: 'prj_legacy',
-    activeTab: 'studio',
-    isLabMode: false,
-  });
-
-  assert.deepEqual(parseStudioRoute({ pathname: '/studio/%ZZ', search: '' }), {
-    appView: 'studio',
-    projectId: null,
-    activeTab: 'studio',
     isLabMode: false,
   });
 });
 
-test('parseStudioRoute resolves /lab/shahab, /lab/graph, /lab/storage directly', () => {
-  assert.deepEqual(parseStudioRoute({ pathname: '/lab/shahab', search: '' }), {
-    appView: 'studio',
-    projectId: null,
-    activeTab: 'shahab',
-    isLabMode: true,
-  });
+test('parseStudioRoute decodes /studio/:projectId routes and ignores lab tabs when lab mode is off', () => {
+  assert.deepEqual(
+    parseStudioRoute({ pathname: '/studio/ep%2042', search: '?tab=research' }),
+    {
+      appView: 'studio',
+      projectId: 'ep 42',
+      activeTab: 'studio',
+      isLabMode: false,
+    },
+  );
 
-  assert.deepEqual(parseStudioRoute({ pathname: '/lab/graph', search: '?project=prj_9' }), {
-    appView: 'studio',
-    projectId: 'prj_9',
-    activeTab: 'graph',
-    isLabMode: true,
-  });
-
-  assert.deepEqual(parseStudioRoute({ pathname: '/lab/storage/', search: '' }), {
-    appView: 'studio',
-    projectId: null,
-    activeTab: 'storage',
-    isLabMode: true,
-  });
-
-  assert.deepEqual(parseStudioRoute({ pathname: '/', search: '?mode=lab&view=shahab' }), {
-    appView: 'studio',
-    projectId: null,
-    activeTab: 'shahab',
-    isLabMode: true,
-  });
+  assert.deepEqual(
+    parseStudioRoute({ pathname: '/studio/demo', search: '?mode=lab&tab=portal' }),
+    {
+      appView: 'studio',
+      projectId: 'demo',
+      activeTab: 'portal',
+      isLabMode: true,
+    },
+  );
 });
 
-test('buildStudioRouteUrl produces clean path URLs while preserving lab mode', () => {
+test('parseStudioRoute resolves all promoted /lab/* R&D routes', () => {
+  const labPaths = [
+    ['/lab/shahab', 'shahab'],
+    ['/lab/graph', 'graph'],
+    ['/lab/storage', 'storage'],
+    ['/lab/research', 'research'],
+    ['/lab/security', 'security'],
+    ['/lab/portal', 'portal'],
+  ] as const;
+
+  for (const [pathname, expectedTab] of labPaths) {
+    const parsed = parseStudioRoute({ pathname, search: '?project=p1' });
+    assert.equal(parsed.appView, 'studio');
+    assert.equal(parsed.activeTab, expectedTab);
+    assert.equal(parsed.isLabMode, true);
+    assert.equal(parsed.projectId, 'p1');
+  }
+});
+
+test('buildStudioRouteUrl produces clean canonical URLs for projects, studio, and all lab views', () => {
   assert.equal(
-    buildStudioRouteUrl({ appView: 'studio', projectId: 'prj_abc' }, 'http://localhost:3000/projects'),
-    '/studio/prj_abc',
+    buildStudioRouteUrl({ appView: 'projects' }, 'http://localhost:3000/studio/abc?view=studio'),
+    '/projects',
   );
 
   assert.equal(
     buildStudioRouteUrl(
-      { appView: 'studio', activeTab: 'shahab', projectId: 'prj_abc', preserveLabMode: true },
-      'http://localhost:3000/studio/prj_abc?mode=lab',
+      { appView: 'studio', projectId: 'my proj', activeTab: 'studio' },
+      'http://localhost:3000/projects',
     ),
-    '/lab/shahab?mode=lab&project=prj_abc',
+    '/studio/my%20proj',
   );
 
-  assert.equal(
-    buildStudioRouteUrl(
-      { appView: 'projects' },
-      'http://localhost:3000/studio/prj_abc?mode=lab',
-    ),
-    '/projects?mode=lab',
-  );
+  for (const tab of ['shahab', 'graph', 'storage', 'research', 'security', 'portal'] as const) {
+    assert.equal(
+      buildStudioRouteUrl(
+        { appView: 'studio', activeTab: tab, preserveLabMode: true, projectId: 'p1' },
+        'http://localhost:3000/projects',
+      ),
+      `/lab/${tab}?mode=lab&project=p1`,
+    );
+  }
+});
+
+test('shouldShowStudioWorkbenchChrome returns true only for studio or non-lab mode', () => {
+  assert.equal(shouldShowStudioWorkbenchChrome(false, 'studio'), true);
+  assert.equal(shouldShowStudioWorkbenchChrome(true, 'studio'), true);
+  for (const labTab of ['shahab', 'graph', 'storage', 'research', 'security', 'portal'] as const) {
+    assert.equal(shouldShowStudioWorkbenchChrome(true, labTab), false);
+  }
 });

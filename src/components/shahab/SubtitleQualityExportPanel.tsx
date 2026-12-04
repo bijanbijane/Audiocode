@@ -122,7 +122,7 @@ export const SubtitleQualityExportPanel: React.FC<SubtitleQualityExportPanelProp
         <div className="p-4 space-y-4">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
             <div className="bg-[#0B0F17] border border-[#1E2738] rounded-sm p-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">
                 Editorial Profiles
               </div>
               <div className="text-sm font-mono font-semibold text-slate-100 mt-1 tabular-nums">

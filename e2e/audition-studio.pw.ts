@@ -562,27 +562,33 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await expect(reloadedCard).toContainText('00:05');
   });
 
-  test('K. Signed-out Studio authentication control stays above the marker list instead of covering its first row', async ({
+  test('K. Unified header account control sits cleanly inside GlobalAppBar on Hub and Studio and opens an accessible dialog', async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/?view=studio', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 15_000 });
     await page.evaluate(() => { document.documentElement.lang = 'en'; });
-    const signIn = page.getByRole('button', { name: 'Sign in / Sign up' });
-    await expect(signIn).toBeVisible({ timeout: 10_000 });
-    const studioBounds = await signIn.boundingBox();
+
+    const studioAccountBtn = page.getByTestId('btn-header-account');
+    await expect(studioAccountBtn).toBeVisible({ timeout: 10_000 });
+    const studioBounds = await studioAccountBtn.boundingBox();
     expect(studioBounds).not.toBeNull();
-    expect(studioBounds!.y).toBeGreaterThanOrEqual(100);
-    expect(studioBounds!.x + studioBounds!.width).toBeLessThan(1920 - 340);
+    expect(studioBounds!.y).toBeLessThan(60);
+
+    await studioAccountBtn.click();
+    await expect(page.getByTestId('platform-auth-modal')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('auth-local-first-disclosure')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('platform-auth-modal')).toBeHidden();
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await page.evaluate(() => { document.documentElement.lang = 'en'; });
-    await expect(signIn).toBeVisible({ timeout: 10_000 });
-    const projectsBounds = await signIn.boundingBox();
-    expect(projectsBounds).not.toBeNull();
-    expect(projectsBounds!.y).toBeLessThan(60);
-    expect(projectsBounds!.x + projectsBounds!.width).toBeGreaterThan(1920 - 200);
+    await expect(page.getByTestId('projects-hub-view')).toBeVisible({ timeout: 15_000 });
+    const hubAccountBtn = page.getByTestId('btn-header-account');
+    await expect(hubAccountBtn).toBeVisible({ timeout: 10_000 });
+    const hubBounds = await hubAccountBtn.boundingBox();
+    expect(hubBounds).not.toBeNull();
+    expect(hubBounds!.y).toBeLessThan(60);
   });
 
   test('I. Controlled runtime-status HTTP 500 keeps local ASR unavailable without overwriting Studio action notices', async ({

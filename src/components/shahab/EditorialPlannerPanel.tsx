@@ -169,7 +169,7 @@ export const EditorialPlannerPanel: React.FC<EditorialPlannerPanelProps> = ({
               ['Conflicts', `${Array.isArray(plan.conflicts) ? plan.conflicts.length : 0}`],
             ].map(([k, v]) => (
               <div key={String(k)} className="bg-[#0B0F17] border border-[#1E2738] p-2.5 rounded-sm">
-                <div className="text-[10px] uppercase text-slate-400">{k}</div>
+                <div className="text-[11px] uppercase text-slate-400">{k}</div>
                 <div className="font-mono text-slate-100 mt-1 break-words">{String(v)}</div>
               </div>
             ))}

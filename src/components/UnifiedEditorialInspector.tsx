@@ -140,7 +140,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
       {/* Unified Inspector Top Mode Bar */}
       <div className="min-h-[44px] sm:min-h-[36px] px-1.5 xl:px-2 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] flex flex-wrap sm:flex-nowrap items-center justify-between gap-1 shrink-0 py-1 sm:py-0">
         <span className="hidden xl:inline text-[11px] font-bold text-[var(--avp-text-secondary)] whitespace-nowrap">
-          {isFa ? 'بازرس' : 'Inspector'}
+          {isFa ? 'بازرس تدوین' : 'Edit Inspector'}
         </span>
 
         <div
@@ -163,6 +163,11 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             data-testid="inspector-mode-suggestions"
             aria-selected={focusMode === 'suggestions'}
             tabIndex={focusMode === 'suggestions' ? 0 : -1}
+            title={
+              isFa
+                ? 'پیشنهادهای خودکار برش مکث، تپق و نفس روی خط زمان'
+                : 'Auto acoustic suggestions for fillers, pauses, and breaths'
+            }
             onClick={() => setFocusMode('suggestions')}
             className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
               focusMode === 'suggestions'
@@ -172,7 +177,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
           >
             <Sparkles className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
-              {isFa ? 'پیشنهاد' : 'Edits'} ({formatNumberForLocale(pendingSuggestions, { persianDigits })})
+              {isFa ? 'برش خودکار' : 'Auto Cuts'} ({formatNumberForLocale(pendingSuggestions, { persianDigits })})
             </span>
           </button>
 
@@ -182,6 +187,11 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             data-testid="inspector-mode-edl"
             aria-selected={focusMode === 'edl'}
             tabIndex={focusMode === 'edl' ? 0 : -1}
+            title={
+              isFa
+                ? 'لیست تصمیمات تدوین غیرمخرب (EDL) و ممیزی املایی فارسی'
+                : 'Non-destructive Edit Decision List (EDL) & Persian orthography audit'
+            }
             onClick={() => setFocusMode('edl')}
             className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
               focusMode === 'edl'
@@ -191,7 +201,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
           >
             <ListChecks className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>
-              {isFa ? 'تصمیمات' : 'EDL'} ({formatNumberForLocale(edlCount, { persianDigits })})
+              {isFa ? 'EDL و فارسی' : 'EDL & Ortho'} ({formatNumberForLocale(edlCount, { persianDigits })})
             </span>
           </button>
 
@@ -202,7 +212,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             aria-selected={focusMode === 'unified'}
             tabIndex={focusMode === 'unified' ? 0 : -1}
             onClick={() => setFocusMode('unified')}
-            title={isFa ? 'نمای یکپارچه (پیشنهادها + لیست تدوین)' : 'Unified split view'}
+            title={isFa ? 'نمایش هم‌زمان برش‌های خودکار و لیست تدوین' : 'Split view: Auto Cuts + EDL Audit'}
             className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
               focusMode === 'unified'
                 ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold shadow-2xs'
@@ -210,9 +220,41 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             }`}
           >
             <SplitSquareVertical className="w-3 h-3 shrink-0" aria-hidden="true" />
-            <span>{isFa ? 'یکپارچه' : 'All'}</span>
+            <span>{isFa ? 'هر دو' : 'Split'}</span>
           </button>
         </div>
+      </div>
+
+      <div className="px-2.5 py-1 border-b border-[var(--avp-border-subtle)] bg-[var(--avp-bg-subtle)] text-[11px] text-[var(--avp-text-muted)] flex items-center justify-between gap-2 shrink-0">
+        <span className="truncate">
+          {focusMode === 'suggestions'
+            ? isFa
+              ? 'برش‌های پیشنهادی تپق و مکث · برای ویرایش متن از نوار رونوشت استفاده کنید'
+              : 'Acoustic filler & pause cuts · use transcript toolbar for direct text edits'
+            : focusMode === 'edl'
+              ? isFa
+                ? 'ممیزی غیرمخرب EDL، رویدادهای گفتاری و پالایش نیم‌فاصله/اعداد فارسی'
+                : 'Non-destructive EDL audit trail, speech events & Persian orthography'
+              : isFa
+                ? 'بازبینی هم‌زمان پیشنهادهای برش و تاریخچه EDL'
+                : 'Combined acoustic cuts & EDL audit view'}
+        </span>
+        {focusMode !== 'unified' && (
+          <button
+            type="button"
+            data-testid="inspector-crosslink-btn"
+            onClick={() => setFocusMode(focusMode === 'suggestions' ? 'edl' : 'suggestions')}
+            className="text-[var(--avp-accent-text)] hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {focusMode === 'suggestions'
+              ? isFa
+                ? 'ممیزی EDL و فارسی ←'
+                : 'EDL & Ortho →'
+              : isFa
+                ? 'پیشنهادهای برش ←'
+                : 'Auto Cuts →'}
+          </button>
+        )}
       </div>
 
       {/* Top Section: Smart Suggestions (flex-1 when unified or suggestions) */}

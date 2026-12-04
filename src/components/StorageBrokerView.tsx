@@ -353,28 +353,36 @@ export const StorageBrokerView: React.FC<StorageBrokerViewProps> = ({
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-          <div className="p-3 rounded border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
+          <div className="p-3 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
             <div className="text-[var(--avp-text-secondary)]">{isFa ? 'مسیر انتقال صدا' : 'Audio Transport'}</div>
-            <div dir="ltr" className="font-mono text-[var(--avp-text)] mt-1 text-start">{capabilities.transportMode}</div>
-          </div>
-          <div className="p-3 rounded border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
-            <div className="text-[var(--avp-text-secondary)]">{isFa ? 'شتاب‌دهنده پردازش' : 'Compute Backend'}</div>
-            <div dir="ltr" className="font-mono text-[var(--avp-accent-text)] mt-1 text-start">{capabilities.gpuFallbackMode}</div>
-          </div>
-          <div className="p-3 rounded border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
-            <div className="text-[var(--avp-text-secondary)]">OPFS & SyncAccessHandle</div>
-            <div dir="ltr" className={`font-mono mt-1 text-start ${telemetry.opfsSupported ? 'text-[var(--avp-success-text)]' : 'text-[var(--avp-warning-text)]'}`}>
-              {telemetry.opfsSupported
-                ? telemetry.syncAccessHandleSupported
-                  ? 'OPFS SyncActive'
-                  : 'OPFS Writable'
-                : 'OPFS Unavailable (No Durable Cache)'}
+            <div className="font-mono text-[var(--avp-text)] mt-1">
+              <span dir="ltr" className="inline-block">{capabilities.transportMode}</span>
             </div>
           </div>
-          <div className="p-3 rounded border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
+          <div className="p-3 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
+            <div className="text-[var(--avp-text-secondary)]">{isFa ? 'شتاب‌دهنده پردازش' : 'Compute Backend'}</div>
+            <div className="font-mono text-[var(--avp-accent-text)] mt-1">
+              <span dir="ltr" className="inline-block">{capabilities.gpuFallbackMode}</span>
+            </div>
+          </div>
+          <div className="p-3 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
+            <div className="text-[var(--avp-text-secondary)]">OPFS &amp; SyncAccessHandle</div>
+            <div className={`font-mono mt-1 ${telemetry.opfsSupported ? 'text-[var(--avp-success-text)]' : 'text-[var(--avp-warning-text)]'}`}>
+              <span dir="ltr" className="inline-block">
+                {telemetry.opfsSupported
+                  ? telemetry.syncAccessHandleSupported
+                    ? 'OPFS SyncActive'
+                    : 'OPFS Writable'
+                  : 'OPFS Unavailable (No Durable Cache)'}
+              </span>
+            </div>
+          </div>
+          <div className="p-3 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg-subtle)]">
             <div className="text-[var(--avp-text-secondary)]">{isFa ? 'رده سخت‌افزار' : 'Hardware Tier'}</div>
-            <div dir="ltr" className="font-mono text-[var(--avp-text)] mt-1 text-start">
-              {capabilities.deviceTier} ({capabilities.hardwareConcurrency} Threads)
+            <div className="font-mono text-[var(--avp-text)] mt-1">
+              <span dir="ltr" className="inline-block">
+                {capabilities.deviceTier} ({capabilities.hardwareConcurrency} Threads)
+              </span>
             </div>
           </div>
         </div>
@@ -521,8 +529,8 @@ export const StorageBrokerView: React.FC<StorageBrokerViewProps> = ({
 
       {/* Seek Table & Draft Contracts v1.2 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="border border-[var(--avp-border)] bg-[var(--avp-surface)] rounded-lg overflow-hidden">
-          <div className="flex items-center gap-2 px-5 py-3.5 border-b border-[var(--avp-border)]">
+        <section className="border border-[var(--avp-border)] bg-[var(--avp-surface)] rounded-xl overflow-hidden shadow-[var(--avp-shadow-xs)]">
+          <div className="flex items-center gap-2 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
             <Database className="w-4 h-4 text-[var(--avp-text-secondary)]" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-[var(--avp-text)]">
               {isFa ? 'جدول جستجوی دقیق نمونه (Sample-Accurate Seek Table)' : 'Sample-Accurate Seek Table'}
@@ -531,7 +539,7 @@ export const StorageBrokerView: React.FC<StorageBrokerViewProps> = ({
           {primaryAsset ? (
             <div className="overflow-x-auto max-h-[260px]">
               <table className="w-full text-start text-xs font-mono">
-                <thead className="bg-[var(--avp-bg-subtle)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
+                <thead className="bg-[var(--avp-surface-secondary)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                   <tr>
                     <th className="py-2 px-4">Block</th>
                     <th className="py-2 px-4">Start Sample</th>
@@ -541,8 +549,8 @@ export const StorageBrokerView: React.FC<StorageBrokerViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--avp-border-subtle)]">
                   {primaryAsset.seekTable.map((entry) => (
-                    <tr key={entry.blockIndex}>
-                      <td className="py-2 px-4 text-[var(--avp-brand-text)]">
+                    <tr key={entry.blockIndex} className="hover:bg-[var(--avp-surface-hover)]/50">
+                      <td className="py-2 px-4 text-[var(--avp-accent-text)] font-semibold">
                         <span dir="ltr" className="inline-block">#{entry.blockIndex}</span>
                       </td>
                       <td className="py-2 px-4 text-[var(--avp-text)]">
@@ -566,11 +574,11 @@ export const StorageBrokerView: React.FC<StorageBrokerViewProps> = ({
           )}
         </section>
 
-        <section className="border border-[var(--avp-border)] bg-[var(--avp-surface)] rounded-lg overflow-hidden">
-          <div className="flex items-center gap-2 px-5 py-3.5 border-b border-[var(--avp-border)]">
+        <section className="border border-[var(--avp-border)] bg-[var(--avp-surface)] rounded-xl overflow-hidden shadow-[var(--avp-shadow-xs)]">
+          <div className="flex items-center gap-2 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
             <FileCode2 className="w-4 h-4 text-[var(--avp-brand)]" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-[var(--avp-text)]">
-              {isFa ? 'پیش‌نویس قراردادهای فنی هسته (Core Draft Contracts v0.1)' : 'Core Draft Contracts (v0.1)'}
+              {isFa ? 'قراردادهای زمان‌بندی و تدوین هسته (Core Contracts)' : 'Core Timebase & Splice Contracts'}
             </h2>
           </div>
           <pre

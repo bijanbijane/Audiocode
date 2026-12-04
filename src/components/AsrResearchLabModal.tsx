@@ -91,6 +91,7 @@ interface AsrResearchLabModalProps {
   modelManager?: LocalModelLifecycleManager;
   locale?: 'fa' | 'en';
   persianDigits?: boolean;
+  embedded?: boolean;
 }
 
 export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
@@ -101,6 +102,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
   referenceTranscript,
   modelManager,
   locale = 'fa',
+  embedded = false,
 }) => {
   const isFa = locale === 'fa';
   const [activeTab, setActiveTab] = useState<LabTabId>('benchmark');
@@ -207,7 +209,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
   }));
 
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen && !embedded) {
       benchmarkAbortRef.current?.abort();
       benchmarkAbortRef.current = null;
       return;
@@ -216,7 +218,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
       benchmarkAbortRef.current?.abort();
       benchmarkAbortRef.current = null;
     };
-  }, [isOpen]);
+  }, [isOpen, embedded]);
 
   // Derived analytics
   const datasetAudit = useMemo(() => {
@@ -601,27 +603,32 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
         })
       : [];
 
-  return (
-    <AccessibleModal
-      isOpen={isOpen}
-      onClose={onClose}
-      dir={isFa ? 'rtl' : 'ltr'}
-      ariaLabel={isFa ? 'آزمایشگاه تحقیق و توسعه ASR فارسی-انگلیسی' : 'Persian-English ASR Research & Dev Lab'}
-      dataTestId="asr-research-lab-modal"
-      closeOnBackdropClick
-      panelClassName="w-full max-w-6xl"
-    >
-      <div className="w-full max-h-[92vh] bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-xl shadow-[var(--avp-shadow-md)] flex flex-col overflow-hidden text-[var(--avp-text)]">
+  const content = (
+      <div
+        dir={isFa ? 'rtl' : 'ltr'}
+        data-testid={embedded ? 'asr-research-lab-page' : undefined}
+        className={`w-full bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-xl flex flex-col overflow-hidden text-[var(--avp-text)] ${
+          embedded ? 'shadow-[var(--avp-shadow-xs)]' : 'max-h-[92vh] shadow-[var(--avp-shadow-md)]'
+        }`}
+      >
         {/* Header */}
         <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
           <div className="flex items-center gap-3">
             <FlaskConical className="w-5 h-5 text-[var(--avp-warning-text)] shrink-0" aria-hidden="true" />
             <div>
-              <h2 className="text-sm sm:text-base font-bold text-[var(--avp-text)]">
-                {isFa
-                  ? 'آزمایشگاه مستقل پژوهش، استریم و مسیریابی ASR'
-                  : 'Independent ASR Research, Streaming & Routing Lab'}
-              </h2>
+              {embedded ? (
+                <h1 className="text-sm sm:text-base font-bold text-[var(--avp-text)]">
+                  {isFa
+                    ? 'آزمایشگاه مستقل پژوهش، استریم و مسیریابی ASR'
+                    : 'Independent ASR Research, Streaming & Routing Lab'}
+                </h1>
+              ) : (
+                <h2 className="text-sm sm:text-base font-bold text-[var(--avp-text)]">
+                  {isFa
+                    ? 'آزمایشگاه مستقل پژوهش، استریم و مسیریابی ASR'
+                    : 'Independent ASR Research, Streaming & Routing Lab'}
+                </h2>
+              )}
               <p className="text-xs text-[var(--avp-text-secondary)]">
                 {isFa ? 'وضعیت صادقانه محیط:' : 'Honest Environment:'}{' '}
                 <span className="text-[var(--avp-warning-text)] font-mono">G0_CPU_ONLY</span> ·{' '}
@@ -633,14 +640,16 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isFa ? 'بستن آزمایشگاه ASR' : 'Close ASR Research Lab'}
-            className="avp-touch-icon sm:w-8 sm:h-8 rounded-lg text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isFa ? 'بستن آزمایشگاه ASR' : 'Close ASR Research Lab'}
+              className="avp-touch-icon sm:w-8 sm:h-8 rounded-lg text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] inline-flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </header>
 
         {/* Sub-navigation Tabs */}
@@ -1640,6 +1649,23 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
           )}
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      dir={isFa ? 'rtl' : 'ltr'}
+      ariaLabel={isFa ? 'آزمایشگاه تحقیق و توسعه ASR فارسی-انگلیسی' : 'Persian-English ASR Research & Dev Lab'}
+      dataTestId="asr-research-lab-modal"
+      closeOnBackdropClick
+      panelClassName="w-full max-w-6xl"
+    >
+      {content}
     </AccessibleModal>
   );
 };

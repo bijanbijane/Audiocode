@@ -31,6 +31,7 @@ import { ProjectStoreError, projectLibraryStore } from '../projects/projectLibra
 import { GlobalAppBar } from './GlobalAppBar';
 import { ShellSystemCluster } from './ShellSystemCluster';
 import { AccessibleModal } from './AccessibleModal';
+import { HeaderAccountControl } from './HeaderAccountControl';
 import { OfflineIndicator, PWAInstallButton } from '../ui/pwa/PWAInstallControls';
 import { formatNumberForLocale, toPersianDigits } from '../utils/formatters';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
@@ -45,6 +46,7 @@ interface ProjectsHubViewProps {
   corruptedCount: number;
   onRetryLoad: () => void;
   onOpenNewProjectModal: () => void;
+  onDropCreateProject?: (file: File) => void;
   onOpenProject: (projectId: string) => void;
   onOpenSampleStudio: () => void;
   onRenameProject: (projectId: string, newTitle: string) => Promise<void>;
@@ -123,6 +125,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
   corruptedCount,
   onRetryLoad,
   onOpenNewProjectModal,
+  onDropCreateProject,
   onOpenProject,
   onOpenSampleStudio,
   onRenameProject,
@@ -147,6 +150,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
   const [confirmDeleteItem, setConfirmDeleteItem] = useState<PersistedProjectSummary | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isEmptyDropDragging, setIsEmptyDropDragging] = useState(false);
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
   const [previewModeNote, setPreviewModeNote] = useState<Record<string, 'audio' | 'pattern'>>({});
   const previewTimerRef = useRef<number | null>(null);
@@ -411,7 +415,10 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               <span className="text-[13px] font-bold tracking-tight text-[var(--avp-text)] leading-none whitespace-nowrap">
                 {isFa ? 'آواپرداز' : 'Avapardaz'}
               </span>
-              <span className="hidden sm:inline-block text-[11px] px-2 py-0.5 rounded-[var(--avp-radius-xs)] bg-[var(--avp-surface-2)] text-[var(--avp-text-secondary)] border border-[var(--avp-border-subtle)] font-medium truncate">
+              <span className="hidden sm:inline text-[var(--avp-text-faint)]" aria-hidden="true">
+                ·
+              </span>
+              <span className="hidden sm:inline-block text-[11px] text-[var(--avp-text-secondary)] font-normal truncate">
                 {isFa ? 'استودیوی تدوین گفتار و پادکست' : 'Persian Speech & Podcast Studio'}
               </span>
             </div>
@@ -434,12 +441,15 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               <span>{isFa ? 'پروژه جدید' : 'New Project'}</span>
             </button>
 
-            {/* Unified System Utility Capsule (AUD-14: System health lives in Settings for clean user header) */}
+            <HeaderAccountControl locale={locale} />
+
+            {/* Unified System Utility Capsule */}
             <ShellSystemCluster
               locale={locale}
               theme={theme}
               onToggleLocale={onToggleLocale}
               onToggleTheme={onToggleTheme}
+              onOpenLifecycleModal={onOpenLifecycleModal}
               onOpenShortcuts={onOpenShortcuts}
               onOpenSettings={onOpenSettings}
               settingsButtonTestId="btn-open-settings-hub"
@@ -532,14 +542,31 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
           </div>
         )}
 
-        {/* First-time Onboarding Empty State (when zero projects exist) */}
+        {/* First-time Onboarding Empty State with Direct Drag-and-Drop Audio Intake */}
         {!isLoading && !errorMessage && projects.length === 0 && (
           <div
             data-testid="projects-empty-state"
-            className="rounded-3xl border border-[var(--avp-border)] bg-[var(--avp-surface)] p-7 sm:p-11 shadow-[var(--avp-shadow-sm)] text-center max-w-3xl mx-auto my-6 space-y-6"
+            onDragOver={(e) => {
+              if (!onDropCreateProject) return;
+              e.preventDefault();
+              setIsEmptyDropDragging(true);
+            }}
+            onDragLeave={() => setIsEmptyDropDragging(false)}
+            onDrop={(e) => {
+              if (!onDropCreateProject) return;
+              e.preventDefault();
+              setIsEmptyDropDragging(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) onDropCreateProject(file);
+            }}
+            className={`rounded-3xl border p-7 sm:p-11 shadow-[var(--avp-shadow-sm)] text-center max-w-3xl mx-auto my-6 space-y-6 transition-colors ${
+              isEmptyDropDragging
+                ? 'border-2 border-dashed border-[var(--avp-brand)] bg-[var(--avp-brand-soft)]/50'
+                : 'border-[var(--avp-border)] bg-[var(--avp-surface)]'
+            }`}
           >
             <div className="w-16 h-16 rounded-2xl bg-[var(--avp-brand-soft)] text-[var(--avp-brand)] flex items-center justify-center mx-auto">
-              <FileAudio className="w-8 h-8" />
+              <FileAudio className="w-8 h-8" aria-hidden="true" />
             </div>
 
             <div className="space-y-2 max-w-xl mx-auto">
@@ -550,9 +577,14 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               </h1>
               <p className="text-sm text-[var(--avp-text-secondary)] leading-relaxed">
                 {isFa
-                  ? 'فایل صوتی گفتار یا پادکست خود را وارد کنید، متن زمان‌بندی‌شده را ببینید، تپق‌ها و مکث‌های اضافه را با یک کلیک اصلاح کنید و فایل صوتی تمیز تحویل بگیرید.'
-                  : 'Import your Persian speech or podcast audio, inspect the timed transcript, clean up disfluencies and pauses with one click, and export polished audio.'}
+                  ? 'فایل صوتی گفتار یا پادکست خود را اینجا رها کنید یا انتخاب نمایید تا متن زمان‌بندی‌شده استخراج و تپق‌ها با یک کلیک اصلاح شوند.'
+                  : 'Drop your Persian speech or podcast audio file here or browse to extract a timed transcript and clean disfluencies in one click.'}
               </p>
+              {isEmptyDropDragging && (
+                <p className="text-xs font-semibold text-[var(--avp-brand)] pt-1">
+                  {isFa ? 'فایل صوتی را رها کنید تا پروژه ساخته شود' : 'Release audio file to create project'}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -583,8 +615,8 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               </button>
             </div>
 
-            {/* 4-Step Visual Workflow Explanation */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-4 text-start border-t border-[var(--avp-border-subtle)]">
+            {/* 4-Step Visual Workflow Explanation (flat L0/L1 surfaces, no double borders) */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-5 text-start border-t border-[var(--avp-border-subtle)]">
               {[
                 {
                   num: isFa ? '۱' : '1',
@@ -617,7 +649,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               ].map((step) => (
                 <div
                   key={step.num}
-                  className="p-3.5 rounded-2xl bg-[var(--avp-bg)] border border-[var(--avp-border-subtle)] space-y-1"
+                  className="p-3.5 rounded-2xl bg-[var(--avp-bg-subtle)] space-y-1"
                 >
                   <span className="w-6 h-6 rounded-lg bg-[var(--avp-brand-soft)] text-[var(--avp-brand)] text-xs font-bold inline-flex items-center justify-center">
                     {step.num}
@@ -930,7 +962,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                               {item.sourceFileName}
                             </span>
                           </div>
-                          <span className="shrink-0 font-mono text-[11px] px-1.5 py-0.5 rounded-[var(--avp-radius-xs)] bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] text-[var(--avp-text-secondary)]">
+                          <span className="shrink-0 font-mono text-[11px] text-[var(--avp-text-muted)]" dir="ltr">
                             {Math.round((item.sampleRate || 48000) / 1000)}kHz · {extBadge}
                           </span>
                         </div>
@@ -938,7 +970,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
 
                       {/* Mini Waveform Preview Bar + Quick Audition Play Button */}
                       <div
-                        className="h-12 lg:h-10 rounded-[var(--avp-radius-md)] bg-[var(--avp-bg)] border border-[var(--avp-border-subtle)] px-2 flex items-center gap-2"
+                        className="h-12 lg:h-10 rounded-[var(--avp-radius-md)] bg-[var(--avp-bg-subtle)] px-2 flex items-center gap-2"
                       >
                         <button
                           type="button"

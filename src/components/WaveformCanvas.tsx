@@ -261,15 +261,18 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
   }, [playheadSec, zoom, viewport.viewStartSec, viewport.visibleSec, viewport.safeTotalSec]);
 
+  const CANVAS_PAD_X = 6;
   const rulerHeight = showRuler ? 24 : 0;
+  const markerLaneHeight = showMarkers && markers.length > 0 ? 20 : 0;
+  const tracksTopY = rulerHeight + markerLaneHeight;
   const trackHeight = Math.max(46, Math.min(180, Math.round(trackHeightPx)));
 
-  // Layer 1 (Cached Offscreen Static Layer: Background, Ruler, Grid, Clips, Waveforms/Spectral)
+  // Layer 1 (Cached Offscreen Static Layer: Background, Ruler, Marker Lane, Grid, Clips, Waveforms/Spectral)
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = containerWidth;
-    const height = rulerHeight + Math.max(1, tracks.length) * trackHeight;
+    const height = tracksTopY + Math.max(1, tracks.length) * trackHeight;
     const targetW = Math.floor(width * dpr);
     const targetH = Math.floor(height * dpr);
 
@@ -288,7 +291,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
     const palette = paletteRef.current;
     const { visibleSec, viewStartSec } = viewport;
-    const secToX = (sec: number) => ((sec - viewStartSec) / visibleSec) * width;
+    const plotWidth = Math.max(1, width - CANVAS_PAD_X * 2);
+    const secToX = (sec: number) => CANVAS_PAD_X + ((sec - viewStartSec) / visibleSec) * plotWidth;
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -299,7 +303,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
     // 1. Time Ruler & Vertical Grid (0.5px pixel-snapped + collision-free formatted ticks)
     const ticks = showRuler || showGrid
-      ? computeRulerTicks(viewStartSec, visibleSec, width, 64, persianDigits)
+      ? computeRulerTicks(viewStartSec, visibleSec, plotWidth, 64, persianDigits).map((t) => ({
+          ...t,
+          x: t.x + CANVAS_PAD_X,
+        }))
       : [];
     if (showRuler) {
       ctx.fillStyle = isDarkTheme ? palette.waveSurface : palette.borderSubtle;
@@ -324,13 +331,27 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         ctx.lineTo(lineX, rulerHeight);
         ctx.stroke();
 
-        const labelX = Math.max(4, tick.x + 4);
+        const labelX = Math.max(CANVAS_PAD_X + 2, tick.x + 4);
         const labelW = ctx.measureText(tick.label).width;
         if (labelX > lastRulerLabelEndX + 8 && labelX + labelW <= width - 4) {
           ctx.fillText(tick.label, labelX, 16);
           lastRulerLabelEndX = labelX + labelW;
         }
       }
+    }
+
+    if (markerLaneHeight > 0) {
+      ctx.fillStyle = isDarkTheme
+        ? colorWithAlpha(palette.waveSurface, 0.72)
+        : colorWithAlpha(palette.surface, 0.75);
+      ctx.fillRect(0, rulerHeight, width, markerLaneHeight);
+      const laneBottomY = Math.floor(tracksTopY) - 0.5;
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, laneBottomY);
+      ctx.lineTo(width, laneBottomY);
+      ctx.stroke();
     }
 
     if (showGrid) {
@@ -353,12 +374,12 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.fillText(
         isFa ? 'فایل صوتی برای نمایش شکل‌موج بارگذاری نشده است' : 'No audio clips loaded on timeline',
         width / 2,
-        rulerHeight + (height - rulerHeight) / 2 + 4,
+        tracksTopY + (height - tracksTopY) / 2 + 4,
       );
       ctx.textAlign = 'left';
     } else {
       tracks.forEach((track, tIdx) => {
-        const top = rulerHeight + tIdx * trackHeight;
+        const top = tracksTopY + tIdx * trackHeight;
         const midY = top + trackHeight / 2;
         const trackAudible = isTrackAudible(track, tracks);
 
@@ -438,7 +459,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           }
           const sr = asset.nativeSampleRate;
           const visibleSamples = visibleSec * sr;
-          const samplesPerPixel = visibleSamples / Math.max(1, width);
+          const samplesPerPixel = visibleSamples / Math.max(1, plotWidth);
           const level = selectPeakLevel(asset.peakPyramid, samplesPerPixel);
           if (!level) {
             ctx.restore();
@@ -465,7 +486,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
             const colStep = 3;
             const alphaMul = trackAudible && !clip.muted ? 1 : 0.38;
             for (let px = pxStart; px < pxEnd; px += colStep) {
-              const pxSec = viewStartSec + (px / Math.max(1, width)) * visibleSec;
+              const pxSec = viewStartSec + ((px - CANVAS_PAD_X) / Math.max(1, plotWidth)) * visibleSec;
               const relSecInClip = pxSec - clipStartSec;
               const gainMul = computeClipVisualGainMultiplier({
                 clip,
@@ -498,9 +519,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
               }
             }
           } else {
-            const secPerPx = visibleSec / Math.max(1, width);
+            const secPerPx = visibleSec / Math.max(1, plotWidth);
             for (let px = pxStart; px < pxEnd; px++) {
-              const pxSec0 = viewStartSec + (px / Math.max(1, width)) * visibleSec;
+              const pxSec0 = viewStartSec + ((px - CANVAS_PAD_X) / Math.max(1, plotWidth)) * visibleSec;
               const pxSec1 = pxSec0 + secPerPx;
               const relSecInClip = pxSec0 - clipStartSec;
               const gainMul = computeClipVisualGainMultiplier({
@@ -544,7 +565,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
             if (viewMode === 'spectral' && !pcm && clipW > 76) {
               ctx.fillStyle = colorWithAlpha(palette.warning, 0.85);
-              ctx.font = '10px sans-serif';
+              ctx.font = '11px sans-serif';
               ctx.fillText(isFa ? 'نمای موج (PCM در دسترس نیست)' : 'Wave fallback', x0 + 6, top + 15);
             }
           }
@@ -578,10 +599,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           // Muted clip visual badge
           if (clip.muted && clipW > 46) {
             ctx.fillStyle = colorWithAlpha(palette.danger, 0.22);
-            ctx.fillRect(x0 + 4, top + 5, 38, 15);
+            ctx.fillRect(x0 + 4, top + 5, 42, 16);
             ctx.fillStyle = palette.danger;
-            ctx.font = 'bold 9.5px ui-monospace, monospace';
-            ctx.fillText('MUTE', x0 + 8, top + 16);
+            ctx.font = 'bold 11px ui-monospace, monospace';
+            ctx.fillText('MUTE', x0 + 8, top + 17);
           }
 
           ctx.restore();
@@ -603,6 +624,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     showGrid,
     showRuler,
     rulerHeight,
+    markerLaneHeight,
+    tracksTopY,
     trackHeight,
     isDarkTheme,
     themeRevision,
@@ -618,7 +641,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = containerWidth;
-    const height = rulerHeight + Math.max(1, tracks.length) * trackHeight;
+    const height = tracksTopY + Math.max(1, tracks.length) * trackHeight;
     const targetW = Math.floor(width * dpr);
     const targetH = Math.floor(height * dpr);
 
@@ -640,11 +663,12 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
     const palette = paletteRef.current;
     const { visibleSec, viewStartSec } = viewport;
-    const secToX = (sec: number) => ((sec - viewStartSec) / visibleSec) * width;
+    const plotWidth = Math.max(1, width - CANVAS_PAD_X * 2);
+    const secToX = (sec: number) => CANVAS_PAD_X + ((sec - viewStartSec) / visibleSec) * plotWidth;
 
     // 3. Pending Smart Suggestion Edit Regions & Active Selection Overlay
     tracks.forEach((track, tIdx) => {
-      const top = rulerHeight + tIdx * trackHeight;
+      const top = tracksTopY + tIdx * trackHeight;
 
       if (showEditRegions) {
         for (const rec of recommendations) {
@@ -688,48 +712,48 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       }
     });
 
-    // 3c. Markers Overlay with Collision-Free Label Chips
+    // 3c. Markers Overlay in Dedicated Marker Lane (collision-free from audio peaks)
     if (showMarkers && markers.length > 0) {
       let lastLabelEndX = -Infinity;
       const sortedMarkers = [...markers].sort((a, b) => a.startSec - b.startSec);
-      ctx.font = '10.5px sans-serif';
+      ctx.font = '11px sans-serif';
       for (const m of sortedMarkers) {
         const mx = secToX(m.startSec);
         if (mx < 0 || mx > width) continue;
         const snappedX = Math.floor(mx) + 0.5;
-        ctx.strokeStyle = colorWithAlpha(palette.waveStrokeSecondary, 0.8);
+        ctx.strokeStyle = colorWithAlpha(palette.waveStrokeSecondary, 0.72);
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.moveTo(snappedX, rulerHeight);
+        ctx.moveTo(snappedX, tracksTopY);
         ctx.lineTo(snappedX, height);
         ctx.stroke();
         ctx.setLineDash([]);
 
         ctx.fillStyle = palette.waveStrokeSecondary;
-        ctx.fillRect(mx - 3, Math.max(0, rulerHeight - 8), 6, 6);
+        ctx.fillRect(mx - 3, Math.max(0, rulerHeight - 7), 6, 6);
 
         if (m.label && mx >= lastLabelEndX + 4) {
-          const textW = Math.min(110, ctx.measureText(m.label).width);
-          const chipW = textW + 8;
-          const chipX = Math.min(width - chipW - 2, mx + 4);
-          const chipY = rulerHeight + 3;
+          const textW = Math.min(116, ctx.measureText(m.label).width);
+          const chipW = textW + 10;
+          const chipX = Math.max(CANVAS_PAD_X, Math.min(width - chipW - 2, mx + 4));
+          const chipY = rulerHeight + 2;
           ctx.fillStyle = colorWithAlpha(
             isDarkTheme ? palette.waveSurface : palette.surface,
-            0.88,
+            0.94,
           );
-          ctx.fillRect(chipX, chipY, chipW, 15);
+          ctx.fillRect(chipX, chipY, chipW, 16);
           ctx.strokeStyle = colorWithAlpha(palette.waveStrokeSecondary, 0.55);
           ctx.lineWidth = 1;
-          ctx.strokeRect(Math.floor(chipX) + 0.5, chipY + 0.5, chipW, 15);
+          ctx.strokeRect(Math.floor(chipX) + 0.5, chipY + 0.5, chipW, 16);
           ctx.fillStyle = palette.text;
-          ctx.fillText(m.label, chipX + 4, chipY + 11, 102);
+          ctx.fillText(m.label, chipX + 5, chipY + 12, 108);
           lastLabelEndX = chipX + chipW;
         }
       }
     }
 
-    // 4. Crisp High-Contrast Playhead (Clamped Triangle at t=0 so left half never clips)
+    // 4. Crisp High-Contrast Playhead
     const playX = secToX(playheadSec);
     if (playX >= -1 && playX <= width + 1) {
       const clampedPlayX = Math.max(0.5, Math.min(width - 0.5, playX));
@@ -770,6 +794,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     showEditRegions,
     markers,
     rulerHeight,
+    markerLaneHeight,
+    tracksTopY,
     trackHeight,
     isDarkTheme,
     themeRevision,
@@ -779,11 +805,11 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return 0;
     const rect = canvas.getBoundingClientRect();
-    const safeWidth = Math.max(1, rect.width);
-    const x = clientX - rect.left;
+    const plotWidth = Math.max(1, rect.width - CANVAS_PAD_X * 2);
+    const x = Math.max(0, Math.min(plotWidth, clientX - rect.left - CANVAS_PAD_X));
     return Math.max(
       0,
-      Math.min(viewport.safeTotalSec, viewport.viewStartSec + (x / safeWidth) * viewport.visibleSec),
+      Math.min(viewport.safeTotalSec, viewport.viewStartSec + (x / plotWidth) * viewport.visibleSec),
     );
   };
 
@@ -791,7 +817,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return tracks[0]?.id ?? 'track-host';
     const rect = canvas.getBoundingClientRect();
-    const y = clientY - rect.top - rulerHeight;
+    const y = clientY - rect.top - tracksTopY;
     const trackIdx = Math.max(0, Math.min(tracks.length - 1, Math.floor(y / trackHeight)));
     return tracks[trackIdx]?.id ?? tracks[0]?.id ?? 'track-host';
   };
@@ -813,8 +839,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
 
     const rect = canvas?.getBoundingClientRect();
-    const pointerX = rect ? e.clientX - rect.left : 0;
-    const widthPx = rect ? Math.max(1, rect.width) : containerWidth;
+    const pointerX = rect ? e.clientX - rect.left - CANVAS_PAD_X : 0;
+    const widthPx = rect ? Math.max(1, rect.width - CANVAS_PAD_X * 2) : Math.max(1, containerWidth - CANVAS_PAD_X * 2);
     const sec = clientXToTimelineSec(e.clientX);
     const trackId = clientYToTrackId(e.clientY);
 
@@ -863,11 +889,11 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       if (selectedRangeSec && canvasRef.current) {
         const rect = canvasRef.current.getBoundingClientRect();
         const hitHandle = hitTestSelectionTrimHandle({
-          pointerX: e.clientX - rect.left,
+          pointerX: e.clientX - rect.left - CANVAS_PAD_X,
           selectedRangeSec,
           viewStartSec: viewport.viewStartSec,
           visibleSec: viewport.visibleSec,
-          widthPx: Math.max(1, rect.width),
+          widthPx: Math.max(1, rect.width - CANVAS_PAD_X * 2),
           tolerancePx: 7,
         });
         const nextCursor = hitHandle ? 'ew-resize' : 'crosshair';
@@ -1503,7 +1529,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                 type="button"
                 data-testid="btn-auto-align-sync"
                 onClick={onAutoAlignSyncedTracks}
-                className="avp-btn avp-btn-sm bg-[var(--avp-warning)] text-slate-950 font-semibold hover:opacity-90"
+                className="avp-btn avp-btn-sm avp-btn-warning-tonal"
               >
                 {isFa ? 'هم‌ترازسازی' : 'Auto Align'}
               </button>
@@ -1566,8 +1592,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         })}
       </div>
 
-      {/* Desktop Track Headers (120px LEFT axis, aligned with Transcript left column) + Theme-Adaptive Waveform Canvas */}
-      <div dir="ltr" className="grid grid-cols-1 md:grid-cols-[120px_1fr]">
+      {/* Desktop Track Headers (--avp-track-header-w LEFT axis, aligned with canvas ruler & marker lane) */}
+      <div dir="ltr" className="grid grid-cols-1 md:grid-cols-[var(--avp-track-header-w)_1fr]">
         <div className="hidden md:flex border-r border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] flex-col">
           {showRuler && (
             <div className="h-[24px] px-2 flex items-center justify-between text-[11px] text-[var(--avp-accent-text)] border-b border-[var(--avp-border)] avp-bidi-num font-semibold">
@@ -1575,6 +1601,11 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
               <span className="text-[11px] uppercase tracking-wider text-[var(--avp-text-muted)] font-sans">
                 0s →
               </span>
+            </div>
+          )}
+          {markerLaneHeight > 0 && (
+            <div className="h-[20px] px-2 flex items-center text-[11px] text-[var(--avp-text-muted)] border-b border-[var(--avp-border)]">
+              {isFa ? 'نشانگرها' : 'Markers'}
             </div>
           )}
           {tracks.map((track, idx) => {
@@ -1647,11 +1678,11 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                 {/* Row 2: Role + Channel Telemetry & Segmented Gain Strip (hidden in Mini compact mode) */}
                 {!isCompactTrack && (
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-[var(--avp-text-muted)] font-medium truncate">
+                    <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
+                      <span className="text-[var(--avp-text-muted)] font-medium truncate min-w-0">
                         {roleLabel} · <bdi dir="ltr" className="font-mono text-[11px]">{`CH${idx + 1}`}</bdi>
                       </span>
-                      <bdi dir="ltr" className="font-mono text-[11px] text-[var(--avp-text-secondary)] font-semibold">
+                      <bdi dir="ltr" className="font-mono text-[11px] text-[var(--avp-text-secondary)] font-semibold shrink-0">
                         {track.muted ? 'MUTE' : '0.0 dB'}
                       </bdi>
                     </div>

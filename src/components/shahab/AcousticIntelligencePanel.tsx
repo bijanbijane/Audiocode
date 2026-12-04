@@ -102,7 +102,7 @@ export const AcousticIntelligencePanel: React.FC<AcousticIntelligencePanelProps>
             ['Ref Event Eval (F1)', evaluation ? `F1=${evaluation.f1} (P=${evaluation.precision} / R=${evaluation.recall})` : 'NOT_MEASURED'],
           ].map(([label, val]) => (
             <div key={String(label)} className="bg-[#0B0F17] border border-[#1E2738] p-2.5 rounded-sm">
-              <div className="text-[10px] uppercase text-slate-400">{label}</div>
+              <div className="text-[11px] uppercase text-slate-400">{label}</div>
               <div className="font-mono text-slate-100 mt-1 break-words">{String(val)}</div>
             </div>
           ))}
