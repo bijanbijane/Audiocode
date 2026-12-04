@@ -23,14 +23,22 @@ import {
   Upload,
 } from 'lucide-react';
 import type { WorkflowLocale } from '../workflow/StudioWorkflowController';
-import type { StudioWorkflowStepId } from './WorkflowStageBar';
+import type { StudioWorkflowStepId } from './ReliabilityFailureBanner';
 import { GlobalAppBar } from './GlobalAppBar';
 import { OfflineIndicator, PWAInstallButton } from '../ui/pwa/PWAInstallControls';
 import { ShellSystemCluster } from './ShellSystemCluster';
+import { HeaderAccountControl } from './HeaderAccountControl';
 import { formatNumberForLocale } from '../utils/formatters';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
 
-export type WorkspaceTab = 'studio' | 'graph' | 'storage' | 'shahab';
+export type WorkspaceTab =
+  | 'studio'
+  | 'graph'
+  | 'storage'
+  | 'shahab'
+  | 'research'
+  | 'security'
+  | 'portal';
 export type ProjectSaveStatus = 'saved' | 'saving' | 'sample' | 'error' | 'unsaved';
 
 export interface HeaderWorkflowStepItem {
@@ -157,7 +165,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         <span className="hidden sm:inline">{isFa ? 'پروژه‌ها' : 'Projects'}</span>
       </button>
 
-      <div className="min-w-0 flex-1 sm:flex-initial flex items-center gap-1.5">
+      <div className="min-w-0 flex-1 sm:flex-initial flex items-center gap-2">
         {activeTab === 'studio' ? (
           <h1
             data-testid="project-title"
@@ -180,67 +188,74 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
           </span>
         )}
 
-        <span
-          data-testid="project-save-status"
-          className={`hidden sm:inline-flex items-center h-[22px] px-1.5 rounded text-[11px] font-medium whitespace-nowrap shrink-0 border ${
-            saveStatus === 'error'
-              ? 'border-[var(--avp-danger)]/40 bg-[var(--avp-danger-soft)] text-[var(--avp-danger-text)]'
-              : saveStatus === 'saving'
-                ? 'border-[var(--avp-warning)]/40 bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)]'
-                : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 text-[var(--avp-text-muted)]'
-          }`}
-        >
-          {saveLabel}
-        </span>
+        {activeTab === 'studio' && (
+          <>
+            <span
+              data-testid="project-save-status"
+              className={`hidden sm:inline-flex items-center h-[22px] px-1.5 rounded text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                saveStatus === 'error'
+                  ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger-text)]'
+                  : saveStatus === 'saving'
+                    ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)]'
+                    : 'bg-[var(--avp-surface-secondary)]/80 text-[var(--avp-text-muted)]'
+              }`}
+            >
+              {saveLabel}
+            </span>
 
-        {typeof sampleRate === 'number' && typeof trackCount === 'number' && (
-          <span
-            className="hidden 2xl:inline-flex items-center gap-1 h-[22px] px-1.5 rounded border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[11px] font-mono text-[var(--avp-text-muted)] whitespace-nowrap shrink-0"
-            dir="ltr"
-          >
-            <span>{Math.round(sampleRate / 1000)}kHz</span>
-            <span aria-hidden="true">·</span>
-            <span>{formatNumberForLocale(trackCount, { persianDigits })}T</span>
-            {typeof wordCount === 'number' && (
-              <>
+            {typeof sampleRate === 'number' && typeof trackCount === 'number' && (
+              <span
+                className="hidden 2xl:inline-flex items-center gap-1 text-[11px] font-mono text-[var(--avp-text-muted)] whitespace-nowrap shrink-0"
+                dir="ltr"
+              >
                 <span aria-hidden="true">·</span>
-                <span>{formatNumberForLocale(wordCount, { persianDigits })}W</span>
-              </>
+                <span>{Math.round(sampleRate / 1000)}kHz</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatNumberForLocale(trackCount, { persianDigits })}T</span>
+                {typeof wordCount === 'number' && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatNumberForLocale(wordCount, { persianDigits })}W</span>
+                  </>
+                )}
+              </span>
             )}
-          </span>
+          </>
         )}
       </div>
 
-      {/* Framed Document Undo / Redo Twin Capsule */}
-      <div
-        role="group"
-        aria-label={isFa ? 'بازگشت و تکرار تغییر' : 'Undo and Redo'}
-        className="hidden sm:inline-flex items-center h-[30px] rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 p-0.5 shrink-0"
-      >
-        <button
-          type="button"
-          data-testid="btn-timeline-undo"
-          onClick={onUndo}
-          disabled={!canUndo}
-          aria-label={isFa ? 'بازگشت (Undo)' : 'Undo'}
-          title={isFa ? 'بازگشت (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
-          className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+      {/* Framed Document Undo / Redo Twin Capsule (Studio workbench only) */}
+      {activeTab === 'studio' && (
+        <div
+          role="group"
+          aria-label={isFa ? 'بازگشت و تکرار تغییر' : 'Undo and Redo'}
+          className="hidden sm:inline-flex items-center h-[30px] rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 p-0.5 shrink-0"
         >
-          <Undo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-        </button>
-        <span className="w-px h-3.5 bg-[var(--avp-border)]" aria-hidden="true" />
-        <button
-          type="button"
-          data-testid="btn-timeline-redo"
-          onClick={onRedo}
-          disabled={!canRedo}
-          aria-label={isFa ? 'تکرار (Redo)' : 'Redo'}
-          title={isFa ? 'تکرار (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
-          className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
-        >
-          <Redo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </div>
+          <button
+            type="button"
+            data-testid="btn-timeline-undo"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label={isFa ? 'بازگشت (Undo)' : 'Undo'}
+            title={isFa ? 'بازگشت (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+            className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+          >
+            <Undo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <span className="w-px h-3.5 bg-[var(--avp-border)]" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="btn-timeline-redo"
+            onClick={onRedo}
+            disabled={!canRedo}
+            aria-label={isFa ? 'تکرار (Redo)' : 'Redo'}
+            title={isFa ? 'تکرار (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+            className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+          >
+            <Redo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {activeTab !== 'studio' && (
         <button
@@ -402,7 +417,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                   ? 'LAB · GRAPH'
                   : activeTab === 'storage'
                     ? 'LAB · OPFS'
-                    : 'LAB'}
+                    : activeTab === 'research'
+                      ? 'LAB · RESEARCH'
+                      : activeTab === 'security'
+                        ? 'LAB · SECURITY'
+                        : activeTab === 'portal'
+                          ? 'LAB · PORTAL'
+                          : 'LAB'}
             </span>
             <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
           </button>
@@ -411,132 +432,98 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             <div
               role="menu"
               data-testid="lab-switcher-menu"
-              className="absolute top-full end-0 mt-1.5 w-56 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-1.5 z-[var(--avp-z-popover)] text-xs"
+              className="absolute top-full end-0 mt-1.5 w-60 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-1.5 z-[var(--avp-z-popover)] text-xs"
             >
               {(
                 [
-                  { id: 'studio' as const, label: isFa ? 'استودیوی تدوین صوت' : 'Audio Editing Studio', icon: <Layers className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
-                  { id: 'shahab' as const, label: 'SHAHAB LAB (ASR Observatory)', icon: <Cpu className="w-3.5 h-3.5 text-[var(--avp-warning)]" /> },
-                  { id: 'graph' as const, label: isFa ? 'گراف پردازش و PDC' : 'Processing Graph & PDC', icon: <GitMerge className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
-                  { id: 'storage' as const, label: isFa ? 'ذخیره‌سازی OPFS و کش' : 'OPFS Storage Broker', icon: <HardDrive className="w-3.5 h-3.5 text-[var(--avp-success)]" /> },
+                  { id: 'studio' as const, testId: 'lab-nav-studio', label: isFa ? 'استودیوی تدوین صوت' : 'Audio Editing Studio', icon: <Layers className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
+                  { id: 'shahab' as const, testId: 'lab-nav-shahab', label: 'SHAHAB LAB (ASR Observatory)', icon: <Cpu className="w-3.5 h-3.5 text-[var(--avp-warning)]" /> },
+                  { id: 'graph' as const, testId: 'lab-nav-graph', label: isFa ? 'گراف پردازش و PDC' : 'Processing Graph & PDC', icon: <GitMerge className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
+                  { id: 'storage' as const, testId: 'lab-nav-storage', label: isFa ? 'ذخیره‌سازی OPFS و کش' : 'OPFS Storage Broker', icon: <HardDrive className="w-3.5 h-3.5 text-[var(--avp-success)]" /> },
+                  { id: 'research' as const, testId: 'lab-nav-asr-lab', label: isFa ? 'آزمایشگاه تحقیقاتی ASR' : 'ASR Research Lab', icon: <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
+                  { id: 'security' as const, testId: 'lab-nav-security', label: isFa ? 'امنیت و Red-Team گفتار' : 'Speech Security Sandbox', icon: <ShieldAlert className="w-3.5 h-3.5 text-[var(--avp-danger)]" /> },
+                  { id: 'portal' as const, testId: 'lab-nav-dev-portal', label: isFa ? 'پورتال توسعه‌دهندگان API' : 'Developer API Portal', icon: <Terminal className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
                 ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitem"
-                  data-testid={`lab-nav-${item.id}`}
-                  onClick={() => {
-                    setLabMenuOpen(false);
-                    onSelectTab(item.id);
-                  }}
-                  className={`w-full px-3 py-2 text-start flex items-center justify-between gap-2 hover:bg-[var(--avp-hover)] cursor-pointer ${
-                    activeTab === item.id ? 'bg-[var(--avp-accent-soft)]/50 text-[var(--avp-accent-text)] font-semibold' : ''
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </span>
-                  {activeTab === item.id && <Check className="w-3.5 h-3.5" />}
-                </button>
+              ).map((item, idx) => (
+                <React.Fragment key={item.id}>
+                  {idx === 4 && <div className="my-1 border-t border-[var(--avp-border-subtle)]" />}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid={item.testId}
+                    onClick={() => {
+                      setLabMenuOpen(false);
+                      onSelectTab(item.id);
+                    }}
+                    className={`w-full px-3 py-2 text-start flex items-center justify-between gap-2 hover:bg-[var(--avp-hover)] cursor-pointer ${
+                      activeTab === item.id ? 'bg-[var(--avp-accent-soft)]/50 text-[var(--avp-accent-text)] font-semibold' : ''
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {item.icon}
+                      <span>{item.label}</span>
+                    </span>
+                    {activeTab === item.id && <Check className="w-3.5 h-3.5" />}
+                  </button>
+                </React.Fragment>
               ))}
-
-              {onOpenLabModal && (
-                <>
-                  <div className="my-1 border-t border-[var(--avp-border-subtle)]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="lab-nav-asr-lab"
-                    onClick={() => {
-                      setLabMenuOpen(false);
-                      onOpenLabModal('asr-lab');
-                    }}
-                    className="w-full px-3 py-2 text-start flex items-center gap-2 hover:bg-[var(--avp-hover)] cursor-pointer"
-                  >
-                    <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-brand)]" />
-                    <span>{isFa ? 'آزمایشگاه تحقیقاتی ASR' : 'ASR Research Lab Modal'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="lab-nav-security"
-                    onClick={() => {
-                      setLabMenuOpen(false);
-                      onOpenLabModal('security');
-                    }}
-                    className="w-full px-3 py-2 text-start flex items-center gap-2 hover:bg-[var(--avp-hover)] cursor-pointer"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5 text-[var(--avp-danger)]" />
-                    <span>{isFa ? 'امنیت و Red-Team گفتار' : 'Speech Security Sandbox'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    data-testid="lab-nav-dev-portal"
-                    onClick={() => {
-                      setLabMenuOpen(false);
-                      onOpenLabModal('dev-portal');
-                    }}
-                    className="w-full px-3 py-2 text-start flex items-center gap-2 hover:bg-[var(--avp-hover)] cursor-pointer"
-                  >
-                    <Terminal className="w-3.5 h-3.5 text-[var(--avp-accent)]" />
-                    <span>{isFa ? 'پورتال توسعه‌دهندگان API' : 'Developer API Portal'}</span>
-                  </button>
-                </>
-              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Local / Cloud Execution Mode (relocated to mobile overflow menu on < sm to preserve project title clarity) */}
-      <div className="hidden sm:flex items-center gap-0.5 bg-[var(--avp-surface-secondary)] border border-[var(--avp-border)] rounded-lg p-0.5">
-        <div
-          role="group"
-          aria-label={isFa ? 'مسیر اجرای پردازش' : 'Processing execution mode'}
-          className="inline-flex items-center gap-0.5"
-        >
-          <button
-            type="button"
-            data-testid="btn-mode-local"
-            aria-pressed={executionMode === 'LOCAL'}
-            onClick={() => onChangeExecutionMode('LOCAL')}
-            className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
+      {/* Local / Cloud Execution Mode (Studio editing view only; hidden on dedicated Lab routes) */}
+      {activeTab === 'studio' && (
+        <div className="hidden sm:flex items-center gap-0.5 bg-[var(--avp-surface-secondary)] border border-[var(--avp-border)] rounded-lg p-0.5">
+          <div
+            role="group"
+            aria-label={isFa ? 'مسیر اجرای پردازش' : 'Processing execution mode'}
+            className="inline-flex items-center gap-0.5"
           >
-            {isFa ? 'محلی' : 'Local'}
-          </button>
-          <button
-            type="button"
-            data-testid="btn-mode-cloud"
-            aria-pressed={executionMode === 'CLOUD'}
-            onClick={() => onChangeExecutionMode('CLOUD')}
-            className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
-          >
-            {isFa ? 'ابری' : 'Cloud'}
-          </button>
-        </div>
+            <button
+              type="button"
+              data-testid="btn-mode-local"
+              aria-pressed={executionMode === 'LOCAL'}
+              onClick={() => onChangeExecutionMode('LOCAL')}
+              className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
+            >
+              {isFa ? 'محلی' : 'Local'}
+            </button>
+            <button
+              type="button"
+              data-testid="btn-mode-cloud"
+              aria-pressed={executionMode === 'CLOUD'}
+              onClick={() => onChangeExecutionMode('CLOUD')}
+              className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
+            >
+              {isFa ? 'ابری' : 'Cloud'}
+            </button>
+          </div>
 
-        {asrStatusLabel && (
-          <button
-            type="button"
-            data-testid="btn-asr-status-inspect"
-            onClick={() => onOpenLifecycleModal('model')}
-            title={asrStatusLabel}
-            aria-label={isFa ? `وضعیت موتور و مدل‌های محلی: ${asrStatusLabel}` : `Engine & local models: ${asrStatusLabel}`}
-            className="hidden sm:inline-flex items-center justify-center gap-1.5 min-w-[28px] min-h-[28px] h-7 lg:h-[26px] px-2 rounded-md hover:bg-[var(--avp-surface)] text-[11px] text-[var(--avp-text-secondary)] cursor-pointer transition-colors"
-          >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                asrReady ? 'bg-[var(--avp-success)]' : 'bg-[var(--avp-warning)]'
-              }`}
-              aria-hidden="true"
-            />
-            <span className="hidden 2xl:inline max-w-[120px] truncate">{asrStatusLabel}</span>
-            <span className="sr-only 2xl:hidden">{asrStatusLabel}</span>
-          </button>
-        )}
+          {asrStatusLabel && (
+            <button
+              type="button"
+              data-testid="btn-asr-status-inspect"
+              onClick={() => onOpenLifecycleModal('model')}
+              title={asrStatusLabel}
+              aria-label={isFa ? `وضعیت موتور و مدل‌های محلی: ${asrStatusLabel}` : `Engine & local models: ${asrStatusLabel}`}
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 min-w-[28px] min-h-[28px] h-7 lg:h-[26px] px-2 rounded-md hover:bg-[var(--avp-surface)] text-[11px] text-[var(--avp-text-secondary)] cursor-pointer transition-colors"
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  asrReady ? 'bg-[var(--avp-success)]' : 'bg-[var(--avp-warning)]'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="hidden xl:inline max-w-[120px] truncate">{asrStatusLabel}</span>
+              <span className="sr-only xl:hidden">{asrStatusLabel}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="hidden sm:inline-flex items-center">
+        <HeaderAccountControl locale={locale} />
       </div>
 
       {/* Unified System Utility Cluster (Shield removed from top bar to eliminate redundant health/settings trigger; accessible via engine dot & Settings) */}
@@ -571,45 +558,47 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
       {mobileMenuOpen && (
         <div
           role="menu"
-          className="sm:hidden absolute top-full end-0 mt-1.5 w-60 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-2 z-[var(--avp-z-popover)] text-xs"
+          className="sm:hidden absolute top-full end-0 mt-1.5 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-2 z-[var(--avp-z-popover)] text-xs"
         >
-          <div className="px-3 py-1.5 border-b border-[var(--avp-border-subtle)] space-y-1.5">
-            <div className="text-[11px] font-semibold text-[var(--avp-text-muted)]">
-              {isFa ? 'مسیر پردازش' : 'Processing Mode'}
+          {activeTab === 'studio' && (
+            <div className="px-3 py-1.5 border-b border-[var(--avp-border-subtle)] space-y-1.5">
+              <div className="text-[11px] font-semibold text-[var(--avp-text-muted)]">
+                {isFa ? 'مسیر پردازش' : 'Processing Mode'}
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={executionMode === 'LOCAL'}
+                  onClick={() => {
+                    onChangeExecutionMode('LOCAL');
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex-1 min-h-[38px] px-2.5 rounded-md border text-xs font-medium cursor-pointer ${
+                    executionMode === 'LOCAL'
+                      ? 'border-[var(--avp-accent)] bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                      : 'border-[var(--avp-border)] text-[var(--avp-text-secondary)]'
+                  }`}
+                >
+                  {isFa ? 'محلی (Local)' : 'Local'}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={executionMode === 'CLOUD'}
+                  onClick={() => {
+                    onChangeExecutionMode('CLOUD');
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex-1 min-h-[38px] px-2.5 rounded-md border text-xs font-medium cursor-pointer ${
+                    executionMode === 'CLOUD'
+                      ? 'border-[var(--avp-accent)] bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                      : 'border-[var(--avp-border)] text-[var(--avp-text-secondary)]'
+                  }`}
+                >
+                  {isFa ? 'ابری (Cloud)' : 'Cloud'}
+                </button>
+              </div>
             </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                aria-pressed={executionMode === 'LOCAL'}
-                onClick={() => {
-                  onChangeExecutionMode('LOCAL');
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex-1 min-h-[38px] px-2.5 rounded-md border text-xs font-medium cursor-pointer ${
-                  executionMode === 'LOCAL'
-                    ? 'border-[var(--avp-accent)] bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
-                    : 'border-[var(--avp-border)] text-[var(--avp-text-secondary)]'
-                }`}
-              >
-                {isFa ? 'محلی (Local)' : 'Local'}
-              </button>
-              <button
-                type="button"
-                aria-pressed={executionMode === 'CLOUD'}
-                onClick={() => {
-                  onChangeExecutionMode('CLOUD');
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex-1 min-h-[38px] px-2.5 rounded-md border text-xs font-medium cursor-pointer ${
-                  executionMode === 'CLOUD'
-                    ? 'border-[var(--avp-accent)] bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
-                    : 'border-[var(--avp-border)] text-[var(--avp-text-secondary)]'
-                }`}
-              >
-                {isFa ? 'ابری (Cloud)' : 'Cloud'}
-              </button>
-            </div>
-          </div>
+          )}
 
           {activeTab === 'studio' && workflowSteps && onSelectWorkflowStep && (
             <div className="px-3 py-1.5 border-b border-[var(--avp-border-subtle)] space-y-1">
@@ -641,7 +630,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             </div>
           )}
 
-          {onImportAudioClick && (
+          {activeTab === 'studio' && onImportAudioClick && (
             <button
               type="button"
               role="menuitem"
@@ -655,32 +644,36 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               <span>{isFa ? 'ورود فایل صوتی جدید' : 'Import Audio'}</span>
             </button>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              onUndo();
-            }}
-            disabled={!canUndo}
-            className="w-full px-3 py-2 text-start hover:bg-[var(--avp-hover)] flex items-center gap-2 disabled:opacity-40 cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span>{isFa ? 'بازگشت تغییر (Undo)' : 'Undo'}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              onRedo();
-            }}
-            disabled={!canRedo}
-            className="w-full px-3 py-2 text-start hover:bg-[var(--avp-hover)] flex items-center gap-2 disabled:opacity-40 cursor-pointer"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-            <span>{isFa ? 'تکرار تغییر (Redo)' : 'Redo'}</span>
-          </button>
+          {activeTab === 'studio' && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onUndo();
+                }}
+                disabled={!canUndo}
+                className="w-full px-3 py-2 text-start hover:bg-[var(--avp-hover)] flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>{isFa ? 'بازگشت تغییر (Undo)' : 'Undo'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onRedo();
+                }}
+                disabled={!canRedo}
+                className="w-full px-3 py-2 text-start hover:bg-[var(--avp-hover)] flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+                <span>{isFa ? 'تکرار تغییر (Redo)' : 'Redo'}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -760,21 +753,50 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               <span>{isFa ? 'نصب اپلیکیشن آفلاین' : 'Install Offline App'}</span>
             </button>
           )}
+          <HeaderAccountControl
+            locale={locale}
+            variant="menuitem"
+            onActionComplete={() => setMobileMenuOpen(false)}
+          />
           {isLabMode && (
             <>
               <div className="my-1 border-t border-[var(--avp-border-subtle)]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  onSelectTab('shahab');
-                }}
-                className="w-full px-3 py-2 text-start hover:bg-[var(--avp-hover)] flex items-center gap-2 cursor-pointer text-[var(--avp-warning-text)] font-medium"
-              >
-                <FlaskConical className="w-3.5 h-3.5" />
-                <span>SHAHAB LAB</span>
-              </button>
+              <div className="px-3 py-1 text-[11px] font-semibold text-[var(--avp-warning-text)]">
+                {isFa ? 'ابزارهای آزمایشگاه مهندسی' : 'Engineering Lab'}
+              </div>
+              {(
+                [
+                  { id: 'studio' as const, label: isFa ? 'استودیوی تدوین صوت' : 'Audio Editing Studio', icon: <Layers className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
+                  { id: 'shahab' as const, label: 'SHAHAB LAB', icon: <Cpu className="w-3.5 h-3.5 text-[var(--avp-warning)]" /> },
+                  { id: 'graph' as const, label: isFa ? 'گراف پردازش و PDC' : 'Processing Graph & PDC', icon: <GitMerge className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
+                  { id: 'storage' as const, label: isFa ? 'ذخیره‌سازی OPFS و کش' : 'OPFS Storage Broker', icon: <HardDrive className="w-3.5 h-3.5 text-[var(--avp-success)]" /> },
+                  { id: 'research' as const, label: isFa ? 'آزمایشگاه تحقیقاتی ASR' : 'ASR Research Lab', icon: <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
+                  { id: 'security' as const, label: isFa ? 'امنیت و Red-Team گفتار' : 'Speech Security Sandbox', icon: <ShieldAlert className="w-3.5 h-3.5 text-[var(--avp-danger)]" /> },
+                  { id: 'portal' as const, label: isFa ? 'پورتال توسعه‌دهندگان API' : 'Developer API Portal', icon: <Terminal className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`mobile-lab-nav-${item.id}`}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSelectTab(item.id);
+                  }}
+                  className={`w-full px-3 py-2 text-start hover:bg-[var(--avp-hover)] flex items-center justify-between gap-2 cursor-pointer ${
+                    activeTab === item.id
+                      ? 'bg-[var(--avp-accent-soft)]/50 text-[var(--avp-accent-text)] font-semibold'
+                      : ''
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </span>
+                  {activeTab === item.id && <Check className="w-3.5 h-3.5" />}
+                </button>
+              ))}
             </>
           )}
         </div>

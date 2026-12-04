@@ -380,15 +380,15 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
       : [];
 
   const tabs: Array<{ id: LabSubTab; label: string }> = [
-    { id: 'qualification', label: isFa ? 'صلاحیت‌سنجی سیستم (021)' : 'System Qualification (021)' },
-    { id: 'integrations', label: isFa ? 'SDK و اتصال میزبان (022–024)' : 'SDK & Host Integrations (022–024)' },
-    { id: 'overview', label: isFa ? 'نمای کلی و دروازه‌ها (001–024)' : 'Overview & Gates (001–024)' },
-    { id: 'performance', label: isFa ? 'کارایی و استریم (016–017)' : 'Performance & Streaming (016–017)' },
-    { id: 'persian', label: isFa ? 'حافظه و وفاداری فارسی (008/019)' : 'Persian Context & Fidelity (008/019)' },
-    { id: 'compact', label: isFa ? 'کشف و مدل‌های فشرده (003/009/020)' : 'Discovery & Compact (003/009/020)' },
-    { id: 'validation', label: isFa ? 'اعتبارسنجی و توسعه عصبی (011–012)' : 'Validation & Neural Dev (011–012)' },
-    { id: 'runtime', label: isFa ? 'انتشار و زمان اجرا (013/018)' : 'Release & Runtime (013/018)' },
-    { id: 'operations', label: isFa ? 'عملیات شهاب (014–015)' : 'SHAHAB OPERATIONS (014–015)' },
+    { id: 'qualification', label: isFa ? 'صلاحیت‌سنجی سیستم' : 'System Qualification' },
+    { id: 'integrations', label: isFa ? 'SDK و اتصال میزبان' : 'SDK & Host Integrations' },
+    { id: 'overview', label: isFa ? 'دروازه‌ها و پوشش کل' : 'Gates & Coverage Overview' },
+    { id: 'performance', label: isFa ? 'کارایی و استریم' : 'Performance & Streaming' },
+    { id: 'persian', label: isFa ? 'حافظه و وفاداری فارسی' : 'Persian Context & Fidelity' },
+    { id: 'compact', label: isFa ? 'کشف و مدل‌های فشرده' : 'Discovery & Compact Models' },
+    { id: 'validation', label: isFa ? 'اعتبارسنجی و توسعه عصبی' : 'Validation & Neural Dev' },
+    { id: 'runtime', label: isFa ? 'انتشار و زمان اجرا' : 'Release & Runtime' },
+    { id: 'operations', label: isFa ? 'عملیات و حاکمیت' : 'Operations & Governance' },
   ];
 
   const missionList = impl?.missions ? Object.values(impl.missions) as Array<Record<string, any>> : [];
@@ -556,42 +556,54 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
         </select>
       </div>
 
-      {/* Desktop Sub-navigation tab bar (md+) */}
-      <div
-        role="tablist"
-        aria-label={isFa ? 'بخش‌های آزمایشگاه شهاب' : 'SHAHAB Lab Sections'}
-        className="hidden md:flex flex-wrap items-center gap-1.5 border-b border-[var(--avp-border)] pb-2"
-      >
-        {tabs.map((tab, idx) => {
-          const isActive = activeSubTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
-              data-testid={`shahab-tab-${tab.id}`}
-              onClick={() => setActiveSubTab(tab.id)}
-              onKeyDown={(e) => {
-                const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'horizontal');
-                if (nextIdx === null) return;
-                e.preventDefault();
-                setActiveSubTab(tabs[nextIdx].id);
-                const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-                buttons?.[nextIdx]?.focus();
-              }}
-              className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-sm border transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-[var(--avp-accent-soft)] border-[var(--avp-accent)]/60 text-[var(--avp-accent-text)] font-semibold'
-                  : 'bg-[var(--avp-surface)] border-[var(--avp-border)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Main Workbench Layout: Vertical Section Rail (md+) + Evidence Canvas */}
+      <div className="md:grid md:grid-cols-[232px_minmax(0,1fr)] md:gap-5 items-start">
+        <aside
+          aria-label={isFa ? 'بخش‌های آزمایشگاه شهاب' : 'SHAHAB Lab Sections'}
+          className="hidden md:block bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-md p-2 md:sticky md:top-16"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--avp-text-muted)] border-b border-[var(--avp-border-subtle)] mb-1.5">
+            {isFa ? 'ناوبری آزمایشگاه' : 'Lab Sections'}
+          </div>
+          <div
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label={isFa ? 'بخش‌های آزمایشگاه شهاب' : 'SHAHAB Lab Sections'}
+            className="flex flex-col gap-1"
+          >
+            {tabs.map((tab, idx) => {
+              const isActive = activeSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  data-testid={`shahab-tab-${tab.id}`}
+                  onClick={() => setActiveSubTab(tab.id)}
+                  onKeyDown={(e) => {
+                    const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'vertical');
+                    if (nextIdx === null) return;
+                    e.preventDefault();
+                    setActiveSubTab(tabs[nextIdx].id);
+                    const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                    buttons?.[nextIdx]?.focus();
+                  }}
+                  className={`w-full text-start min-h-[34px] px-2.5 py-1.5 text-xs rounded-sm border-s-2 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[var(--avp-accent-soft)] border-[var(--avp-accent)] text-[var(--avp-accent-text)] font-semibold'
+                      : 'border-transparent text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)] font-medium'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+
+        <div className="min-w-0 space-y-4">
 
       {loading && !data ? (
         <div className="p-8 text-center text-xs text-[var(--avp-text-secondary)] bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-md">
@@ -1698,6 +1710,8 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
           )}
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 };

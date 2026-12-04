@@ -1,7 +1,14 @@
 import { isLabModeEnabled } from './labMode';
 
 export type StudioAppView = 'projects' | 'studio';
-export type StudioWorkspaceTab = 'studio' | 'graph' | 'storage' | 'shahab';
+export type StudioWorkspaceTab =
+  | 'studio'
+  | 'graph'
+  | 'storage'
+  | 'shahab'
+  | 'research'
+  | 'security'
+  | 'portal';
 
 export interface ParsedStudioRoute {
   appView: StudioAppView;
@@ -14,7 +21,23 @@ const LAB_ROUTE_TABS: Record<string, StudioWorkspaceTab> = {
   '/lab/shahab': 'shahab',
   '/lab/graph': 'graph',
   '/lab/storage': 'storage',
+  '/lab/research': 'research',
+  '/lab/security': 'security',
+  '/lab/portal': 'portal',
 };
+
+const VALID_LAB_TABS = new Set<string>([
+  'shahab',
+  'graph',
+  'storage',
+  'research',
+  'security',
+  'portal',
+]);
+
+function isValidLabTab(value: string | undefined): value is Exclude<StudioWorkspaceTab, 'studio'> {
+  return Boolean(value && VALID_LAB_TABS.has(value));
+}
 
 function normalizePath(pathname: string): string {
   const trimmed = pathname.trim();
@@ -42,7 +65,7 @@ export function parseStudioRoute(locationLike?: {
   const queryView = params.get('view')?.trim().toLowerCase();
   const queryTab = params.get('tab')?.trim().toLowerCase();
 
-  // Lab sub-routes: /lab/shahab | /lab/graph | /lab/storage
+  // Lab sub-routes: /lab/shahab | /lab/graph | /lab/storage | /lab/research | /lab/security | /lab/portal
   if (path in LAB_ROUTE_TABS) {
     return {
       appView: 'studio',
@@ -64,9 +87,7 @@ export function parseStudioRoute(locationLike?: {
     }
     const validPathId = pathId && pathId.trim().length > 0 ? pathId.trim() : null;
     const resolvedTab: StudioWorkspaceTab =
-      queryLab && (queryTab === 'shahab' || queryTab === 'graph' || queryTab === 'storage')
-        ? queryTab
-        : 'studio';
+      queryLab && isValidLabTab(queryTab) ? queryTab : 'studio';
 
     return {
       appView: 'studio',
@@ -86,8 +107,8 @@ export function parseStudioRoute(locationLike?: {
     };
   }
 
-  // Backward-compatible root with ?mode=lab&view=shahab|graph|storage or ?view=studio or ?project=<id>
-  if (queryLab && (queryView === 'shahab' || queryView === 'graph' || queryView === 'storage')) {
+  // Backward-compatible root with ?mode=lab&view=<lab-tab> or ?view=studio or ?project=<id>
+  if (queryLab && isValidLabTab(queryView)) {
     return {
       appView: 'studio',
       projectId: queryProject,
@@ -98,9 +119,7 @@ export function parseStudioRoute(locationLike?: {
 
   if (queryView === 'studio' || queryProject) {
     const resolvedTab: StudioWorkspaceTab =
-      queryLab && (queryTab === 'shahab' || queryTab === 'graph' || queryTab === 'storage')
-        ? queryTab
-        : 'studio';
+      queryLab && isValidLabTab(queryTab) ? queryTab : 'studio';
     return {
       appView: 'studio',
       projectId: queryProject,

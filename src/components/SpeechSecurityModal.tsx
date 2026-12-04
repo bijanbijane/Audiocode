@@ -28,6 +28,7 @@ interface SpeechSecurityModalProps {
   onClose: () => void;
   locale?: 'fa' | 'en';
   persianDigits?: boolean;
+  embedded?: boolean;
 }
 
 interface SecurityOverviewPayload {
@@ -47,6 +48,7 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
   isOpen,
   onClose,
   locale = 'fa',
+  embedded = false,
 }) => {
   const isFa = locale === 'fa';
   const [tab, setTab] = useState<'redteam' | 'robustness' | 'threats' | 'privacy'>('redteam');
@@ -96,10 +98,10 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen || embedded) {
       void fetchOverview();
     }
-  }, [isOpen]);
+  }, [isOpen, embedded]);
 
   const handleRunRedTeam = async () => {
     setLoading(true);
@@ -217,45 +219,48 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
     { id: 'privacy' as const, label: isFa ? 'حریم خصوصی، PII و حذف آبشاری' : 'Privacy, PII & Cascade Delete' },
   ];
 
-  return (
-    <AccessibleModal
-      isOpen={isOpen}
-      onClose={onClose}
-      closeOnBackdropClick
-      ariaLabel={
-        isFa
-          ? 'مرکز امنیت، حریم خصوصی و تاب‌آوری صوتی'
-          : 'Speech AI Security, Privacy & Adversarial Robustness Center'
-      }
-      dir={isFa ? 'rtl' : 'ltr'}
-      dataTestId="speech-security-modal"
-      panelClassName="w-full max-w-6xl"
-    >
-      <div className="w-full max-h-[90vh] flex flex-col rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text)] shadow-[var(--avp-shadow-md)] overflow-hidden">
+  const content = (
+      <div
+        dir={isFa ? 'rtl' : 'ltr'}
+        data-testid={embedded ? 'speech-security-page' : undefined}
+        className={`w-full flex flex-col rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text)] overflow-hidden ${
+          embedded ? 'shadow-[var(--avp-shadow-xs)]' : 'max-h-[90vh] shadow-[var(--avp-shadow-md)]'
+        }`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-[var(--avp-success-text)]" aria-hidden="true" />
             <div>
-              <h2 className="text-sm font-bold text-[var(--avp-text)]">
-                {isFa
-                  ? 'امنیت هوش مصنوعی گفتار، تاب‌آوری خصمانه و مهندسی حریم خصوصی'
-                  : 'Speech AI Security, Adversarial Robustness & Privacy Engineering'}
-              </h2>
+              {embedded ? (
+                <h1 className="text-sm font-bold text-[var(--avp-text)]">
+                  {isFa
+                    ? 'امنیت هوش مصنوعی گفتار، تاب‌آوری خصمانه و مهندسی حریم خصوصی'
+                    : 'Speech AI Security, Adversarial Robustness & Privacy Engineering'}
+                </h1>
+              ) : (
+                <h2 className="text-sm font-bold text-[var(--avp-text)]">
+                  {isFa
+                    ? 'امنیت هوش مصنوعی گفتار، تاب‌آوری خصمانه و مهندسی حریم خصوصی'
+                    : 'Speech AI Security, Adversarial Robustness & Privacy Engineering'}
+                </h2>
+              )}
               <p className="text-[11px] text-[var(--avp-text-muted)] font-mono" dir="ltr">
                 Threat Model · Audio/SSRF Sandbox · Streaming ASR1 Guard · Adversarial Slices · PII Derivatives
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isFa ? 'بستن پنل امنیت' : 'Close security panel'}
-            className="avp-touch-icon sm:w-8 sm:h-8 rounded-lg text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] inline-flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isFa ? 'بستن پنل امنیت' : 'Close security panel'}
+              className="avp-touch-icon sm:w-8 sm:h-8 rounded-lg text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] inline-flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Navigation Tabs */}
@@ -659,6 +664,27 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
           )}
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={onClose}
+      closeOnBackdropClick
+      ariaLabel={
+        isFa
+          ? 'مرکز امنیت، حریم خصوصی و تاب‌آوری صوتی'
+          : 'Speech AI Security, Privacy & Adversarial Robustness Center'
+      }
+      dir={isFa ? 'rtl' : 'ltr'}
+      dataTestId="speech-security-modal"
+      panelClassName="w-full max-w-6xl"
+    >
+      {content}
     </AccessibleModal>
   );
 };

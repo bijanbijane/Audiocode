@@ -157,8 +157,8 @@ export const AuditionTransportBar: React.FC<AuditionTransportBarProps> = ({
       {/* Responsive Transport Row: compact 1-row on < sm (390px), symmetrical 50px 3-zone grid on sm+ */}
       <div className="relative z-[var(--avp-z-sticky)] w-full px-1.5 sm:px-4 py-0.5 sm:py-0 min-h-[50px] sm:h-[50px] flex sm:grid sm:grid-cols-[1fr_auto_1fr] items-center justify-between gap-1 sm:gap-2">
         {/* Zone 1 (Start — Timecode HUD + Status + LED Output Meter) */}
-        <div className="order-1 flex items-center gap-1.5 sm:gap-2 min-w-0 justify-self-start px-1.5 sm:px-2.5 py-1 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/65 shrink-0">
-          <div className="flex items-center gap-1 sm:gap-1.5" dir="ltr">
+        <div className="order-1 flex items-center gap-1.5 sm:gap-2 min-w-0 justify-self-start px-1.5 sm:px-2.5 py-1 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/65">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0" dir="ltr">
             <span
               data-testid="audition-timecode-hud"
               className="avp-bidi-num text-[11px] sm:text-[12.5px] font-semibold text-[var(--avp-text)] sm:min-w-[72px]"
@@ -171,11 +171,11 @@ export const AuditionTransportBar: React.FC<AuditionTransportBarProps> = ({
             </span>
           </div>
 
-          <span className="w-px h-3.5 bg-[var(--avp-border)] hidden md:block" aria-hidden="true" />
+          <span className="w-px h-3.5 bg-[var(--avp-border)] hidden lg:block" aria-hidden="true" />
 
           <span
             data-testid="transport-status-badge"
-            className={`hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
+            className={`hidden lg:inline-flex items-center gap-1.5 text-[11px] font-medium whitespace-nowrap ${
               isPreviewMode
                 ? 'text-[var(--avp-warning-text)]'
                 : isPlaying
@@ -409,7 +409,7 @@ export const AuditionTransportBar: React.FC<AuditionTransportBarProps> = ({
             className={`avp-btn min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 sm:avp-btn-sm px-1.5 sm:px-2 ms-0.5 ${loopSelection ? 'avp-btn-tonal' : 'avp-btn-ghost'}`}
           >
             <Repeat className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span className="hidden md:inline">{isFa ? 'تکرار' : 'Loop'}</span>
+            <span className="hidden lg:inline">{isFa ? 'تکرار' : 'Loop'}</span>
           </button>
         </div>
 

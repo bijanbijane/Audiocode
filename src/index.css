@@ -177,6 +177,7 @@
     --avp-shadow-xs: 0 1px 1px rgba(15, 23, 42, 0.04);
     --avp-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
     --avp-shadow-md: 0 8px 24px rgba(15, 23, 42, 0.10);
+    --avp-shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.14);
 
     /* --- 7. Layout, Spacing, Control Heights, Hit Targets & Radii --- */
     --avp-header-h: 48px;
@@ -185,7 +186,7 @@
     --avp-rail-dsp-w: 264px;
     --avp-rail-collapsed-w: 48px;
     --avp-inspector-w: 348px;
-    --avp-track-header-w: 120px;
+    --avp-track-header-w: 152px;
 
     --avp-space-1: 4px;
     --avp-space-2: 8px;
@@ -289,6 +290,7 @@
     --avp-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
     --avp-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.30);
     --avp-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+    --avp-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.56);
   }
 
   html[data-density="compact"] {

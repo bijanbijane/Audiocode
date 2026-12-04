@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fa" dir="rtl" class="dark" data-theme="dark">
+<html lang="fa" dir="rtl" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,7 +9,7 @@
     <meta property="og:description" content="استودیوی هوشمند و محلی تدوین گفتار فارسی با همگام‌سازی متن و صوت، پیشنهادهای هوشمند بازبینی و خروجی غیرمخرب استاندارد" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#101720" />
+    <meta name="theme-color" content="#FAFBFC" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -22,11 +22,11 @@
         try {
           var stored = window.localStorage.getItem('avapardaz_theme_v1');
           var isDark =
-            stored === 'light'
-              ? false
+            stored === 'dark'
+              ? true
               : stored === 'system'
                 ? Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-                : true;
+                : false;
           var root = document.documentElement;
           if (isDark) {
             root.classList.add('dark');
@@ -40,13 +40,13 @@
             if (lightMeta) lightMeta.setAttribute('content', '#FAFBFC');
           }
         } catch (e) {
-          document.documentElement.classList.add('dark');
-          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.classList.remove('dark');
+          document.documentElement.dataset.theme = 'light';
         }
       })();
     </script>
   </head>
-  <body class="bg-[var(--avp-bg)] text-[var(--avp-text)] antialiased selection:bg-[#16816F]/20 selection:text-[#172029] dark:selection:bg-[#43C7A7]/25 dark:selection:text-[#EDF2F5]">
+  <body class="bg-[var(--avp-bg)] text-[var(--avp-text)] antialiased selection:bg-[var(--avp-brand)]/20 selection:text-[var(--avp-text)]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

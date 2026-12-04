@@ -1,3 +1,5 @@
+import type { StudioWorkspaceTab } from '../utils/studioRouter';
+
 export const DESKTOP_EXPANDED_RAIL_MIN_WIDTH = 1280;
 
 /**
@@ -18,7 +20,7 @@ export function shouldCollapseLeftRailByDefault(viewportWidth: number): boolean 
  */
 export function shouldShowStudioWorkbenchChrome(
   isLabMode: boolean,
-  activeTab: 'studio' | 'graph' | 'storage' | 'shahab',
+  activeTab: StudioWorkspaceTab,
 ): boolean {
   return !isLabMode || activeTab === 'studio';
 }

@@ -20,6 +20,7 @@ import { AccessibleModal } from './AccessibleModal';
 interface NewProjectModalProps {
   isOpen: boolean;
   locale: 'fa' | 'en';
+  initialFile?: File | null;
   onClose: () => void;
   onCreateProject: (params: {
     name: string;
@@ -31,6 +32,7 @@ interface NewProjectModalProps {
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   isOpen,
   locale,
+  initialFile = null,
   onClose,
   onCreateProject,
 }) => {
@@ -87,6 +89,13 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       }
     }
   };
+
+  useEffect(() => {
+    if (isOpen && initialFile) {
+      void inspectFile(initialFile);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialFile]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

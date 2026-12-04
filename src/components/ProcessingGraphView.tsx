@@ -1,5 +1,5 @@
 import React from 'react';
-import { GitMerge, Activity, CheckCircle2, AlertCircle } from 'lucide-react';
+import { GitMerge, Activity, CheckCircle2, AlertCircle, ArrowLeft, ArrowRight } from 'lucide-react';
 import { ProcessingGraphEdge, ProcessingNodeDescriptor } from '../contracts/v1_2';
 import { planProcessingGraphPdc } from '../engine/processingGraph';
 import { formatNumberForLocale } from '../utils/formatters';
@@ -31,6 +31,7 @@ export const ProcessingGraphView: React.FC<ProcessingGraphViewProps> = ({
   persianDigits = false,
 }) => {
   const isFa = locale === 'fa';
+  const FlowArrow = isFa ? ArrowLeft : ArrowRight;
   const fmt = (n: number | string) => formatNumberForLocale(n, { persianDigits });
   const pdcPlan = planProcessingGraphPdc(nodes, edges);
   const safeSampleRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48_000;
@@ -75,9 +76,11 @@ export const ProcessingGraphView: React.FC<ProcessingGraphViewProps> = ({
           <div className="text-xs text-[var(--avp-text-secondary)]">
             {isFa ? 'تأخیر کل گراف (Total PDC)' : 'Total Graph PDC'}
           </div>
-          <div dir="ltr" className="mt-1.5 text-base font-semibold font-mono text-[var(--avp-text)] text-start">
-            {fmt(pdcPlan.totalGraphLatencySamples)} samples{' '}
-            <span className="text-xs text-[var(--avp-text-muted)]">
+          <div className="mt-1.5 text-base font-semibold font-mono text-[var(--avp-text)]">
+            <span dir="ltr" className="inline-block">
+              {fmt(pdcPlan.totalGraphLatencySamples)} samples
+            </span>{' '}
+            <span dir="ltr" className="inline-block text-xs text-[var(--avp-text-muted)]">
               ({fmt(((pdcPlan.totalGraphLatencySamples / safeSampleRate) * 1000).toFixed(2))} ms)
             </span>
           </div>
@@ -87,9 +90,11 @@ export const ProcessingGraphView: React.FC<ProcessingGraphViewProps> = ({
           <div className="text-xs text-[var(--avp-text-secondary)]">
             {isFa ? 'بافر پیش‌تغذیه (Pre-Roll Priming)' : 'Pre-Roll Priming Buffer'}
           </div>
-          <div dir="ltr" className="mt-1.5 text-base font-semibold font-mono text-[var(--avp-warning-text)] text-start">
-            {fmt(pdcPlan.totalPreRollSamples)} samples{' '}
-            <span className="text-xs text-[var(--avp-text-muted)]">
+          <div className="mt-1.5 text-base font-semibold font-mono text-[var(--avp-warning-text)]">
+            <span dir="ltr" className="inline-block">
+              {fmt(pdcPlan.totalPreRollSamples)} samples
+            </span>{' '}
+            <span dir="ltr" className="inline-block text-xs text-[var(--avp-text-muted)]">
               ({fmt(((pdcPlan.totalPreRollSamples / safeSampleRate) * 1000).toFixed(0))} ms)
             </span>
           </div>
@@ -99,11 +104,98 @@ export const ProcessingGraphView: React.FC<ProcessingGraphViewProps> = ({
           <div className="text-xs text-[var(--avp-text-secondary)]">
             {isFa ? 'تضعیف Aliasing مسیر ۱۶kHz' : '16kHz Anti-Aliasing Attenuation'}
           </div>
-          <div dir="ltr" className="mt-1.5 text-base font-semibold font-mono text-[var(--avp-accent-text)] text-start">
-            -{fmt(resamplerStats.aliasingAttenuationDb)} dB
+          <div className="mt-1.5 text-base font-semibold font-mono text-[var(--avp-accent-text)]">
+            <span dir="ltr" className="inline-block">-{fmt(resamplerStats.aliasingAttenuationDb)} dB</span>
           </div>
         </div>
       </div>
+
+      {/* Visual Interactive DAG Signal Flow */}
+      <section
+        aria-label={isFa ? 'نمودار زنجیره پردازش صوت' : 'Visual Audio Signal Processing DAG'}
+        className="border border-[var(--avp-border)] bg-[var(--avp-surface)] rounded-xl p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[var(--avp-text)]">
+            {isFa ? 'نمای شماتیک زنجیره پردازش (Live DAG Flow)' : 'Visual Signal Chain (Live DAG Flow)'}
+          </h2>
+          <span className="text-[11px] text-[var(--avp-text-muted)]">
+            {isFa
+              ? 'کلیک روی هر گره پردازشی برای تغییر وضعیت Bypass و بازمحاسبه تأخیر'
+              : 'Click a DSP node card to toggle Bypass and recalculate delay compensation'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 py-2 overflow-x-auto">
+          {nodes.map((node, idx) => {
+            const isFixed = node.kind === 'source' || node.kind === 'limiter';
+            const cardCls = `min-w-[148px] flex-1 rounded-xl border p-3 text-start transition-colors ${
+              node.bypassed
+                ? 'border-dashed border-[var(--avp-border)] bg-[var(--avp-bg-subtle)] opacity-65'
+                : isFixed
+                  ? 'border-[var(--avp-success)]/45 bg-[var(--avp-success-soft)]/50'
+                  : 'border-[var(--avp-brand)]/45 bg-[var(--avp-surface-shell)] hover:border-[var(--avp-brand)]'
+            }`;
+
+            const body = (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono uppercase text-[var(--avp-text-muted)]">
+                    {node.kind}
+                  </span>
+                  <span
+                    dir="ltr"
+                    className={`text-[11px] font-mono font-semibold ${
+                      node.bypassed ? 'text-[var(--avp-text-muted)]' : 'text-[var(--avp-accent-text)]'
+                    }`}
+                  >
+                    {fmt(node.bypassed ? 0 : node.latencySamples)} smp
+                  </span>
+                </div>
+                <div className="text-xs font-bold text-[var(--avp-text)] truncate">
+                  {isFa ? node.labelFa : node.id}
+                </div>
+                <div className="text-[11px] font-medium text-[var(--avp-text-secondary)]">
+                  {isFixed
+                    ? isFa
+                      ? 'ثابت در مسیر باس'
+                      : 'Fixed Bus Node'
+                    : node.bypassed
+                      ? isFa
+                        ? 'Bypass (غیرفعال)'
+                        : 'Bypassed'
+                      : isFa
+                        ? 'فعال در زنجیره'
+                        : 'Active in Chain'}
+                </div>
+              </div>
+            );
+
+            return (
+              <React.Fragment key={node.id}>
+                {isFixed ? (
+                  <div className={cardCls}>{body}</div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`dag-node-${node.id}`}
+                    onClick={() => onToggleNodeBypass(node.id)}
+                    className={`${cardCls} cursor-pointer`}
+                  >
+                    {body}
+                  </button>
+                )}
+                {idx < nodes.length - 1 && (
+                  <FlowArrow
+                    className="w-4 h-4 text-[var(--avp-text-muted)] shrink-0 hidden sm:block"
+                    aria-hidden="true"
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Interactive Processing Graph & Automatic PDC Table */}
       <section className="border border-[var(--avp-border)] bg-[var(--avp-surface)] rounded-xl overflow-hidden">
@@ -112,8 +204,8 @@ export const ProcessingGraphView: React.FC<ProcessingGraphViewProps> = ({
             <GitMerge className="w-4 h-4 text-[var(--avp-accent-text)]" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-[var(--avp-text)]">
               {isFa
-                ? 'گراف پردازش موازی، جبران تأخیر خودکار (PDC) و Pre-Roll'
-                : 'Parallel Processing Graph, Automatic PDC & Pre-Roll'}
+                ? 'جدول جبران تأخیر خودکار (PDC) و بافرها'
+                : 'Automatic PDC & Pre-Roll Breakdown Table'}
             </h2>
           </div>
           <span className="text-xs text-[var(--avp-text-secondary)]">

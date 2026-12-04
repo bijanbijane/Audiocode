@@ -79,6 +79,7 @@ interface DeveloperPlatformPortalModalProps {
   isOpen: boolean;
   onClose: () => void;
   locale?: 'fa' | 'en';
+  embedded?: boolean;
 }
 
 /**
@@ -122,6 +123,7 @@ export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModal
   isOpen,
   onClose,
   locale = 'fa',
+  embedded = false,
 }) => {
   const isFa = locale === 'fa';
   // Strictly in-memory admin control-plane Bearer token — NEVER persisted to storage/URL/logs
@@ -161,7 +163,7 @@ export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModal
 
   // Wipe all sensitive tokens from React state immediately on close or unmount
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen && !embedded) {
       setAdminBearerToken('');
       setIssuedSecretOnce(null);
       setWebhookSigningSecretOnce(null);
@@ -173,7 +175,7 @@ export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModal
       setIssuedSecretOnce(null);
       setWebhookSigningSecretOnce(null);
     };
-  }, [isOpen]);
+  }, [isOpen, embedded]);
 
   const handleClosePortal = useCallback(() => {
     setAdminBearerToken('');
@@ -702,26 +704,32 @@ print(result["text"], result["usage"])`;
     { id: 'enterprise_regions', label: isFa ? 'منطقه داده، RBAC و حسابرسی' : 'Residency, RBAC & Audit', icon: Globe2 },
   ];
 
-  return (
-    <AccessibleModal
-      isOpen={isOpen}
-      onClose={handleClosePortal}
-      dir={isFa ? 'rtl' : 'ltr'}
-      labelledBy="dev-platform-portal-title"
-      dataTestId="developer-platform-portal-modal"
-      panelClassName="w-full max-w-6xl"
-    >
-      <div className="w-full max-h-[92vh] bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-2xl shadow-[var(--avp-shadow-md)] flex flex-col overflow-hidden text-[var(--avp-text)]">
+  const content = (
+      <div
+        dir={isFa ? 'rtl' : 'ltr'}
+        data-testid={embedded ? 'developer-platform-portal-page' : undefined}
+        className={`w-full bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-2xl flex flex-col overflow-hidden text-[var(--avp-text)] ${
+          embedded ? 'shadow-[var(--avp-shadow-xs)]' : 'max-h-[92vh] shadow-[var(--avp-shadow-md)]'
+        }`}
+      >
         {/* Header */}
         <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
           <div className="flex items-center gap-3">
             <Terminal className="w-5 h-5 text-[var(--avp-brand)] shrink-0" aria-hidden="true" />
             <div>
-              <h2 id="dev-platform-portal-title" className="text-sm sm:text-base font-bold text-[var(--avp-text)]">
-                {isFa
-                  ? 'پورتال توسعه‌دهندگان و اکوسیستم تجاری ASR'
-                  : 'Developer Platform Portal & Commercial ASR Sandbox'}
-              </h2>
+              {embedded ? (
+                <h1 id="dev-platform-portal-title" className="text-sm sm:text-base font-bold text-[var(--avp-text)]">
+                  {isFa
+                    ? 'پورتال توسعه‌دهندگان و اکوسیستم تجاری ASR'
+                    : 'Developer Platform Portal & Commercial ASR Sandbox'}
+                </h1>
+              ) : (
+                <h2 id="dev-platform-portal-title" className="text-sm sm:text-base font-bold text-[var(--avp-text)]">
+                  {isFa
+                    ? 'پورتال توسعه‌دهندگان و اکوسیستم تجاری ASR'
+                    : 'Developer Platform Portal & Commercial ASR Sandbox'}
+                </h2>
+              )}
               <p className="text-xs text-[var(--avp-text-secondary)]">
                 {isFa
                   ? 'تفکیک کامل Control Plane از هسته علمی ASR · محاسبات مالی Integer (USD Cents) · وضعیت: '
@@ -740,14 +748,16 @@ print(result["text"], result["usage"])`;
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
-            <button
-              type="button"
-              onClick={handleClosePortal}
-              aria-label={isFa ? 'بستن پورتال توسعه‌دهندگان' : 'Close developer platform portal'}
-              className="avp-touch-icon sm:w-8 sm:h-8 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] inline-flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={handleClosePortal}
+                aria-label={isFa ? 'بستن پورتال توسعه‌دهندگان' : 'Close developer platform portal'}
+                className="avp-touch-icon sm:w-8 sm:h-8 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </header>
 
@@ -825,7 +835,7 @@ print(result["text"], result["usage"])`;
                 }}
                 className={`min-h-[44px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer border transition-colors ${
                   active
-                    ? 'bg-[var(--avp-brand)] text-white border-[var(--avp-brand)] font-semibold'
+                    ? 'bg-[var(--avp-brand)] text-[var(--avp-on-brand)] border-[var(--avp-brand)] font-semibold'
                     : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)] border-[var(--avp-border)]'
                 }`}
               >
@@ -1602,6 +1612,22 @@ print(result["text"], result["usage"])`;
           )}
         </div>
       </div>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
+  return (
+    <AccessibleModal
+      isOpen={isOpen}
+      onClose={handleClosePortal}
+      dir={isFa ? 'rtl' : 'ltr'}
+      labelledBy="dev-platform-portal-title"
+      dataTestId="developer-platform-portal-modal"
+      panelClassName="w-full max-w-6xl"
+    >
+      {content}
     </AccessibleModal>
   );
 };

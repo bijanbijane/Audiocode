@@ -21,11 +21,10 @@ import type { AuditionDockTabId } from './components/AuditionSideDock';
 import { AuditionTransportBar, WaveformSelectionState } from './components/AuditionTransportBar';
 import {
   formatAsrShortStatus,
+  ReliabilityFailureBanner,
   StudioWorkflowStepId,
-  WorkflowStageBar,
-} from './components/WorkflowStageBar';
+} from './components/ReliabilityFailureBanner';
 import { ProjectsHubView } from './components/ProjectsHubView';
-import { PlatformAccountMenu } from './platform/PlatformAccountMenu';
 import {
   applyAccessibilityAttributesToDocument,
   applyThemeToDocument,
@@ -342,6 +341,7 @@ export default function App() {
   const [hubError, setHubError] = useState<string | null>(null);
   const [hubCorruptedCount, setHubCorruptedCount] = useState<number>(0);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [droppedProjectFile, setDroppedProjectFile] = useState<File | null>(null);
   const [activeWorkflowStep, setActiveWorkflowStep] = useState<StudioWorkflowStepId>('review');
   const [customMarkers, setCustomMarkers] = useState<Array<{ id: string; label: string; startSec: number }>>([]);
   const [mobileStudioPane, setMobileStudioPane] = useState<'center' | 'suggestions' | 'files'>('center');
@@ -390,10 +390,7 @@ export default function App() {
   const [renderModalOpen, setRenderModalOpen] = useState(false);
   const [lifecycleModalOpen, setLifecycleModalOpen] = useState(false);
   const [lifecycleInitialTab, setLifecycleInitialTab] = useState<LifecycleModalTab>('health');
-  const [asrLabOpen, setAsrLabOpen] = useState(false);
-  const [securityOpen, setSecurityOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
-  const [devPortalOpen, setDevPortalOpen] = useState(false);
   const [isTestingLru, setIsTestingLru] = useState(false);
 
   // Mission 07/09/10/Unified Processing state controllers (Light-First default!)
@@ -5357,10 +5354,7 @@ export default function App() {
       settingsModalOpen ||
       newProjectModalOpen ||
       lifecycleModalOpen ||
-      asrLabOpen ||
-      securityOpen ||
-      shortcutsModalOpen ||
-      devPortalOpen;
+      shortcutsModalOpen;
 
     if (
       !hasOpenModal &&
@@ -5537,12 +5531,12 @@ export default function App() {
       setAppView('studio');
       setActiveTab(target);
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: target });
-    } else if (target === 'asr-lab') {
-      setAsrLabOpen(true);
-    } else if (target === 'security') {
-      setSecurityOpen(true);
-    } else if (target === 'dev-portal') {
-      setDevPortalOpen(true);
+    } else if (target === 'asr-lab' || target === 'security' || target === 'dev-portal') {
+      const mappedTab: WorkspaceTab =
+        target === 'asr-lab' ? 'research' : target === 'security' ? 'security' : 'portal';
+      setAppView('studio');
+      setActiveTab(mappedTab);
+      navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: mappedTab });
     }
   };
 
@@ -5555,7 +5549,6 @@ export default function App() {
           : 'min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[var(--avp-bg)] text-[var(--avp-text)] overflow-x-hidden'
       }
     >
-      <PlatformAccountMenu locale={currentLocale} />
       {appView === 'projects' ? (
         <ProjectsHubView
           locale={currentLocale}
@@ -5566,7 +5559,14 @@ export default function App() {
           errorMessage={hubError}
           corruptedCount={hubCorruptedCount}
           onRetryLoad={() => void refreshProjectsHub()}
-          onOpenNewProjectModal={() => setNewProjectModalOpen(true)}
+          onOpenNewProjectModal={() => {
+            setDroppedProjectFile(null);
+            setNewProjectModalOpen(true);
+          }}
+          onDropCreateProject={(file) => {
+            setDroppedProjectFile(file);
+            setNewProjectModalOpen(true);
+          }}
           onOpenProject={(id) => void handleOpenHubProject(id)}
           onOpenSampleStudio={handleOpenSampleStudio}
           onRenameProject={handleRenameHubProject}
@@ -5626,12 +5626,6 @@ export default function App() {
               setSettingsModalOpen(true);
             }}
             onOpenShortcuts={() => setShortcutsModalOpen(true)}
-            onOpenLabModal={(target) => {
-              if (!isLabMode) return;
-              if (target === 'asr-lab') setAsrLabOpen(true);
-              else if (target === 'security') setSecurityOpen(true);
-              else if (target === 'dev-portal') setDevPortalOpen(true);
-            }}
             onOpenLifecycleModal={(tab) => {
               setLifecycleInitialTab(tab ?? 'health');
               setLifecycleModalOpen(true);
@@ -5659,7 +5653,7 @@ export default function App() {
 
           {/* 2. Honest User-Facing Failure Banner (only when an actual reliability failure occurred) */}
           {showStudioChrome && (
-            <WorkflowStageBar
+            <ReliabilityFailureBanner
               workflowState={workflowState}
               cloudAsrConfigured={cloudAsrConfigured}
               activeFailure={activeFailure}
@@ -5983,6 +5977,25 @@ export default function App() {
                   isTestingLru={isTestingLru}
                   onRunBrokerConcurrencyTest={handleRunBrokerConcurrencyTest}
                   onSimulateLruCacheFill={handleSimulateLruCacheFill}
+                  researchLabProps={{
+                    studioPcm:
+                      project.pcmSources[
+                        tracks[0]?.clips[0]?.assetId ?? Object.keys(project.pcmSources)[0]
+                      ] ?? null,
+                    studioSampleRate: project.sampleRate,
+                    referenceTranscript: tokens.map((t) => t.displayText).join(' '),
+                    modelManager: modelManagerRef.current,
+                    locale: currentLocale,
+                    persianDigits: globalSettings.language.persianDigits,
+                  }}
+                  onNavigateStudio={() => {
+                    setActiveTab('studio');
+                    navigateRoute({
+                      appView: 'studio',
+                      projectId: activePersistedProjectId,
+                      activeTab: 'studio',
+                    });
+                  }}
                   locale={currentLocale}
                   persianDigits={globalSettings.language.persianDigits}
                 />
@@ -6037,7 +6050,6 @@ export default function App() {
       {/* Unified Modals Host across Projects Hub & Studio */}
       <StudioModalsHost
         appView={appView}
-        isLabMode={isLabMode}
         locale={currentLocale}
         persianDigits={globalSettings.language.persianDigits}
         renderExportProps={
@@ -6070,45 +6082,14 @@ export default function App() {
               }
             : undefined
         }
-        asrResearchLabProps={
-          appView === 'studio' && isLabMode
-            ? {
-                isOpen: asrLabOpen,
-                onClose: () => setAsrLabOpen(false),
-                studioPcm:
-                  project.pcmSources[tracks[0]?.clips[0]?.assetId ?? Object.keys(project.pcmSources)[0]] ??
-                  null,
-                studioSampleRate: project.sampleRate,
-                referenceTranscript: tokens.map((t) => t.displayText).join(' '),
-                modelManager: modelManagerRef.current,
-                locale: currentLocale,
-                persianDigits: globalSettings.language.persianDigits,
-              }
-            : undefined
-        }
-        speechSecurityProps={
-          appView === 'studio' && isLabMode
-            ? {
-                isOpen: securityOpen,
-                onClose: () => setSecurityOpen(false),
-                locale: currentLocale,
-                persianDigits: globalSettings.language.persianDigits,
-              }
-            : undefined
-        }
-        developerPortalProps={
-          appView === 'studio' && isLabMode
-            ? {
-                isOpen: devPortalOpen,
-                onClose: () => setDevPortalOpen(false),
-                locale: currentLocale,
-              }
-            : undefined
-        }
         newProjectProps={{
           isOpen: newProjectModalOpen,
           locale: currentLocale,
-          onClose: () => setNewProjectModalOpen(false),
+          initialFile: droppedProjectFile,
+          onClose: () => {
+            setNewProjectModalOpen(false);
+            setDroppedProjectFile(null);
+          },
           onCreateProject: handleCreateHubProject,
         }}
         settingsProps={{
