@@ -77,6 +77,9 @@ test('computeRulerTicks generates studio mm:ss labels with collision-free spacin
   assert.equal(formatRulerTimeLabel(0, false), '0:00');
   assert.equal(formatRulerTimeLabel(65.4, true), '1:05.4');
   assert.equal(formatRulerTimeLabel(3661, false), '1:01:01');
+  assert.equal(formatRulerTimeLabel(65.4, true, true), '۱:۰۵.۴');
+  const persianTicks = computeRulerTicks(0, 12, 560, 64, true);
+  assert.equal(persianTicks[0]?.label, '۰:۰۰');
 
   const ticks = computeRulerTicks(0, 12, 560, 64);
   assert.ok(ticks.length >= 4 && ticks.length <= 9);

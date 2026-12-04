@@ -1,13 +1,13 @@
-import { deterministicHexHash } from '../../ai-engine/edit-decision/EditProvenance';
-import type { PersianWordToken } from '../../contracts/v1_2';
+import type { FlickRange, PersianWordToken } from '../../contracts/v1_2';
+import { buildWordDeletionProjection } from './WordDeletionProjection';
+import { createWordDeletionSnapshot, validateWordDeletionSnapshot } from './WordDeletionSnapshot';
+import type { WordDeletionSnapshot } from './WordDeletionSnapshot';
 import {
-  createWordDeletionSnapshot,
-  type WordDeletionSnapshot,
-} from './WordDeletionSnapshot';
-import type {
-  WordDeletionDecision,
-  WordDeletionOperationError,
-  WordDeletionProjection,
+  createDecisionId,
+  WordDeletionDomainError,
+  type WordDeletionDecision,
+  type WordDeletionQualityAssessment,
+  type WordDeletionVirtualProjection,
 } from './WordDeletionTypes';
 
 export interface WordDeletionServiceOptions {
@@ -15,206 +15,366 @@ export interface WordDeletionServiceOptions {
   readonly sourceAssetId: string;
   readonly sourceAudioHash: string;
   readonly transcriptRevision: string;
-  readonly timelineRevision?: number;
+  readonly timelineRevision: number;
   readonly initialDecisions?: readonly WordDeletionDecision[];
+  readonly nowMs?: () => number;
 }
 
-export type WordDeletionActionResult =
+export type WordDeletionOperationResult =
   | { readonly ok: true; readonly snapshot: WordDeletionSnapshot }
-  | { readonly ok: false; readonly error: WordDeletionOperationError };
+  | { readonly ok: false; readonly error: WordDeletionDomainError };
 
 export class WordDeletionService {
-  private readonly projectId: string;
-  private readonly sourceAssetId: string;
-  private readonly sourceAudioHash: string;
-  private readonly transcriptRevision: string;
-  private revision: number;
-  private restorationHistoryRevision = 0;
-  private decisions: WordDeletionDecision[];
-  private undoStack: WordDeletionDecision[][] = [];
-  private redoStack: WordDeletionDecision[][] = [];
+  private decisions: readonly WordDeletionDecision[];
+  private timelineRevision: number;
+  private deletionDecisionRevision: number;
+  private restorationHistoryRevision: number;
+  private qualityAssessmentRevision: number;
+  private readonly undoStack: WordDeletionDecision[][] = [];
+  private readonly redoStack: WordDeletionDecision[][] = [];
 
-  constructor(options: WordDeletionServiceOptions) {
-    this.projectId = options.projectId;
-    this.sourceAssetId = options.sourceAssetId;
-    this.sourceAudioHash = options.sourceAudioHash;
-    this.transcriptRevision = options.transcriptRevision;
-    this.revision = options.timelineRevision ?? 0;
-    this.decisions = options.initialDecisions ? [...options.initialDecisions] : [];
-  }
-
-  public getRevision(): number {
-    return this.revision;
+  constructor(
+    private readonly options: WordDeletionServiceOptions,
+  ) {
+    this.decisions = Object.freeze([...(options.initialDecisions ?? [])]);
+    this.timelineRevision = options.timelineRevision;
+    this.deletionDecisionRevision = options.initialDecisions?.reduce(
+      (max, decision) => Math.max(max, decision.decisionRevision),
+      0,
+    ) ?? 0;
+    this.restorationHistoryRevision = this.decisions.filter(
+      (decision) => decision.state === 'RESTORED',
+    ).length;
+    this.qualityAssessmentRevision = 0;
   }
 
   public getDecisions(): readonly WordDeletionDecision[] {
-    return [...this.decisions];
+    return this.decisions;
   }
 
-  public replaceDecisions(next: readonly WordDeletionDecision[]): void {
-    this.decisions = [...next];
+  public getRevision(): number {
+    return this.timelineRevision;
   }
 
-  private buildProjection(): WordDeletionProjection {
-    const deletedTokenIds = this.decisions
-      .filter((d) => d.state === 'ACTIVE')
-      .map((d) => d.originalTokenId);
-    return {
-      projectionRevision: this.revision,
-      transcriptRevision: this.transcriptRevision,
-      timelineRevision: this.revision,
-      segments: [],
-      deletedTokenIds,
-      projectionHash: deterministicHexHash(JSON.stringify(deletedTokenIds)),
-    };
+  public replaceDecisions(
+    decisions: readonly WordDeletionDecision[],
+  ): void {
+    this.decisions = Object.freeze(decisions.map((decision) =>
+      Object.freeze({ ...decision }),
+    ));
   }
 
-  public createSnapshot(_tokens: readonly PersianWordToken[]): WordDeletionSnapshot {
-    return createWordDeletionSnapshot({
-      projectId: this.projectId,
-      sourceAssetId: this.sourceAssetId,
-      sourceAudioHash: this.sourceAudioHash,
-      transcriptRevision: this.transcriptRevision,
-      timelineRevision: this.revision,
-      deletionDecisionRevision: this.revision,
-      restorationHistoryRevision: this.restorationHistoryRevision,
-      decisions: this.decisions,
-      projection: this.buildProjection(),
-    });
+  private validateRevision(expectedRevision?: number): void {
+    if (expectedRevision !== undefined && expectedRevision !== this.timelineRevision) {
+      throw new WordDeletionDomainError(
+        'STALE_REVISION',
+        'The requested edit revision does not match the current revision.',
+      );
+    }
+  }
+
+  private validateToken(
+    tokens: readonly PersianWordToken[],
+    tokenId: string,
+  ): PersianWordToken {
+    const token = tokens.find((candidate) => candidate.id === tokenId);
+    if (!token) throw new WordDeletionDomainError('UNKNOWN_TOKEN', 'Unknown transcript token.');
+    if (token.trackId.length === 0) {
+      throw new WordDeletionDomainError('INVALID_RANGE', 'Token track is invalid.');
+    }
+    if (
+      !Number.isSafeInteger(token.range.startFlicks) ||
+      !Number.isSafeInteger(token.range.endFlicks) ||
+      token.range.startFlicks < 0 ||
+      token.range.endFlicks <= token.range.startFlicks
+    ) {
+      throw new WordDeletionDomainError('INVALID_RANGE', 'Token has an invalid Flick range.');
+    }
+    return token;
+  }
+
+  private commit(next: readonly WordDeletionDecision[], previous: readonly WordDeletionDecision[]): void {
+    this.undoStack.push([...previous]);
+    if (this.undoStack.length > 100) this.undoStack.shift();
+    this.redoStack.length = 0;
+    this.decisions = Object.freeze(next.map((decision) => Object.freeze({ ...decision })));
+    this.timelineRevision++;
   }
 
   public deleteTokens(params: {
-    readonly tokens: readonly PersianWordToken[];
-    readonly tokenIds: readonly string[];
-    readonly expectedRevision?: number;
-  }): WordDeletionActionResult {
-    if (
-      params.expectedRevision !== undefined &&
-      params.expectedRevision !== this.revision
-    ) {
-      return {
-        ok: false,
-        error: { code: 'STALE_REVISION', message: 'Revision mismatch during word deletion.' },
-      };
-    }
-    const prev = this.decisions.map((d) => ({ ...d }));
-    const now = Date.now();
-    let changed = false;
-
-    for (const tokenId of params.tokenIds) {
-      const token = params.tokens.find((t) => t.id === tokenId);
-      if (!token) {
-        return {
-          ok: false,
-          error: { code: 'TOKEN_NOT_FOUND', message: `Token ${tokenId} not found.` },
-        };
+    tokens: readonly PersianWordToken[];
+    tokenIds: readonly string[];
+    expectedRevision?: number;
+  }): WordDeletionOperationResult {
+    try {
+      this.validateRevision(params.expectedRevision);
+      if (params.tokenIds.length === 0) {
+        throw new WordDeletionDomainError('INVALID_RANGE', 'Deletion batch is empty.');
       }
-      const existing = this.decisions.find((d) => d.originalTokenId === tokenId);
-      if (existing) {
-        if (existing.state === 'ACTIVE') continue;
-        this.decisions = this.decisions.map((d) =>
-          d.originalTokenId === tokenId
-            ? { ...d, state: 'ACTIVE', revision: this.revision + 1, updatedAtMs: now }
-            : d,
-        );
-        changed = true;
-      } else {
-        this.decisions.push({
-          decisionId: `wdd_${deterministicHexHash(`${this.projectId}:${tokenId}:${now}`).slice(0, 12)}`,
+      const unique = new Set(params.tokenIds);
+      if (unique.size !== params.tokenIds.length) {
+        throw new WordDeletionDomainError('DUPLICATE_DECISION', 'Duplicate token in deletion batch.');
+      }
+
+      const activeIds = new Set(
+        this.decisions
+          .filter((decision) => decision.state === 'ACTIVE')
+          .map((decision) => decision.originalTokenId),
+      );
+      const now = this.options.nowMs?.() ?? Date.now();
+      const next = [...this.decisions];
+
+      const validatedTokens = [...unique].map((tokenId) =>
+        this.validateToken(params.tokens, tokenId),
+      );
+
+      for (const tokenId of [...unique]) {
+        if (activeIds.has(tokenId)) {
+          throw new WordDeletionDomainError('DUPLICATE_DECISION', 'Token is already deleted.');
+        }
+        this.deletionDecisionRevision++;
+        const token = validatedTokens.find((candidate) => candidate.id === tokenId)!;
+        next.push(Object.freeze({
+          decisionId: createDecisionId({
+            projectId: this.options.projectId,
+            sourceAssetId: this.options.sourceAssetId,
+            tokenId,
+            transcriptRevision: this.options.transcriptRevision,
+            decisionRevision: this.deletionDecisionRevision,
+          }),
+          projectId: this.options.projectId,
+          sourceAssetId: this.options.sourceAssetId,
+          sourceAudioHash: this.options.sourceAudioHash,
           originalTokenId: token.id,
           trackId: token.trackId,
-          sourceRange: { ...token.range },
-          wordText: token.displayText || token.originalText,
+          decisionType: 'WORD_DELETION',
           state: 'ACTIVE',
-          revision: this.revision + 1,
           createdAtMs: now,
-          updatedAtMs: now,
-        });
-        changed = true;
+          decisionRevision: this.deletionDecisionRevision,
+          transcriptRevision: this.options.transcriptRevision,
+          sourceRange: Object.freeze({ ...token.range }),
+          quality: Object.freeze({
+            grade: 'UNASSESSED',
+            evidenceReferences: Object.freeze([]),
+            assessmentRevision: 0,
+            boundarySourceStartFlicks: null,
+            boundarySourceEndFlicks: null,
+            processingMethod: 'NOT_ASSESSED',
+            warnings: Object.freeze([]),
+            assessedAtMs: now,
+          }),
+        }));
       }
+      const previous = this.decisions;
+      this.commit(next, previous);
+      return { ok: true, snapshot: this.createSnapshot(params.tokens) };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof WordDeletionDomainError
+            ? error
+            : new WordDeletionDomainError('CORRUPT_RECORD', 'Unexpected deletion failure.'),
+      };
     }
-
-    if (changed) {
-      this.undoStack.push(prev);
-      this.redoStack = [];
-      this.revision += 1;
-    }
-
-    return { ok: true, snapshot: this.createSnapshot(params.tokens) };
   }
 
   public restoreTokens(params: {
-    readonly tokens: readonly PersianWordToken[];
-    readonly tokenIds: readonly string[];
-    readonly expectedRevision?: number;
-  }): WordDeletionActionResult {
-    if (
-      params.expectedRevision !== undefined &&
-      params.expectedRevision !== this.revision
-    ) {
-      return {
-        ok: false,
-        error: { code: 'STALE_REVISION', message: 'Revision mismatch during word restore.' },
-      };
-    }
-    const prev = this.decisions.map((d) => ({ ...d }));
-    const now = Date.now();
-    let changed = false;
-
-    for (const tokenId of params.tokenIds) {
-      const existing = this.decisions.find(
-        (d) => d.originalTokenId === tokenId && d.state === 'ACTIVE',
-      );
-      if (existing) {
-        this.decisions = this.decisions.map((d) =>
-          d.originalTokenId === tokenId
-            ? { ...d, state: 'RESTORED', revision: this.revision + 1, updatedAtMs: now }
-            : d,
-        );
-        changed = true;
+    tokens: readonly PersianWordToken[];
+    tokenIds: readonly string[];
+    expectedRevision?: number;
+  }): WordDeletionOperationResult {
+    try {
+      this.validateRevision(params.expectedRevision);
+      const unique = new Set(params.tokenIds);
+      if (unique.size !== params.tokenIds.length) {
+        throw new WordDeletionDomainError('DUPLICATE_DECISION', 'Duplicate token in restoration batch.');
       }
-    }
-
-    if (!changed) {
+      const validatedTokenIds = [...unique].map((tokenId) => {
+        this.validateToken(params.tokens, tokenId);
+        return tokenId;
+      });
+      const now = this.options.nowMs?.() ?? Date.now();
+      const next = this.decisions.map((decision) => ({ ...decision }));
+      for (const tokenId of validatedTokenIds) {
+        const activeIndex = next.findIndex(
+          (decision) =>
+            decision.originalTokenId === tokenId &&
+            decision.projectId === this.options.projectId &&
+            decision.sourceAssetId === this.options.sourceAssetId &&
+            decision.state === 'ACTIVE',
+        );
+        if (activeIndex < 0) {
+          throw new WordDeletionDomainError('INVALID_TRANSITION', 'Token is not deleted.');
+        }
+        const active = next[activeIndex];
+        this.restorationHistoryRevision++;
+        this.deletionDecisionRevision++;
+        next[activeIndex] = {
+          ...active,
+          state: 'RESTORED',
+          decisionRevision: this.decisionRevisionForRestore(active.decisionRevision),
+          restorationDecisionId: `restore_${this.deletionDecisionRevision}`,
+        };
+      }
+      const previous = this.decisions;
+      this.commit(next, previous);
+      return { ok: true, snapshot: this.createSnapshot(params.tokens) };
+    } catch (error) {
       return {
         ok: false,
-        error: { code: 'NOT_DELETED', message: 'No active deleted token to restore.' },
+        error:
+          error instanceof WordDeletionDomainError
+            ? error
+            : new WordDeletionDomainError('CORRUPT_RECORD', 'Unexpected restoration failure.'),
       };
     }
-
-    this.undoStack.push(prev);
-    this.redoStack = [];
-    this.revision += 1;
-    this.restorationHistoryRevision += 1;
-
-    return { ok: true, snapshot: this.createSnapshot(params.tokens) };
   }
 
-  public undo(tokens: readonly PersianWordToken[]): WordDeletionActionResult {
-    const prev = this.undoStack.pop();
-    if (!prev) {
+  private decisionRevisionForRestore(previousRevision: number): number {
+    return Math.max(previousRevision + 1, this.deletionDecisionRevision);
+  }
+
+  public buildProjection(
+    tokens: readonly PersianWordToken[],
+  ): WordDeletionVirtualProjection {
+    return buildWordDeletionProjection({
+      tokens,
+      decisions: this.decisions,
+      projectId: this.options.projectId,
+      sourceAssetId: this.options.sourceAssetId,
+      sourceAudioHash: this.options.sourceAudioHash,
+      transcriptRevision: this.options.transcriptRevision,
+      timelineRevision: this.timelineRevision,
+    });
+  }
+
+  public createSnapshot(
+    tokens: readonly PersianWordToken[],
+  ): WordDeletionSnapshot {
+    const projection = this.buildProjection(tokens);
+    const quality = this.decisions.map((decision) => decision.quality);
+    return createWordDeletionSnapshot({
+      projectId: this.options.projectId,
+      sourceAssetId: this.options.sourceAssetId,
+      sourceAudioHash: this.options.sourceAudioHash,
+      transcriptRevision: this.options.transcriptRevision,
+      timelineRevision: this.timelineRevision,
+      deletionDecisionRevision: this.deletionDecisionRevision,
+      restorationHistoryRevision: this.restorationHistoryRevision,
+      decisions: this.decisions,
+      projection,
+      qualityAssessments: quality,
+      qualityAssessmentRevision: this.qualityAssessmentRevision,
+      createdAtMs: this.options.nowMs?.() ?? Date.now(),
+    });
+  }
+
+  public validateSnapshot(snapshot: unknown): boolean {
+    return validateWordDeletionSnapshot(snapshot, {
+      sourceAudioHash: this.options.sourceAudioHash,
+      transcriptRevision: this.options.transcriptRevision,
+      timelineRevision: this.timelineRevision,
+    });
+  }
+
+  public assessQuality(params: {
+    tokens: readonly PersianWordToken[];
+    decisionId: string;
+    grade: 'UNASSESSED' | 'GOOD' | 'BEST_EFFORT' | 'FAILED';
+    evidenceReferences: readonly string[];
+    boundarySourceStartFlicks: number | null;
+    boundarySourceEndFlicks: number | null;
+    processingMethod: string;
+    warnings: readonly string[];
+  }): WordDeletionOperationResult {
+    try {
+      const grade: 'UNASSESSED' | 'GOOD' | 'BEST_EFFORT' | 'FAILED' = params.grade;
+      if (grade === 'GOOD' && params.evidenceReferences.length === 0) {
+        throw new WordDeletionDomainError(
+          'INVALID_TRANSITION',
+          'GOOD quality requires acoustic evidence references.',
+        );
+      }
+      const decisionIndex = this.decisions.findIndex(
+        (decision) => decision.decisionId === params.decisionId,
+      );
+      if (decisionIndex < 0) {
+        throw new WordDeletionDomainError('UNKNOWN_TOKEN', 'Unknown deletion decision.');
+      }
+      const now = this.options.nowMs?.() ?? Date.now();
+      this.qualityAssessmentRevision++;
+      const previous = this.decisions;
+      const next = this.decisions.map((decision, index) =>
+        index === decisionIndex
+          ? {
+              ...decision,
+              quality: {
+                grade,
+                evidenceReferences: Object.freeze([...params.evidenceReferences]),
+                assessmentRevision: this.qualityAssessmentRevision,
+                boundarySourceStartFlicks: params.boundarySourceStartFlicks,
+                boundarySourceEndFlicks: params.boundarySourceEndFlicks,
+                processingMethod: params.processingMethod,
+                warnings: Object.freeze([...params.warnings]),
+                assessedAtMs: now,
+              } as WordDeletionQualityAssessment,
+            }
+          : decision,
+      );
+      this.commit(next, previous);
+      return {
+        ok: true,
+        snapshot: this.createSnapshot(params.tokens),
+      };
+    } catch (error) {
       return {
         ok: false,
-        error: { code: 'INVALID_OPERATION', message: 'Nothing to undo.' },
+        error:
+          error instanceof WordDeletionDomainError
+            ? error
+            : new WordDeletionDomainError('CORRUPT_RECORD', 'Unexpected quality failure.'),
       };
     }
-    this.redoStack.push(this.decisions.map((d) => ({ ...d })));
-    this.decisions = prev;
-    this.revision += 1;
+  }
+
+  public undo(tokens: readonly PersianWordToken[]): WordDeletionOperationResult {
+    const previous = this.undoStack.pop();
+    if (!previous) {
+      return {
+        ok: false,
+        error: new WordDeletionDomainError('INVALID_TRANSITION', 'No deletion operation to undo.'),
+      };
+    }
+    this.redoStack.push([...this.decisions]);
+    this.decisions = Object.freeze(previous.map((decision) => Object.freeze({ ...decision })));
+    this.timelineRevision++;
     return { ok: true, snapshot: this.createSnapshot(tokens) };
   }
 
-  public redo(tokens: readonly PersianWordToken[]): WordDeletionActionResult {
+  public redo(tokens: readonly PersianWordToken[]): WordDeletionOperationResult {
     const next = this.redoStack.pop();
     if (!next) {
       return {
         ok: false,
-        error: { code: 'INVALID_OPERATION', message: 'Nothing to redo.' },
+        error: new WordDeletionDomainError('INVALID_TRANSITION', 'No deletion operation to redo.'),
       };
     }
-    this.undoStack.push(this.decisions.map((d) => ({ ...d })));
-    this.decisions = next;
-    this.revision += 1;
+    this.undoStack.push([...this.decisions]);
+    this.decisions = Object.freeze(next.map((decision) => Object.freeze({ ...decision })));
+    this.timelineRevision++;
     return { ok: true, snapshot: this.createSnapshot(tokens) };
+  }
+
+  public reconcileAgainstTranscript(
+    tokens: readonly PersianWordToken[],
+  ): void {
+    const tokenIds = new Set(tokens.map((token) => token.id));
+    if (this.decisions.some((decision) => !tokenIds.has(decision.originalTokenId))) {
+      throw new WordDeletionDomainError(
+        'UNKNOWN_TOKEN',
+        'Deletion decisions contain tokens absent from the transcript revision.',
+      );
+    }
   }
 }

@@ -1,96 +1,273 @@
 import { SampleRate } from '../contracts/timebase.contract';
-import { ExportValidationReport } from '../contracts/v1_2';
+import { ProjectVersionMatrix } from '../contracts/project-schema.contract';
 
-export type { ExportValidationReport };
+export const EXPORT_DURATION_TOLERANCE_SECONDS = 0.002;
+export const EXPORT_CLIPPING_THRESHOLD = 0.9999;
+export const EXPORT_BOUNDARY_CLICK_THRESHOLD = 0.05;
 
 export interface RenderManifest {
   readonly manifestId: string;
-  readonly graphCacheKey: string;
   readonly projectRevision: number;
-  readonly versions: {
-    readonly projectSchemaVersion: number | string;
-    readonly audioEngineVersion: string;
-    readonly activeModelBundleVersion: string;
-  };
-  readonly sampleRate: SampleRate;
+  readonly versions: ProjectVersionMatrix;
+  readonly inputAssetContentHashes: string[];
+  readonly graphCacheKey: string;
+  readonly exportSampleRate: SampleRate;
+  readonly exportChannelCount: number;
+  readonly renderedAtIso: string;
+}
+
+export interface ExportValidationReport {
+  readonly passed: boolean;
+  readonly structurallyValid: boolean;
+  readonly expectedDurationSeconds: number;
+  readonly actualDurationSeconds: number;
   readonly channelCount: number;
-  readonly totalSamples: number;
-  readonly durationSeconds: number;
-  readonly truePeakDbfs: number;
-  readonly integratedLufs: number | null;
-  readonly sha256Hex?: string;
-  readonly createdAtMs: number;
+  readonly frameCount: number;
+  readonly maxSamplePeakDb: number;
+  readonly clippedSamplesCount: number;
+  readonly invalidSamplesCount: number;
+  readonly hasStartOrEndClickRisk: boolean;
+  readonly errors: string[];
 }
 
 export class ExportValidator {
+  /**
+   * Fail-safe, non-mutating PCM export validator.
+   * Validates structure, numeric parameters, every sample across all channels (O(1) extra memory),
+   * duration tolerance, clipping threshold, and boundary click risk.
+   */
   public static validateRenderedPcm(
-    renderedChannels: readonly Float32Array[],
+    channels: readonly Float32Array[],
     sampleRate: SampleRate,
     expectedDurationSeconds: number,
   ): ExportValidationReport {
-    if (renderedChannels.length === 0 || !Number.isFinite(sampleRate) || sampleRate <= 0) {
+    const errors: string[] = [];
+
+    const validSampleRate =
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0;
+    if (!validSampleRate) {
+      errors.push(
+        `EXPORT_INVALID_SAMPLE_RATE: نرخ نمونه‌برداری (${String(sampleRate)}) باید عددی متناهی و مثبت باشد.`,
+      );
+    }
+
+    const validExpectedDuration =
+      typeof expectedDurationSeconds === 'number' &&
+      Number.isFinite(expectedDurationSeconds) &&
+      expectedDurationSeconds >= 0;
+    if (!validExpectedDuration) {
+      errors.push(
+        `EXPORT_INVALID_EXPECTED_DURATION: مدت زمان موردانتظار (${String(expectedDurationSeconds)}) باید عددی متناهی و نامنفی باشد.`,
+      );
+    }
+
+    if (!Array.isArray(channels)) {
+      errors.push(
+        'EXPORT_INVALID_CHANNEL_ARRAY: ساختار کانال‌های خروجی معتبر نیست و باید آرایه‌ای از Float32Array باشد.',
+      );
       return {
-        readable: false,
-        structurallyValid: false,
-        invalidSampleCount: 0,
-        durationSeconds: 0,
-        channelCount: renderedChannels.length,
-        sampleRate: Number.isFinite(sampleRate) ? sampleRate : 0,
-        bitDepth: 16,
-        clippedSampleCount: 0,
-        truePeakDbfs: -Infinity,
-        integratedLufs: -120,
-        headTailFadeValid: false,
         passed: false,
-        fileSizeBytes: 0,
+        structurallyValid: false,
+        expectedDurationSeconds,
+        actualDurationSeconds: 0,
+        channelCount: 0,
+        frameCount: 0,
+        maxSamplePeakDb: -Infinity,
+        clippedSamplesCount: 0,
+        invalidSamplesCount: 0,
+        hasStartOrEndClickRisk: false,
+        errors,
       };
     }
 
-    const sampleCount = renderedChannels[0].length;
-    let clippedSampleCount = 0;
-    let invalidSampleCount = 0;
-    let maxAbs = 0;
-    let sumSq = 0;
-    let totalCount = 0;
+    const channelCount = channels.length;
+    if (channelCount === 0) {
+      errors.push('EXPORT_EMPTY_BUFFER: بافر خروجی خالی است (هیچ کانالی وجود ندارد).');
+      return {
+        passed: false,
+        structurallyValid: false,
+        expectedDurationSeconds,
+        actualDurationSeconds: 0,
+        channelCount: 0,
+        frameCount: 0,
+        maxSamplePeakDb: -Infinity,
+        clippedSamplesCount: 0,
+        invalidSamplesCount: 0,
+        hasStartOrEndClickRisk: false,
+        errors,
+      };
+    }
 
-    for (const ch of renderedChannels) {
-      for (let i = 0; i < ch.length; i++) {
-        const s = ch[i];
-        if (!Number.isFinite(s)) {
-          invalidSampleCount += 1;
-          continue;
-        }
-        const abs = Math.abs(s);
-        if (abs > maxAbs) maxAbs = abs;
-        if (abs > 1.0) clippedSampleCount += 1;
-        sumSq += s * s;
-        totalCount += 1;
+    let allValidFloat32 = true;
+    for (let c = 0; c < channelCount; c++) {
+      if (!(channels[c] instanceof Float32Array)) {
+        allValidFloat32 = false;
+        errors.push(
+          `EXPORT_INVALID_CHANNEL_TYPE: کانال شماره ${c} از نوع معتبر Float32Array نیست.`,
+        );
       }
     }
 
-    const durationSeconds = sampleCount / sampleRate;
-    const truePeakDbfs = maxAbs > 0 ? 20 * Math.log10(maxAbs) : -120;
-    const meanSq = totalCount > 0 ? sumSq / totalCount : 0;
-    const integratedLufs = meanSq > 0 ? Number((-0.691 + 10 * Math.log10(meanSq)).toFixed(2)) : -120;
-    const durationOk =
-      !Number.isFinite(expectedDurationSeconds) ||
-      expectedDurationSeconds <= 0 ||
-      Math.abs(durationSeconds - expectedDurationSeconds) <= 0.05;
+    if (!allValidFloat32) {
+      return {
+        passed: false,
+        structurallyValid: false,
+        expectedDurationSeconds,
+        actualDurationSeconds: 0,
+        channelCount,
+        frameCount: 0,
+        maxSamplePeakDb: -Infinity,
+        clippedSamplesCount: 0,
+        invalidSamplesCount: 0,
+        hasStartOrEndClickRisk: false,
+        errors,
+      };
+    }
+
+    const firstChannelLength = channels[0].length;
+    let hasEmptyChannel = firstChannelLength === 0;
+    let hasLengthMismatch = false;
+
+    for (let c = 1; c < channelCount; c++) {
+      const len = channels[c].length;
+      if (len === 0) {
+        hasEmptyChannel = true;
+      }
+      if (len !== firstChannelLength) {
+        hasLengthMismatch = true;
+      }
+    }
+
+    if (hasEmptyChannel) {
+      errors.push('EXPORT_EMPTY_BUFFER: بافر خروجی خالی است (یک یا چند کانال دارای ۰ نمونه هستند).');
+    }
+
+    if (hasLengthMismatch) {
+      errors.push(
+        `EXPORT_CHANNEL_LENGTH_MISMATCH: طول کانال‌های صوتی یکسان نیست (کانال ۰ دارای ${firstChannelLength} فریم است).`,
+      );
+    }
+
+    const structurallyValid =
+      validSampleRate && validExpectedDuration && !hasEmptyChannel && !hasLengthMismatch;
+
+    if (!structurallyValid) {
+      // Still scan available samples safely if channels have data so invalid values are reported transparently
+      let invalidSamplesCount = 0;
+      let clippedSamplesCount = 0;
+      let validFiniteSamplesCount = 0;
+      let maxAbs = 0;
+      for (let c = 0; c < channelCount; c++) {
+        const ch = channels[c];
+        for (let i = 0; i < ch.length; i++) {
+          const sample = ch[i];
+          if (!Number.isFinite(sample)) {
+            invalidSamplesCount++;
+            continue;
+          }
+          validFiniteSamplesCount++;
+          const abs = Math.abs(sample);
+          if (abs > maxAbs) maxAbs = abs;
+          if (abs >= EXPORT_CLIPPING_THRESHOLD) clippedSamplesCount++;
+        }
+      }
+
+      if (invalidSamplesCount > 0) {
+        errors.push(
+          `EXPORT_INVALID_SAMPLE_VALUES: تعداد ${invalidSamplesCount} نمونه نامعتبر (NaN یا Infinity) در بافر خروجی شناسایی شد.`,
+        );
+      }
+
+      const actualDurationSeconds =
+        validSampleRate && firstChannelLength > 0 ? firstChannelLength / sampleRate : 0;
+
+      return {
+        passed: false,
+        structurallyValid: false,
+        expectedDurationSeconds,
+        actualDurationSeconds,
+        channelCount,
+        frameCount: hasLengthMismatch ? 0 : firstChannelLength,
+        maxSamplePeakDb:
+          validFiniteSamplesCount > 0 ? 20 * Math.log10(maxAbs + 1e-12) : -Infinity,
+        clippedSamplesCount,
+        invalidSamplesCount,
+        hasStartOrEndClickRisk: false,
+        errors,
+      };
+    }
+
+    const frameCount = firstChannelLength;
+    const actualDurationSeconds = frameCount / sampleRate;
+
+    if (Math.abs(actualDurationSeconds - expectedDurationSeconds) > EXPORT_DURATION_TOLERANCE_SECONDS) {
+      errors.push(
+        `EXPORT_DURATION_MISMATCH: انتظار ${expectedDurationSeconds.toFixed(3)}s بود اما ${actualDurationSeconds.toFixed(3)}s تولید شد.`,
+      );
+    }
+
+    let maxAbs = 0;
+    let validFiniteSamplesCount = 0;
+    let clippedSamplesCount = 0;
+    let invalidSamplesCount = 0;
+    let firstSampleMax = 0;
+    let lastSampleMax = 0;
+    const lastFrameIdx = frameCount - 1;
+
+    for (let c = 0; c < channelCount; c++) {
+      const ch = channels[c];
+      for (let i = 0; i < frameCount; i++) {
+        const sample = ch[i];
+        if (!Number.isFinite(sample)) {
+          invalidSamplesCount++;
+          continue;
+        }
+        validFiniteSamplesCount++;
+        const abs = Math.abs(sample);
+        if (abs > maxAbs) maxAbs = abs;
+        if (abs >= EXPORT_CLIPPING_THRESHOLD) clippedSamplesCount++;
+        if (i === 0 && abs > firstSampleMax) firstSampleMax = abs;
+        if (i === lastFrameIdx && abs > lastSampleMax) lastSampleMax = abs;
+      }
+    }
+
+    const maxSamplePeakDb =
+      validFiniteSamplesCount > 0 ? 20 * Math.log10(maxAbs + 1e-12) : -Infinity;
+
+    if (invalidSamplesCount > 0) {
+      errors.push(
+        `EXPORT_INVALID_SAMPLE_VALUES: تعداد ${invalidSamplesCount} نمونه نامعتبر (NaN یا Infinity) در بافر خروجی شناسایی شد.`,
+      );
+    }
+
+    if (clippedSamplesCount > 0) {
+      errors.push(
+        `EXPORT_CLIPPING_DETECTED: تعداد ${clippedSamplesCount} نمونه دچار اشباع (Clipping) شده‌اند.`,
+      );
+    }
+
+    const hasStartOrEndClickRisk =
+      firstSampleMax > EXPORT_BOUNDARY_CLICK_THRESHOLD ||
+      lastSampleMax > EXPORT_BOUNDARY_CLICK_THRESHOLD;
+
+    if (hasStartOrEndClickRisk) {
+      errors.push(
+        'EXPORT_BOUNDARY_CLICK_RISK: نمونه اول یا آخر فایل دارای دامنه غیرصفر بالا است (خطر کلیک صوتی).',
+      );
+    }
 
     return {
-      readable: true,
-      structurallyValid: invalidSampleCount === 0,
-      invalidSampleCount,
-      durationSeconds,
-      channelCount: renderedChannels.length,
-      sampleRate,
-      bitDepth: 16,
-      clippedSampleCount,
-      truePeakDbfs: Number(truePeakDbfs.toFixed(2)),
-      integratedLufs,
-      headTailFadeValid: sampleCount > 0,
-      passed: invalidSampleCount === 0 && clippedSampleCount === 0 && durationOk,
-      fileSizeBytes: 44 + sampleCount * renderedChannels.length * 2,
+      passed: errors.length === 0,
+      structurallyValid: true,
+      expectedDurationSeconds,
+      actualDurationSeconds,
+      channelCount,
+      frameCount,
+      maxSamplePeakDb,
+      clippedSamplesCount,
+      invalidSamplesCount,
+      hasStartOrEndClickRisk,
+      errors,
     };
   }
 }

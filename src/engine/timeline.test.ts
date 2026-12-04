@@ -229,6 +229,35 @@ test('Sync-Locked Ripple Cut shortens both synced tracks equally when all peers 
   assert.equal(computeTimelineDurationFlicks([edited[1]]), secondsToFlicks(8.5));
 });
 
+test('track-scoped ripple cuts preserve synced peers and their transcript tokens', () => {
+  const tracks = makeSyncedTracks();
+  const cutRange = {
+    startFlicks: secondsToFlicks(2),
+    endFlicks: secondsToFlicks(3),
+  };
+  const edited = applySyncSafeCut(tracks, 't1', cutRange, 'sync-locked-ripple-cut', 'track');
+
+  assert.equal(computeTimelineDurationFlicks([edited[0]]), secondsToFlicks(9));
+  assert.equal(computeTimelineDurationFlicks([edited[1]]), secondsToFlicks(10));
+  assert.deepEqual(edited[1].clips, tracks[1].clips);
+
+  const peerToken: PersianWordToken = {
+    id: 'peer-token',
+    trackId: 't2',
+    speakerName: 'آرش',
+    originalText: 'ادامه',
+    normalizedText: 'ادامه',
+    displayText: 'ادامه',
+    range: { startFlicks: secondsToFlicks(5), endFlicks: secondsToFlicks(6) },
+    confidence: 0.95,
+    alignmentSource: 'ASR',
+  };
+  const projected = projectTokensAfterCut(
+    [peerToken], tracks, 't1', cutRange, 'sync-locked-ripple-cut', 'track',
+  );
+  assert.deepEqual(projected[0].range, peerToken.range);
+});
+
 test('projectTokensAfterCut shifts subsequent tokens on ripple cut and marks suppressed tokens on room-tone fill', () => {
   const tracks = makeSyncedTracks();
   const tokens: PersianWordToken[] = [

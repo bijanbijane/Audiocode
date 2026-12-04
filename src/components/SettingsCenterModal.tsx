@@ -43,13 +43,13 @@ type SettingsNavTab = SettingsCategoryKey | 'advanced';
 
 interface SettingsCenterModalProps {
   isOpen: boolean;
-  initialTab?: SettingsNavTab;
   onClose: () => void;
   settings: GlobalSettingsV1;
   onUpdateSettings: (next: GlobalSettingsV1) => void;
   saveStatus: 'saved' | 'saving' | 'error';
   saveError: string | null;
   isLabMode?: boolean;
+  initialTab?: SettingsNavTab;
   onOpenShortcutsCheatSheet?: () => void;
   onOpenDeveloperView?: (
     target:
@@ -66,13 +66,13 @@ interface SettingsCenterModalProps {
 
 export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
   isOpen,
-  initialTab,
   onClose,
   settings,
   onUpdateSettings,
   saveStatus,
   saveError,
   isLabMode: isLabModeProp,
+  initialTab = 'appearance',
   onOpenShortcutsCheatSheet,
   onOpenDeveloperView,
 }) => {
@@ -1175,7 +1175,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     onChange={(e) =>
                       onUpdateSettings({
                         ...settings,
-                        storage: { ...settings.storage, autoSaveProjectEdits: e.target.checked },
+                        storage: { autoSaveProjectEdits: e.target.checked },
                       })
                     }
                     className="w-4 h-4 accent-[var(--avp-brand)]"

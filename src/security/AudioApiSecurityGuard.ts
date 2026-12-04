@@ -126,8 +126,6 @@ export interface AudioApiGuardOptions {
   readonly rateLimitBucket?: string;
   readonly rateLimitMax?: number;
   readonly rateLimitWindowMs?: number;
-  /** Permits JSON request bodies on non-binary endpoints guarded by AudioApiSecurityGuard. */
-  readonly allowJson?: boolean;
 }
 
 declare global {

@@ -1,19 +1,20 @@
-import React from 'react';
-import ReactDOM from 'react-dom/client';
-import App from './App';
-import { ErrorBoundary } from './components/ErrorBoundary';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App.tsx';
 import './index.css';
+import { StudioRootBootstrapper } from './ui/bootstrap/StudioRootBootstrapper.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { PlatformAuthShell } from './platform/PlatformAuthShell.tsx';
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
-  });
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <PlatformAuthShell>
+          <StudioRootBootstrapper desktopStudioElement={<App />} />
+        </PlatformAuthShell>
+      </ErrorBoundary>
+    </StrictMode>,
+  );
 }
-
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>,
-);

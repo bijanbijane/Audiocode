@@ -7,13 +7,12 @@ import { NewProjectModal } from '../components/NewProjectModal';
 import { SettingsCenterModal } from '../components/SettingsCenterModal';
 import { ShortcutsCheatSheetModal } from '../components/ShortcutsCheatSheetModal';
 import { LifecycleManagementModal } from '../components/LifecycleManagementModal';
-import type { WorkflowLocale } from '../workflow/StudioWorkflowController';
 
 export interface StudioModalsHostProps {
   appView: 'projects' | 'studio';
   isLabMode: boolean;
-  locale: WorkflowLocale;
-  persianDigits?: boolean;
+  locale: 'fa' | 'en';
+  persianDigits: boolean;
   renderExportProps?: React.ComponentProps<typeof RenderExportModal>;
   asrResearchLabProps?: React.ComponentProps<typeof AsrResearchLabModal>;
   speechSecurityProps?: React.ComponentProps<typeof SpeechSecurityModal>;
@@ -41,15 +40,15 @@ export const StudioModalsHost: React.FC<StudioModalsHostProps> = ({
       {appView === 'studio' && renderExportProps && (
         <RenderExportModal {...renderExportProps} />
       )}
-      {appView === 'studio' && isLabMode && asrResearchLabProps && (
-        <AsrResearchLabModal {...asrResearchLabProps} />
+
+      {appView === 'studio' && isLabMode && (
+        <>
+          {asrResearchLabProps && <AsrResearchLabModal {...asrResearchLabProps} />}
+          {speechSecurityProps && <SpeechSecurityModal {...speechSecurityProps} />}
+          {developerPortalProps && <DeveloperPlatformPortalModal {...developerPortalProps} />}
+        </>
       )}
-      {appView === 'studio' && isLabMode && speechSecurityProps && (
-        <SpeechSecurityModal {...speechSecurityProps} />
-      )}
-      {appView === 'studio' && isLabMode && developerPortalProps && (
-        <DeveloperPlatformPortalModal {...developerPortalProps} />
-      )}
+
       <NewProjectModal {...newProjectProps} />
       <SettingsCenterModal {...settingsProps} />
       <ShortcutsCheatSheetModal {...shortcutsProps} />

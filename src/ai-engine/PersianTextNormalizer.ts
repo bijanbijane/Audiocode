@@ -50,30 +50,13 @@ const PERSIAN_TO_ASCII_DIGITS: Record<string, string> = {
   '٩': '9',
 };
 
-export interface StructuredNormalizedPersianText {
-  readonly original: string;
-  readonly normalized: string;
-  readonly display: string;
-}
-
-function normalizeStructured(originalText: string): StructuredNormalizedPersianText {
-  const original = originalText ?? '';
-  const normalized = normalizePersianText(original);
-  const display = original
-    .replace(/\u064A/g, '\u06CC')
-    .replace(/\u0643/g, '\u06A9')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return { original, normalized, display };
-}
-
 export const PersianTextNormalizer = {
-  normalize(originalText: string): StructuredNormalizedPersianText {
-    return normalizeStructured(originalText);
+  normalize(originalText: string) {
+    return normalizePersianText(originalText);
   },
 
   normalizeTokenText(rawText: string): string {
-    return normalizeStructured(rawText).normalized;
+    return normalizePersianText(rawText).normalized;
   },
 
   /**
@@ -82,7 +65,7 @@ export const PersianTextNormalizer = {
    * NEVER used to overwrite originalText or displayText.
    */
   toCanonicalComparisonForm(rawText: string): string {
-    const norm = normalizeStructured(rawText).normalized;
+    const norm = normalizePersianText(rawText).normalized;
     return norm
       .replace(/[۰-۹٠-٩]/g, (ch) => PERSIAN_TO_ASCII_DIGITS[ch] ?? ch)
       .replace(/[\u064B-\u0652\u0670\u0640\u200c]/g, '')
@@ -103,7 +86,7 @@ export const PersianTextNormalizer = {
     alignmentPrecision?: TokenAlignmentPrecision;
     timingValid?: boolean;
   }): TimedPersianToken {
-    const res = normalizeStructured(params.originalText);
+    const res = normalizePersianText(params.originalText);
     const hasValidTiming =
       params.timingValid ??
       (Number.isFinite(params.startFlicks) &&
@@ -130,7 +113,7 @@ export const PersianTextNormalizer = {
     targetTrackId = 'track-1',
   ): TimedPersianToken[] {
     return rawTokens.map((raw) => {
-      const res = normalizeStructured(raw.text);
+      const res = normalizePersianText(raw.text);
       const hasValidTiming =
         Number.isFinite(raw.range.start) &&
         Number.isFinite(raw.range.end) &&
@@ -172,7 +155,7 @@ export function normalizePersianTranscript(
   rawText: string,
   mode: 'display' | 'normalized' | 'original' = 'display',
 ): string {
-  const res = normalizeStructured(rawText);
+  const res = normalizePersianText(rawText);
   if (mode === 'original') return res.original;
   if (mode === 'normalized') return res.normalized;
   return res.display;

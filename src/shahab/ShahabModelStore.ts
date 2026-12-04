@@ -1,60 +1,94 @@
+/**
+ * SHAHAB — Model Store Resolution, Atomic Staging & Ed25519 Integrity Verifier (SHB-F01 & SHB-F07)
+ *
+ * - Supports `SHAHAB_MODEL_STORE_DIR` environment override so models live cleanly outside
+ *   container/project root when provisioned in persistent user/system storage.
+ * - Provides atomic `.part` -> `rename` staging helper (`writeModelArtifactAtomic`).
+ * - Verifies optional detached Ed25519 manifest signatures truthfully without ever
+ *   marking unsigned upstream manifests as signed.
+ */
+
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-export interface ShahabModelFileEntry {
-  readonly path: string;
-  readonly role?: string;
-  readonly mandatory?: boolean;
-  readonly sizeBytes?: number;
-  readonly sha256?: string;
-}
+export const DEFAULT_SHAHAB_MODEL_RELATIVE_PATH = path.join(
+  'models',
+  'persian-zipformer-transducer',
+  '1.0.0',
+);
 
-export interface ShahabModelManifest {
-  readonly schemaVersion: string;
-  readonly modelId: string;
-  readonly version: string;
-  readonly language?: string;
-  readonly architecture?: string;
-  readonly sampleRate?: number;
-  readonly upstream?: {
-    readonly repository?: string;
-    readonly commitSha?: string;
-    readonly license?: string;
-  };
-  readonly files?: readonly ShahabModelFileEntry[];
-}
-
-export interface ShahabMetadataIntegrityAudit {
-  readonly verifiedAtUtc: string;
-  readonly manifestExists: boolean;
-  readonly manifestSha256: string | null;
-  readonly parameterCountConsistent: boolean;
-  readonly transportCompressionVerified: boolean;
-  readonly cryptographicSignatureStatus: 'VERIFIED' | 'UNCONFIGURED' | 'INVALID';
-  readonly missingArtifactFiles: readonly string[];
-  readonly warnings: readonly string[];
-}
-
-export function resolveDefaultShahabModelDir(): string {
-  const configured = process.env.SHAHAB_MODEL_DIR?.trim();
-  if (configured) {
-    return path.resolve(configured);
+export function resolvePersistentUserModelStoreDir(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (process.platform === 'win32') {
+    const base = env.LOCALAPPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Local');
+    return path.resolve(base, 'Avapardaz', 'models', 'persian-zipformer-transducer', '1.0.0');
   }
-  return path.resolve(process.cwd(), 'models', 'persian-zipformer-transducer', '1.0.0');
+  const xdg = env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), '.local', 'share');
+  return path.resolve(xdg, 'avapardaz', 'models', 'persian-zipformer-transducer', '1.0.0');
 }
 
+/**
+ * Resolves active SHAHAB model directory in strict priority order:
+ * 1. `SHAHAB_MODEL_STORE_DIR` environment variable (if set)
+ * 2. Persistent OS user model store if already populated with `encoder.int8.onnx`
+ * 3. Default repository directory `models/persian-zipformer-transducer/1.0.0`
+ */
+export function resolveDefaultShahabModelDir(
+  env: Record<string, string | undefined> = process.env,
+  cwd: string = process.cwd(),
+): string {
+  const explicit = env.SHAHAB_MODEL_STORE_DIR?.trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  const userStore = resolvePersistentUserModelStoreDir(env);
+  try {
+    const st = fs.statSync(path.join(userStore, 'encoder.int8.onnx'));
+    if (st.isFile() && st.size > 0) {
+      return userStore;
+    }
+  } catch {
+    // Fall back cleanly to repository model directory
+  }
+  return path.resolve(cwd, DEFAULT_SHAHAB_MODEL_RELATIVE_PATH);
+}
+
+/**
+ * Atomically writes a model file via sibling `.part-<rand>` temp file + rename
+ * so partial writes never corrupt the model store.
+ */
+export function writeModelArtifactAtomic(targetPath: string, data: Uint8Array | string): void {
+  const resolved = path.resolve(targetPath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o755 });
+  const tmpPath = `${resolved}.part-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmpPath, data, { mode: 0o644 });
+    fs.renameSync(tmpPath, resolved);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+/**
+ * Computes SHA-256 of a file on disk using bounded 1 MiB chunk reads so verifying
+ * 100+ MiB ONNX models never allocates the full model buffer in V8/Node heap (SHB-F09).
+ */
 export function hashFileSha256BoundedSync(filePath: string, chunkBytes = 1024 * 1024): string {
-  const resolved = path.resolve(filePath);
-  const safeChunkSize = Math.max(4096, Math.min(8 * 1024 * 1024, Math.floor(chunkBytes)));
-  const fd = fs.openSync(resolved, 'r');
+  const fd = fs.openSync(filePath, 'r');
   try {
     const hash = crypto.createHash('sha256');
-    const buf = Buffer.allocUnsafe(safeChunkSize);
-    while (true) {
-      const read = fs.readSync(fd, buf, 0, safeChunkSize, null);
-      if (read <= 0) break;
-      hash.update(read === safeChunkSize ? buf : buf.subarray(0, read));
+    const chunkBuf = Buffer.allocUnsafe(Math.max(4096, Math.floor(chunkBytes)));
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, chunkBuf, 0, chunkBuf.length, null)) > 0) {
+      hash.update(bytesRead === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, bytesRead));
     }
     return hash.digest('hex');
   } finally {
@@ -62,14 +96,79 @@ export function hashFileSha256BoundedSync(filePath: string, chunkBytes = 1024 * 
   }
 }
 
-export function loadShahabModelManifest(modelDir = resolveDefaultShahabModelDir()): ShahabModelManifest | null {
-  const manifestPath = path.join(modelDir, 'manifest.json');
-  if (!fs.existsSync(manifestPath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as ShahabModelManifest;
-  } catch {
-    return null;
+export interface Ed25519ManifestVerificationResult {
+  readonly verified: boolean;
+  readonly status: 'VERIFIED' | 'UNSIGNED' | 'SIGNATURE_INVALID' | 'KEY_MISSING' | 'MALFORMED_INPUT';
+  readonly reason: string;
+}
+
+/**
+ * Verifies a detached Ed25519 signature over canonical manifest bytes.
+ * Never marks missing/empty signatures as verified.
+ */
+export function verifyManifestEd25519Signature(params: {
+  readonly manifestBytes: Uint8Array;
+  readonly signatureBase64?: string | null;
+  readonly publicKeyPem?: string | null;
+}): Ed25519ManifestVerificationResult {
+  const sigB64 = typeof params.signatureBase64 === 'string' ? params.signatureBase64.trim() : '';
+  if (!sigB64) {
+    return {
+      verified: false,
+      status: 'UNSIGNED',
+      reason: 'Manifest has no detached Ed25519 signature (`signatureVerified = false`).',
+    };
   }
+  const pubPem = typeof params.publicKeyPem === 'string' ? params.publicKeyPem.trim() : '';
+  if (!pubPem) {
+    return {
+      verified: false,
+      status: 'KEY_MISSING',
+      reason: 'Manifest signature is present, but trusted Ed25519 public key is not configured.',
+    };
+  }
+  try {
+    const sigBuf = Buffer.from(sigB64, 'base64');
+    if (sigBuf.byteLength !== 64) {
+      return {
+        verified: false,
+        status: 'MALFORMED_INPUT',
+        reason: `Invalid Ed25519 signature length (${sigBuf.byteLength} bytes; expected 64).`,
+      };
+    }
+    const ok = crypto.verify(null, params.manifestBytes, pubPem, sigBuf);
+    return ok
+      ? {
+          verified: true,
+          status: 'VERIFIED',
+          reason: 'Detached Ed25519 manifest signature verified cleanly.',
+        }
+      : {
+          verified: false,
+          status: 'SIGNATURE_INVALID',
+          reason: 'Detached Ed25519 manifest signature verification failed.',
+        };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      verified: false,
+      status: 'MALFORMED_INPUT',
+      reason: `Ed25519 verification error: ${msg}`,
+    };
+  }
+}
+
+export interface ShahabMetadataIntegrityAudit {
+  readonly auditedAtUtc: string;
+  readonly hasStaleOrContradictoryDocs: boolean;
+  readonly manifestSignatureStatus: Ed25519ManifestVerificationResult['status'];
+  readonly manifestSignatureVerified: boolean;
+  readonly parameterLineageReportedElements: {
+    readonly inheritedFrozenParameters: number;
+    readonly nonTrainableConstantsElements: number;
+    readonly combinedElements: number;
+  };
+  readonly findings: readonly string[];
 }
 
 export function auditShahabMetadataIntegrity(params: {
@@ -81,78 +180,65 @@ export function auditShahabMetadataIntegrity(params: {
     readonly recommendation?: string;
     readonly candidates?: ReadonlyArray<{ readonly transportCompressedMiB?: number | null }>;
   } | null;
-  readonly manifestPath: string;
+  readonly manifestPath?: string | null;
   readonly publicKeyPem?: string | null;
 }): ShahabMetadataIntegrityAudit {
-  const warnings: string[] = [];
-  const missingArtifactFiles: string[] = [];
-  let manifestExists = false;
-  let manifestSha256: string | null = null;
-  let cryptographicSignatureStatus: 'VERIFIED' | 'UNCONFIGURED' | 'INVALID' = 'UNCONFIGURED';
+  const lineageFrozen = params.parameterLineage?.inheritedFrozenParameters ?? 0;
+  const lineageNonTrainable = params.parameterLineage?.nonTrainableConstantsElements ?? 0;
+  const compactRec = params.compactModelState?.recommendation ?? '';
+  const expectedTransportMiB = params.compactModelState?.candidates?.[0]?.transportCompressedMiB ?? null;
+  const recommendationHasStale5566 =
+    compactRec.includes('55.66 MiB') &&
+    expectedTransportMiB !== null &&
+    Math.abs(expectedTransportMiB - 55.66) > 1;
 
-  if (fs.existsSync(params.manifestPath)) {
-    manifestExists = true;
-    const rawManifest = fs.readFileSync(params.manifestPath);
-    manifestSha256 = crypto.createHash('sha256').update(rawManifest).digest('hex');
-
+  let manifestSignatureStatus: Ed25519ManifestVerificationResult['status'] = 'UNSIGNED';
+  let manifestSignatureVerified = false;
+  if (params.manifestPath && fs.existsSync(params.manifestPath)) {
     try {
-      const parsed = JSON.parse(rawManifest.toString('utf8')) as ShahabModelManifest;
-      const modelDir = path.dirname(params.manifestPath);
-      for (const fileEntry of parsed.files ?? []) {
-        if (fileEntry.mandatory) {
-          const full = path.join(modelDir, fileEntry.path);
-          if (!fs.existsSync(full)) {
-            missingArtifactFiles.push(fileEntry.path);
-          }
-        }
-      }
-      if (missingArtifactFiles.length > 0) {
-        warnings.push(
-          `Missing mandatory ONNX/vocab files on disk: ${missingArtifactFiles.join(', ')}`,
-        );
-      }
-
-      const sigPath = `${params.manifestPath}.sig`;
-      if (params.publicKeyPem && fs.existsSync(sigPath)) {
-        try {
-          const sigBytes = fs.readFileSync(sigPath);
-          const ok = crypto.verify(null, rawManifest, params.publicKeyPem, sigBytes);
-          cryptographicSignatureStatus = ok ? 'VERIFIED' : 'INVALID';
-          if (!ok) {
-            warnings.push('Manifest Ed25519 signature verification failed.');
-          }
-        } catch {
-          cryptographicSignatureStatus = 'INVALID';
-          warnings.push('Manifest Ed25519 signature parsing failed.');
-        }
-      }
+      const rawManifest = fs.readFileSync(params.manifestPath);
+      const parsedManifest = JSON.parse(rawManifest.toString('utf8')) as {
+        ed25519SignatureBase64?: string | null;
+      };
+      const sigCheck = verifyManifestEd25519Signature({
+        manifestBytes: rawManifest,
+        signatureBase64: parsedManifest.ed25519SignatureBase64 ?? null,
+        publicKeyPem: params.publicKeyPem ?? null,
+      });
+      manifestSignatureStatus = sigCheck.status;
+      manifestSignatureVerified = sigCheck.verified;
     } catch {
-      warnings.push('Failed to parse SHAHAB manifest JSON.');
+      manifestSignatureStatus = 'MALFORMED_INPUT';
     }
-  } else {
-    warnings.push('SHAHAB manifest.json not found in configured model directory.');
   }
 
-  const parameterCountConsistent = Boolean(
-    params.parameterLineage &&
-      typeof params.parameterLineage.inheritedFrozenParameters === 'number' &&
-      params.parameterLineage.inheritedFrozenParameters > 0,
-  );
-
-  const transportCompressionVerified = Boolean(
-    params.compactModelState?.candidates?.some(
-      (c) => typeof c.transportCompressedMiB === 'number' && c.transportCompressedMiB > 0,
-    ),
-  );
+  const staleFindings: string[] = [];
+  if (lineageFrozen > 0 && lineageNonTrainable > 0) {
+    staleFindings.push(
+      `SHAHAB_PARAMETER_LINEAGE reports inheritedFrozenParameters=${lineageFrozen} while nonTrainableConstantsElements=${lineageNonTrainable} (total=${lineageFrozen + lineageNonTrainable}); INT8 weights require accounting both logical and quantized storage elements.`,
+    );
+  }
+  if (recommendationHasStale5566) {
+    staleFindings.push(
+      `SHAHAB_COMPACT_MODEL_STATE.recommendation mentions "55.66 MiB" while candidate transportCompressedMiB is ${expectedTransportMiB} MiB.`,
+    );
+  }
+  if (!manifestSignatureVerified) {
+    staleFindings.push(
+      `Model manifest Ed25519 signature status is ${manifestSignatureStatus} (unsigned upstream asset manifest).`,
+    );
+  }
 
   return {
-    verifiedAtUtc: new Date().toISOString(),
-    manifestExists,
-    manifestSha256,
-    parameterCountConsistent,
-    transportCompressionVerified,
-    cryptographicSignatureStatus,
-    missingArtifactFiles,
-    warnings,
+    auditedAtUtc: new Date().toISOString(),
+    hasStaleOrContradictoryDocs: staleFindings.length > 0,
+    manifestSignatureStatus,
+    manifestSignatureVerified,
+    parameterLineageReportedElements: {
+      inheritedFrozenParameters: lineageFrozen,
+      nonTrainableConstantsElements: lineageNonTrainable,
+      combinedElements: lineageFrozen + lineageNonTrainable,
+    },
+    findings: staleFindings,
   };
 }

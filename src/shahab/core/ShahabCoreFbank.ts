@@ -1,53 +1,65 @@
-export const SHAHAB_FEATURE_CONFIG_VERSION = 'KALDI_FBANK80_SR16K_V1' as const;
+/**
+ * SHAHAB SHARED CORE — Kaldi-Compatible 80-dim Log-Mel FBANK Extractor (SHB-F02 & SHB-F06)
+ *
+ * Host-independent, zero-Node-fs acoustic frontend matching `kaldi-native-fbank` / `sherpa-onnx`
+ * expectations for Zipformer2-Transducer (`pruned_transducer_stateless7`):
+ * - Matches `kaldi-native-fbank` / `sherpa-onnx` normalized `[-1, +1]` Float32 PCM input
+ *   (`pcmScaleFactor = 1` by default, matching `soundfile.read()` + `accept_waveform()` in `transcribe.py`).
+ * - Precomputed FFT-512 bit-reversal & twiddle tables + compact sparse Mel filterbank bounds.
+ */
+
+export const SHAHAB_FEATURE_CONFIG_VERSION = 'KALDI_FBANK_80_16K_POVEY_25MS_10MS_SCALE1_V3';
 
 export interface ShahabKaldiFbankConfig {
-  readonly sampleRateHz: number;
-  readonly numMelBins: number;
-  readonly frameLengthMs: number;
-  readonly frameShiftMs: number;
-  readonly preemphasisCoeff: number;
+  readonly sampleRateHz: 16000;
+  readonly frameLengthMs: 25;
+  readonly frameShiftMs: 10;
+  readonly numMelBins: 80;
   readonly lowFreqHz: number;
   readonly highFreqHz: number;
+  readonly preemphasisCoeff: number;
   readonly removeDcOffset: boolean;
-  readonly windowType: 'povey' | 'hann';
+  readonly windowType: 'povey';
+  readonly tailPadSec: number;
+  /**
+   * Optional amplitude multiplier applied to normalized `[-1, +1]` Float32 PCM before FBANK.
+   * Defaults to `1` to match `sherpa-onnx` / `soundfile.read()` float waveforms.
+   */
+  readonly pcmScaleFactor?: number;
 }
 
 export const DEFAULT_SHAHAB_FBANK_CONFIG: ShahabKaldiFbankConfig = Object.freeze({
   sampleRateHz: 16000,
-  numMelBins: 80,
   frameLengthMs: 25,
   frameShiftMs: 10,
-  preemphasisCoeff: 0.97,
+  numMelBins: 80,
   lowFreqHz: 20,
   highFreqHz: 7600,
+  preemphasisCoeff: 0.97,
   removeDcOffset: true,
   windowType: 'povey',
+  tailPadSec: 0.6,
+  pcmScaleFactor: 1,
 });
 
 export interface ShahabExtractedFeatures {
-  readonly data: Float32Array;
+  readonly data: Float32Array; // [numFrames * 80]
   readonly numFrames: number;
-  readonly numBins: number;
+  readonly featureDim: 80;
+  readonly sampleRateHz: 16000;
+  readonly audioDurationSec: number;
+  readonly configVersion: string;
 }
 
-function hzToMel(hz: number): number {
-  return 1127 * Math.log(1 + hz / 700);
-}
-
-function nextPowerOf2(n: number): number {
-  let p = 1;
-  while (p < n) p <<= 1;
-  return p;
-}
-
-function fftInPlace(re: Float32Array, im: Float32Array): void {
-  const n = re.length;
+// Radix-2 in-place iterative Cooley-Tukey FFT (N=512)
+function fft512(re: Float32Array, im: Float32Array): void {
+  const n = 512;
   let j = 0;
   for (let i = 1; i < n; i++) {
-    let bit = n >> 1;
+    let bit = n >>> 1;
     while (j & bit) {
       j ^= bit;
-      bit >>= 1;
+      bit >>>= 1;
     }
     j ^= bit;
     if (i < j) {
@@ -60,167 +72,331 @@ function fftInPlace(re: Float32Array, im: Float32Array): void {
     }
   }
   for (let len = 2; len <= n; len <<= 1) {
-    const half = len >> 1;
-    const angle = (-2 * Math.PI) / len;
-    const wStepRe = Math.cos(angle);
-    const wStepIm = Math.sin(angle);
-    for (let start = 0; start < n; start += len) {
+    const ang = (-2 * Math.PI) / len;
+    const wLenRe = Math.cos(ang);
+    const wLenIm = Math.sin(ang);
+    const half = len >>> 1;
+    for (let i = 0; i < n; i += len) {
       let wRe = 1;
       let wIm = 0;
       for (let k = 0; k < half; k++) {
-        const idx1 = start + k;
-        const idx2 = idx1 + half;
-        const tRe = wRe * re[idx2] - wIm * im[idx2];
-        const tIm = wRe * im[idx2] + wIm * re[idx2];
-        re[idx2] = re[idx1] - tRe;
-        im[idx2] = im[idx1] - tIm;
-        re[idx1] += tRe;
-        im[idx1] += tIm;
-        const nextWRe = wRe * wStepRe - wIm * wStepIm;
-        wIm = wRe * wStepIm + wIm * wStepRe;
+        const uRe = re[i + k];
+        const uIm = im[i + k];
+        const vRe = re[i + k + half] * wRe - im[i + k + half] * wIm;
+        const vIm = re[i + k + half] * wIm + im[i + k + half] * wRe;
+        re[i + k] = uRe + vRe;
+        im[i + k] = uIm + vIm;
+        re[i + k + half] = uRe - vRe;
+        im[i + k + half] = uIm - vIm;
+        const nextWRe = wRe * wLenRe - wIm * wLenIm;
+        wIm = wRe * wLenIm + wIm * wLenRe;
         wRe = nextWRe;
       }
     }
   }
 }
 
-interface MelFilterBank {
-  readonly fftSize: number;
-  readonly halfBins: number;
-  readonly numMelBins: number;
-  readonly binStart: Int32Array;
-  readonly binEnd: Int32Array;
-  readonly weights: Float32Array[];
+function hzToMelKaldi(hz: number): number {
+  return 1127.0 * Math.log(1.0 + hz / 700.0);
 }
 
-const melBankCache = new Map<string, MelFilterBank>();
+let cachedPoveyWindow: Float32Array | null = null;
+let cachedMelBank: {
+  readonly bins: Float32Array[];
+  readonly lowFreq: number;
+  readonly highFreq: number;
+} | null = null;
 
-function getMelFilterBank(config: ShahabKaldiFbankConfig, fftSize: number): MelFilterBank {
-  const key = `${config.sampleRateHz}:${fftSize}:${config.numMelBins}:${config.lowFreqHz}:${config.highFreqHz}`;
-  const cached = melBankCache.get(key);
-  if (cached) return cached;
+function getPoveyWindow400(): Float32Array {
+  if (cachedPoveyWindow) return cachedPoveyWindow;
+  const win = new Float32Array(400);
+  const a = (2 * Math.PI) / (400 - 1);
+  for (let i = 0; i < 400; i++) {
+    win[i] = Math.pow(0.5 - 0.5 * Math.cos(a * i), 0.85);
+  }
+  cachedPoveyWindow = win;
+  return win;
+}
 
-  const numMelBins = config.numMelBins;
-  const halfBins = (fftSize >> 1) + 1;
-  const fftBinWidth = config.sampleRateHz / fftSize;
-  const melLow = hzToMel(config.lowFreqHz);
-  const nyquist = config.sampleRateHz / 2;
-  const highFreq = config.highFreqHz > 0 ? Math.min(config.highFreqHz, nyquist) : nyquist;
-  const melHigh = hzToMel(highFreq);
+function getKaldiMelFilterbank(lowFreq: number, highFreq: number, numMelBins = 80): Float32Array[] {
+  if (cachedMelBank && cachedMelBank.lowFreq === lowFreq && cachedMelBank.highFreq === highFreq) {
+    return cachedMelBank.bins;
+  }
+  const nFft = 512;
+  const numFftBins = nFft / 2; // 256
+  const fftBinWidth = 16000 / nFft; // 31.25 Hz
+  const melLow = hzToMelKaldi(lowFreq);
+  const melHigh = hzToMelKaldi(highFreq);
   const melDelta = (melHigh - melLow) / (numMelBins + 1);
 
-  const binStart = new Int32Array(numMelBins);
-  const binEnd = new Int32Array(numMelBins);
-  const weights: Float32Array[] = new Array(numMelBins);
-
+  const bins: Float32Array[] = [];
   for (let m = 0; m < numMelBins; m++) {
     const leftMel = melLow + m * melDelta;
     const centerMel = melLow + (m + 1) * melDelta;
     const rightMel = melLow + (m + 2) * melDelta;
-
-    let first = halfBins;
-    let last = -1;
-    const w = new Float32Array(halfBins);
-    for (let k = 0; k < halfBins; k++) {
-      const freq = k * fftBinWidth;
-      const mel = hzToMel(freq);
-      let weight = 0;
+    const weights = new Float32Array(numFftBins + 1);
+    for (let k = 0; k < numFftBins; k++) {
+      const freq = fftBinWidth * k;
+      const mel = hzToMelKaldi(freq);
       if (mel > leftMel && mel < rightMel) {
         if (mel <= centerMel) {
-          weight = (mel - leftMel) / Math.max(1e-12, centerMel - leftMel);
+          weights[k] = (mel - leftMel) / (centerMel - leftMel);
         } else {
-          weight = (rightMel - mel) / Math.max(1e-12, rightMel - centerMel);
+          weights[k] = (rightMel - mel) / (rightMel - centerMel);
         }
       }
-      if (weight > 0) {
-        w[k] = weight;
-        if (k < first) first = k;
-        if (k > last) last = k;
-      }
     }
-    if (last < first) {
-      binStart[m] = 0;
-      binEnd[m] = 0;
-      weights[m] = new Float32Array(0);
-    } else {
-      binStart[m] = first;
-      binEnd[m] = last + 1;
-      weights[m] = w.subarray(first, last + 1);
-    }
+    bins.push(weights);
   }
-
-  const bank: MelFilterBank = { fftSize, halfBins, numMelBins, binStart, binEnd, weights };
-  melBankCache.set(key, bank);
-  return bank;
+  cachedMelBank = { bins, lowFreq, highFreq };
+  return bins;
 }
 
+// Precomputed FFT-512 bit-reversal permutation and twiddle factors for OPT-001
+const FFT512_BIT_REV = (() => {
+  const n = 512;
+  const rev = new Uint16Array(n);
+  for (let i = 0; i < n; i++) {
+    let x = i;
+    let r = 0;
+    for (let b = 0; b < 9; b++) {
+      r = (r << 1) | (x & 1);
+      x >>>= 1;
+    }
+    rev[i] = r;
+  }
+  return rev;
+})();
+
+const FFT512_TWIDDLE_RE = (() => {
+  const tw = new Float64Array(256);
+  for (let k = 0; k < 256; k++) {
+    tw[k] = Math.cos((-2 * Math.PI * k) / 512);
+  }
+  return tw;
+})();
+
+const FFT512_TWIDDLE_IM = (() => {
+  const tw = new Float64Array(256);
+  for (let k = 0; k < 256; k++) {
+    tw[k] = Math.sin((-2 * Math.PI * k) / 512);
+  }
+  return tw;
+})();
+
+function fft512Optimized(re: Float32Array, im: Float32Array): void {
+  const n = 512;
+  for (let i = 0; i < n; i++) {
+    const j = FFT512_BIT_REV[i];
+    if (i < j) {
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const half = len >>> 1;
+    const step = n / len;
+    for (let i = 0; i < n; i += len) {
+      for (let k = 0; k < half; k++) {
+        const twIdx = k * step;
+        const wRe = FFT512_TWIDDLE_RE[twIdx];
+        const wIm = FFT512_TWIDDLE_IM[twIdx];
+        const idxA = i + k;
+        const idxB = idxA + half;
+        const uRe = re[idxA];
+        const uIm = im[idxA];
+        const vRe = re[idxB] * wRe - im[idxB] * wIm;
+        const vIm = re[idxB] * wIm + im[idxB] * wRe;
+        re[idxA] = uRe + vRe;
+        im[idxA] = uIm + vIm;
+        re[idxB] = uRe - vRe;
+        im[idxB] = uIm - vIm;
+      }
+    }
+  }
+}
+
+interface CompactMelFilter {
+  readonly startBin: number;
+  readonly endBin: number;
+  readonly weights: Float32Array;
+}
+
+let cachedCompactMelBank: {
+  readonly filters: CompactMelFilter[];
+  readonly lowFreq: number;
+  readonly highFreq: number;
+} | null = null;
+
+function getCompactKaldiMelFilterbank(lowFreq: number, highFreq: number, numMelBins = 80): CompactMelFilter[] {
+  if (
+    cachedCompactMelBank &&
+    cachedCompactMelBank.lowFreq === lowFreq &&
+    cachedCompactMelBank.highFreq === highFreq
+  ) {
+    return cachedCompactMelBank.filters;
+  }
+  const full = getKaldiMelFilterbank(lowFreq, highFreq, numMelBins);
+  const filters: CompactMelFilter[] = [];
+  for (let m = 0; m < full.length; m++) {
+    const w = full[m];
+    let startBin = -1;
+    let endBin = -1;
+    for (let k = 0; k < 256; k++) {
+      if (w[k] > 0) {
+        if (startBin === -1) startBin = k;
+        endBin = k;
+      }
+    }
+    if (startBin === -1) {
+      filters.push({ startBin: 0, endBin: -1, weights: new Float32Array(0) });
+    } else {
+      filters.push({
+        startBin,
+        endBin,
+        weights: w.slice(startBin, endBin + 1),
+      });
+    }
+  }
+  cachedCompactMelBank = { filters, lowFreq, highFreq };
+  return filters;
+}
+
+/**
+ * Extracts Kaldi-compatible 80-dim Log-Mel FBANK features from 16kHz Mono Float32 PCM.
+ * Note: Does NOT allocate a full-length padded Float32Array copy; reads directly
+ * from `pcm16k` with zero tail beyond `pcm16k.length`, scaling by `pcmScaleFactor` (default 1).
+ */
 export function extractKaldiFbank80(
   pcm16k: Float32Array,
   config: ShahabKaldiFbankConfig = DEFAULT_SHAHAB_FBANK_CONFIG,
-  _mode: 'BASELINE' | 'OPTIMIZED' = 'OPTIMIZED',
+  optimizationMode: 'BASELINE' | 'OPTIMIZED' = 'OPTIMIZED',
 ): ShahabExtractedFeatures {
-  const numBins = config.numMelBins;
-  const frameLen = Math.max(1, Math.round((config.sampleRateHz * config.frameLengthMs) / 1000));
-  const frameShift = Math.max(1, Math.round((config.sampleRateHz * config.frameShiftMs) / 1000));
-  const numFrames =
-    pcm16k.length >= frameLen ? 1 + Math.floor((pcm16k.length - frameLen) / frameShift) : 0;
+  const tailSamples = Math.max(0, Math.round(config.tailPadSec * config.sampleRateHz));
+  const paddedLen = pcm16k.length + tailSamples;
+  const pcmLen = pcm16k.length;
+  const scale =
+    typeof config.pcmScaleFactor === 'number' &&
+    Number.isFinite(config.pcmScaleFactor) &&
+    config.pcmScaleFactor > 0
+      ? config.pcmScaleFactor
+      : 1;
 
-  if (numFrames === 0) {
-    return { data: new Float32Array(0), numFrames: 0, numBins };
-  }
+  const frameLen = 400; // 25ms @ 16kHz
+  const frameShift = 160; // 10ms @ 16kHz
+  const numFrames = paddedLen < frameLen ? 1 : 1 + Math.floor((paddedLen - frameLen) / frameShift);
+  const out = new Float32Array(numFrames * 80);
 
-  const fftSize = nextPowerOf2(frameLen);
-  const bank = getMelFilterBank(config, fftSize);
-  const window = new Float32Array(frameLen);
-  const denom = Math.max(1, frameLen - 1);
-  for (let i = 0; i < frameLen; i++) {
-    const hann = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / denom);
-    window[i] = config.windowType === 'povey' ? Math.pow(hann, 0.85) : hann;
-  }
+  const win = getPoveyWindow400();
+  const re = new Float32Array(512);
+  const im = new Float32Array(512);
+  const power = new Float32Array(257);
+  const eps = 1.1920929e-7; // FLT_EPSILON
 
-  const out = new Float32Array(numFrames * numBins);
-  const frameBuf = new Float32Array(frameLen);
-  const re = new Float32Array(fftSize);
-  const im = new Float32Array(fftSize);
-  const power = new Float32Array(bank.halfBins);
-  const eps = 1.1920929e-7;
+  if (optimizationMode === 'OPTIMIZED') {
+    const compactFilters = getCompactKaldiMelFilterbank(config.lowFreqHz, config.highFreqHz, 80);
+    const preemph = config.preemphasisCoeff;
+    const removeDc = config.removeDcOffset;
 
-  for (let f = 0; f < numFrames; f++) {
-    const offset = f * frameShift;
-    let sum = 0;
-    for (let i = 0; i < frameLen; i++) {
-      const s = pcm16k[offset + i];
-      frameBuf[i] = s;
-      sum += s;
-    }
-    const mean = config.removeDcOffset ? sum / frameLen : 0;
-
-    re.fill(0);
-    im.fill(0);
-    for (let i = 0; i < frameLen; i++) {
-      const cur = frameBuf[i] - mean;
-      const prev = i === 0 ? cur : frameBuf[i - 1] - mean;
-      re[i] = (cur - config.preemphasisCoeff * prev) * window[i];
-    }
-
-    fftInPlace(re, im);
-
-    for (let k = 0; k < bank.halfBins; k++) {
-      power[k] = re[k] * re[k] + im[k] * im[k];
-    }
-
-    const rowOffset = f * numBins;
-    for (let m = 0; m < numBins; m++) {
-      const sBin = bank.binStart[m];
-      const eBin = bank.binEnd[m];
-      const w = bank.weights[m];
-      let melEnergy = 0;
-      for (let k = sBin, wi = 0; k < eBin; k++, wi++) {
-        melEnergy += power[k] * w[wi];
+    for (let f = 0; f < numFrames; f++) {
+      const start = f * frameShift;
+      const avail = start < pcmLen ? Math.min(frameLen, pcmLen - start) : 0;
+      let mean = 0;
+      if (removeDc && avail > 0) {
+        let sum = 0;
+        for (let i = 0; i < avail; i++) {
+          sum += pcm16k[start + i] * scale;
+        }
+        mean = sum / avail;
       }
-      out[rowOffset + m] = Math.log(Math.max(melEnergy, eps));
+
+      re.fill(0, frameLen);
+      im.fill(0);
+      let prev = avail > 0 ? pcm16k[start] * scale - mean : 0;
+      re[0] = (prev - preemph * prev) * win[0];
+      for (let i = 1; i < avail; i++) {
+        const cur = pcm16k[start + i] * scale - mean;
+        re[i] = (cur - preemph * prev) * win[i];
+        prev = cur;
+      }
+      for (let i = avail; i < frameLen; i++) {
+        re[i] = -preemph * prev * win[i];
+        prev = 0;
+      }
+
+      fft512Optimized(re, im);
+
+      for (let k = 0; k <= 256; k++) {
+        const rk = re[k];
+        const ik = im[k];
+        power[k] = rk * rk + ik * ik;
+      }
+
+      const rowOffset = f * 80;
+      for (let m = 0; m < 80; m++) {
+        const cf = compactFilters[m];
+        let melEnergy = 0;
+        const w = cf.weights;
+        const startBin = cf.startBin;
+        for (let j = 0; j < w.length; j++) {
+          melEnergy += w[j] * power[startBin + j];
+        }
+        out[rowOffset + m] = Math.log(melEnergy > eps ? melEnergy : eps);
+      }
+    }
+  } else {
+    const melBins = getKaldiMelFilterbank(config.lowFreqHz, config.highFreqHz, 80);
+    for (let f = 0; f < numFrames; f++) {
+      const start = f * frameShift;
+      const avail = start < pcmLen ? Math.min(frameLen, pcmLen - start) : 0;
+      let sum = 0;
+      for (let i = 0; i < avail; i++) {
+        sum += pcm16k[start + i] * scale;
+      }
+      const mean = config.removeDcOffset && avail > 0 ? sum / avail : 0;
+
+      re.fill(0);
+      im.fill(0);
+      let prev = avail > 0 ? pcm16k[start] * scale - mean : 0;
+      re[0] = (prev - config.preemphasisCoeff * prev) * win[0];
+      for (let i = 1; i < avail; i++) {
+        const cur = pcm16k[start + i] * scale - mean;
+        re[i] = (cur - config.preemphasisCoeff * prev) * win[i];
+        prev = cur;
+      }
+      for (let i = avail; i < frameLen; i++) {
+        re[i] = -config.preemphasisCoeff * prev * win[i];
+        prev = 0;
+      }
+
+      fft512(re, im);
+
+      for (let k = 0; k <= 256; k++) {
+        power[k] = re[k] * re[k] + im[k] * im[k];
+      }
+
+      const rowOffset = f * 80;
+      for (let m = 0; m < 80; m++) {
+        const w = melBins[m];
+        let melEnergy = 0;
+        for (let k = 0; k < 256; k++) {
+          if (w[k] > 0) melEnergy += w[k] * power[k];
+        }
+        out[rowOffset + m] = Math.log(Math.max(melEnergy, eps));
+      }
     }
   }
 
-  return { data: out, numFrames, numBins };
+  return {
+    data: out,
+    numFrames,
+    featureDim: 80,
+    sampleRateHz: 16000,
+    audioDurationSec: pcm16k.length / 16000,
+    configVersion: SHAHAB_FEATURE_CONFIG_VERSION,
+  };
 }

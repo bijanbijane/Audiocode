@@ -1,121 +1,142 @@
 import { deterministicHexHash } from '../../ai-engine/edit-decision/EditProvenance';
 import type {
   WordDeletionDecision,
-  WordDeletionProjection,
+  WordDeletionVirtualProjection,
   WordDeletionQualityAssessment,
 } from './WordDeletionTypes';
+import { WORD_DELETION_SCHEMA_VERSION, WordDeletionDomainError } from './WordDeletionTypes';
 
 export interface WordDeletionSnapshot {
-  readonly schemaVersion?: string;
   readonly snapshotId: string;
+  readonly schemaVersion: typeof WORD_DELETION_SCHEMA_VERSION;
   readonly projectId: string;
   readonly sourceAssetId: string;
   readonly sourceAudioHash: string;
   readonly transcriptRevision: string;
   readonly timelineRevision: number;
   readonly deletionDecisionRevision: number;
+  readonly activeDeletionDecisions: readonly WordDeletionDecision[];
   readonly restorationHistoryRevision: number;
-  readonly decisions: readonly WordDeletionDecision[];
-  readonly effectiveProjection: WordDeletionProjection;
+  readonly effectiveProjection: WordDeletionVirtualProjection;
   readonly qualityAssessments: readonly WordDeletionQualityAssessment[];
   readonly qualityAssessmentRevision: number;
   readonly createdAtMs: number;
   readonly integrityDigest: string;
 }
 
-export function computeWordDeletionSnapshotDigest(
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    const result: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const child = (value as Record<string, unknown>)[key];
+      if (child !== undefined) result[key] = canonicalize(child);
+    }
+    return result;
+  }
+  return value;
+}
+
+export function serializeWordDeletionSnapshot(
   snapshot: Omit<WordDeletionSnapshot, 'integrityDigest'>,
 ): string {
-  return deterministicHexHash(
-    JSON.stringify({
-      snapshotId: snapshot.snapshotId,
-      projectId: snapshot.projectId,
-      sourceAssetId: snapshot.sourceAssetId,
-      sourceAudioHash: snapshot.sourceAudioHash,
-      transcriptRevision: snapshot.transcriptRevision,
-      timelineRevision: snapshot.timelineRevision,
-      deletionDecisionRevision: snapshot.deletionDecisionRevision,
-      restorationHistoryRevision: snapshot.restorationHistoryRevision,
-      decisions: snapshot.decisions,
-      effectiveProjection: snapshot.effectiveProjection,
-      qualityAssessments: snapshot.qualityAssessments,
-      qualityAssessmentRevision: snapshot.qualityAssessmentRevision,
-    }),
-  );
+  return JSON.stringify(canonicalize(snapshot), null, 2);
 }
 
 export function createWordDeletionSnapshot(params: {
-  readonly projectId: string;
-  readonly sourceAssetId: string;
-  readonly sourceAudioHash: string;
-  readonly transcriptRevision: string;
-  readonly timelineRevision: number;
-  readonly deletionDecisionRevision: number;
-  readonly restorationHistoryRevision: number;
-  readonly decisions: readonly WordDeletionDecision[];
-  readonly projection: WordDeletionProjection;
-  readonly qualityAssessments?: readonly WordDeletionQualityAssessment[];
-  readonly qualityAssessmentRevision?: number;
-  readonly createdAtMs?: number;
+  projectId: string;
+  sourceAssetId: string;
+  sourceAudioHash: string;
+  transcriptRevision: string;
+  timelineRevision: number;
+  deletionDecisionRevision: number;
+  restorationHistoryRevision: number;
+  decisions: readonly WordDeletionDecision[];
+  projection: WordDeletionVirtualProjection;
+  qualityAssessments: readonly WordDeletionQualityAssessment[];
+  qualityAssessmentRevision: number;
+  createdAtMs: number;
 }): WordDeletionSnapshot {
-  const createdAtMs = params.createdAtMs ?? Date.now();
-  const baseIdSeed = `${params.projectId}:${params.sourceAssetId}:${params.timelineRevision}:${params.deletionDecisionRevision}:${params.restorationHistoryRevision}`;
-  const base: Omit<WordDeletionSnapshot, 'integrityDigest'> = {
-    snapshotId: `wds_${deterministicHexHash(baseIdSeed).slice(0, 16)}`,
+  const activeDeletionDecisions = params.decisions
+    .filter((decision) => decision.state === 'ACTIVE')
+    .slice()
+    .sort((a, b) => a.decisionId.localeCompare(b.decisionId));
+
+  const snapshotBase = {
+    snapshotId: '',
+    schemaVersion: WORD_DELETION_SCHEMA_VERSION,
     projectId: params.projectId,
     sourceAssetId: params.sourceAssetId,
     sourceAudioHash: params.sourceAudioHash,
     transcriptRevision: params.transcriptRevision,
     timelineRevision: params.timelineRevision,
     deletionDecisionRevision: params.deletionDecisionRevision,
+    activeDeletionDecisions: Object.freeze(activeDeletionDecisions),
     restorationHistoryRevision: params.restorationHistoryRevision,
-    decisions: [...params.decisions],
     effectiveProjection: params.projection,
-    qualityAssessments: params.qualityAssessments ? [...params.qualityAssessments] : [],
-    qualityAssessmentRevision: params.qualityAssessmentRevision ?? 0,
-    createdAtMs,
+    qualityAssessments: Object.freeze([...params.qualityAssessments]),
+    qualityAssessmentRevision: params.qualityAssessmentRevision,
+    createdAtMs: params.createdAtMs,
   };
-  return {
-    ...base,
-    integrityDigest: computeWordDeletionSnapshotDigest(base),
+  const snapshotIdDigest = deterministicHexHash(JSON.stringify(canonicalize(snapshotBase)));
+  const snapshot = {
+    ...snapshotBase,
+    snapshotId: `wds_${snapshotIdDigest}`,
   };
+  const integrityDigest = deterministicHexHash(JSON.stringify(canonicalize(snapshot)));
+  const result = { ...snapshot, integrityDigest };
+  return deepFreezeWordDeletionSnapshot(result);
+}
+
+export function deepFreezeWordDeletionSnapshot<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    deepFreezeWordDeletionSnapshot((value as Record<string, unknown>)[key]);
+  }
+  return value;
 }
 
 export function validateWordDeletionSnapshot(
-  snapshot: WordDeletionSnapshot,
-  expected?: {
-    readonly projectId?: string;
-    readonly sourceAssetId?: string;
-    readonly sourceAudioHash?: string;
-    readonly transcriptRevision?: string;
-    readonly timelineRevision?: number;
+  snapshot: unknown,
+  current?: {
+    sourceAudioHash?: string;
+    transcriptRevision?: string;
+    timelineRevision?: number;
   },
-): { readonly ok: true } {
+): snapshot is WordDeletionSnapshot {
   if (!snapshot || typeof snapshot !== 'object') {
-    throw new Error('Snapshot is null or invalid.');
+    throw new WordDeletionDomainError('CORRUPT_RECORD', 'Snapshot is not an object.');
   }
-  if (expected?.projectId && snapshot.projectId !== expected.projectId) {
-    throw new Error('Snapshot projectId mismatch.');
-  }
-  if (expected?.sourceAssetId && snapshot.sourceAssetId !== expected.sourceAssetId) {
-    throw new Error('Snapshot sourceAssetId mismatch.');
-  }
-  if (expected?.sourceAudioHash && snapshot.sourceAudioHash !== expected.sourceAudioHash) {
-    throw new Error('Snapshot sourceAudioHash mismatch.');
-  }
-  if (expected?.transcriptRevision && snapshot.transcriptRevision !== expected.transcriptRevision) {
-    throw new Error('Snapshot transcriptRevision mismatch.');
+  const candidate = snapshot as Partial<WordDeletionSnapshot>;
+  if (candidate.schemaVersion !== WORD_DELETION_SCHEMA_VERSION) {
+    throw new WordDeletionDomainError('SNAPSHOT_SCHEMA', 'Unsupported snapshot schema.');
   }
   if (
-    expected?.timelineRevision !== undefined &&
-    snapshot.timelineRevision !== expected.timelineRevision
+    typeof candidate.integrityDigest !== 'string' ||
+    candidate.integrityDigest.length !== 64
   ) {
-    throw new Error('Snapshot timelineRevision mismatch.');
+    throw new WordDeletionDomainError('SNAPSHOT_DIGEST', 'Snapshot digest is missing or invalid.');
   }
-  const { integrityDigest: actualDigest, ...rest } = snapshot;
-  const computed = computeWordDeletionSnapshotDigest(rest);
-  if (!actualDigest || computed !== actualDigest) {
-    throw new Error('Snapshot integrityDigest mismatch.');
+  const { integrityDigest, ...content } = candidate as WordDeletionSnapshot;
+  const recomputed = deterministicHexHash(JSON.stringify(canonicalize(content)));
+  if (recomputed !== integrityDigest) {
+    throw new WordDeletionDomainError('SNAPSHOT_DIGEST', 'Snapshot integrity digest mismatch.');
   }
-  return { ok: true };
+  if (current) {
+    if (current.sourceAudioHash && candidate.sourceAudioHash !== current.sourceAudioHash) {
+      throw new WordDeletionDomainError('SNAPSHOT_STALE', 'Snapshot source identity is stale.');
+    }
+    if (current.transcriptRevision && candidate.transcriptRevision !== current.transcriptRevision) {
+      throw new WordDeletionDomainError('SNAPSHOT_STALE', 'Snapshot transcript revision is stale.');
+    }
+    if (
+      current.timelineRevision !== undefined &&
+      candidate.timelineRevision !== current.timelineRevision
+    ) {
+      throw new WordDeletionDomainError('SNAPSHOT_STALE', 'Snapshot timeline revision is stale.');
+    }
+  }
+  return true;
 }

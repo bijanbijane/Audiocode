@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LocalModelLifecycleManager } from './LocalModelLifecycleManager';
+import {
+  InMemoryModelChunkStorage,
+  LocalModelLifecycleManager,
+} from './LocalModelLifecycleManager';
 import { IncrementalSha256 } from '../utils/StreamingSha256';
 
 test('reinstalling the exact verified active model does not fetch model chunks again', async () => {
-  const manager = new LocalModelLifecycleManager();
+  const manager = new LocalModelLifecycleManager(new InMemoryModelChunkStorage());
   await manager.initialize();
 
   const payload = new Uint8Array([3, 1, 4, 1, 5, 9]);
@@ -26,6 +29,8 @@ test('reinstalling the exact verified active model does not fetch model chunks a
         return payload.slice(start, end);
       },
     },
+    license: 'Apache-2.0',
+    sourceOrigin: 'local-file',
   };
 
   const initialInstall = await manager.installOrUpdateFromStream(request);

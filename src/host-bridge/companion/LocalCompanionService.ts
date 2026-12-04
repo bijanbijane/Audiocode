@@ -1009,10 +1009,10 @@ export class LocalCompanionService {
               ...entry.record,
               status: 'RUNNING',
               progressPct: prog.percent,
-              currentChunk: prog.currentChunk ?? entry.record.currentChunk,
-              totalChunks: prog.totalChunks ?? entry.record.totalChunks,
-              elapsedMs: prog.elapsedMs ?? entry.record.elapsedMs,
-              partialText: prog.partialText ?? entry.record.partialText,
+              currentChunk: prog.currentChunk,
+              totalChunks: prog.totalChunks,
+              elapsedMs: prog.elapsedMs,
+              partialText: prog.partialText,
               updatedAtIso: new Date().toISOString(),
             };
             this.persistDurableJobs();

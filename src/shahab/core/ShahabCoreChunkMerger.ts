@@ -1,11 +1,19 @@
 /**
- * SHAHAB Core — Deterministic Overlapping Audio Chunk Planner & Transcript Merger
+ * SHAHAB SHARED CORE — Boundary-Aware Chunk Planner & Seam Merger (SHB-F06)
+ *
+ * Pure, deterministic chunk planning and overlap-stitching utilities shared by
+ * server runtime, shared core engine, and client HTTP stitchers.
  */
 
-export const DEFAULT_SHAHAB_CHUNK_SEC = 24;
-export const DEFAULT_SHAHAB_OVERLAP_SEC = 2;
+import { detectCoreAcousticSpeechSegments } from './ShahabCoreVad';
 
-export interface PlannedAudioChunk {
+export interface TimedWordLike {
+  readonly rawText: string;
+  readonly startSec: number;
+  readonly endSec: number;
+}
+
+export interface ChunkRangeSamples {
   readonly index: number;
   readonly startSample: number;
   readonly endSample: number;
@@ -13,10 +21,117 @@ export interface PlannedAudioChunk {
   readonly endSec: number;
 }
 
-export interface ChunkWordBucket<T> {
+export interface ChunkWordBucket<T extends TimedWordLike> {
   readonly chunkStartSec: number;
   readonly chunkEndSec: number;
   readonly words: readonly T[];
+}
+
+export const DEFAULT_SHAHAB_CHUNK_SEC = 24;
+export const DEFAULT_SHAHAB_OVERLAP_SEC = 1.0;
+
+export function normalizeWordForSeamMatch(word: string): string {
+  return word
+    .trim()
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[\u200c\s.,،؛؟!?:«»"'()[\]-]+/g, '')
+    .toLowerCase();
+}
+
+export interface VadAwareChunkPlan {
+  readonly chunks: readonly ChunkRangeSamples[];
+  readonly vadUsed: boolean;
+  readonly skippedAllSilence: boolean;
+  readonly speechRatio: number;
+}
+
+/**
+ * Plans pause-aware speech chunks using `detectCoreAcousticSpeechSegments` while
+ * enforcing exact `maxChunkSec` ceilings and preserving fixed `planAudioChunks`
+ * fallback when speech spans the entire recording or is very quiet.
+ */
+export function planVadAwareAudioChunks(params: {
+  readonly pcm16k: Float32Array;
+  readonly sampleRate?: number;
+  readonly maxChunkSec?: number;
+  readonly overlapSec?: number;
+}): VadAwareChunkPlan {
+  const safeRate =
+    typeof params.sampleRate === 'number' && Number.isFinite(params.sampleRate) && params.sampleRate > 0
+      ? params.sampleRate
+      : 16000;
+  const totalSamples = params.pcm16k.length;
+  if (totalSamples === 0) {
+    return { chunks: [], vadUsed: true, skippedAllSilence: true, speechRatio: 0 };
+  }
+
+  const maxChunkSec = Math.max(4, Math.min(30, params.maxChunkSec ?? DEFAULT_SHAHAB_CHUNK_SEC));
+  const overlapSec = Math.max(
+    0,
+    Math.min(maxChunkSec * 0.25, params.overlapSec ?? DEFAULT_SHAHAB_OVERLAP_SEC),
+  );
+
+  // Measure peak magnitude so ultra-quiet speech isn't skipped aggressively
+  let peakAbs = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const a = Math.abs(params.pcm16k[i]);
+    if (a > peakAbs) peakAbs = a;
+  }
+
+  // Only invoke VAD directly on 16kHz buffers (or resample rate-proportionally when safe)
+  if (Math.round(safeRate) === 16000) {
+    const vad = detectCoreAcousticSpeechSegments(params.pcm16k, {
+      maxChunkSec,
+      silenceDbfsThreshold: -55,
+      minSpeechDurationMs: 120,
+      hangoverMs: Math.round(Math.max(250, Math.min(1000, overlapSec * 400))),
+    });
+
+    if (!vad.hasSpeech && peakAbs < 0.002) {
+      return {
+        chunks: [],
+        vadUsed: true,
+        skippedAllSilence: true,
+        speechRatio: vad.speechRatio,
+      };
+    }
+
+    if (vad.hasSpeech && vad.segments.length > 0 && totalSamples / safeRate > maxChunkSec) {
+      const chunks: ChunkRangeSamples[] = vad.segments.map((seg, idx) => ({
+        index: idx,
+        startSample: seg.startSample,
+        endSample: seg.endSample,
+        startSec: seg.startSample / safeRate,
+        endSec: seg.endSample / safeRate,
+      }));
+      return {
+        chunks,
+        vadUsed: true,
+        skippedAllSilence: false,
+        speechRatio: vad.speechRatio,
+      };
+    }
+  } else if (peakAbs < 1e-5) {
+    return {
+      chunks: [],
+      vadUsed: false,
+      skippedAllSilence: true,
+      speechRatio: 0,
+    };
+  }
+
+  return {
+    chunks: planAudioChunks({
+      totalSamples,
+      sampleRate: safeRate,
+      maxChunkSec,
+      overlapSec,
+    }),
+    vadUsed: false,
+    skippedAllSilence: false,
+    speechRatio: 1,
+  };
 }
 
 export function planAudioChunks(params: {
@@ -24,217 +139,177 @@ export function planAudioChunks(params: {
   readonly sampleRate: number;
   readonly maxChunkSec?: number;
   readonly overlapSec?: number;
-}): PlannedAudioChunk[] {
-  const safeRate = Number.isFinite(params.sampleRate) && params.sampleRate > 0 ? params.sampleRate : 16000;
+}): ChunkRangeSamples[] {
+  const safeRate =
+    Number.isFinite(params.sampleRate) && params.sampleRate > 0 ? params.sampleRate : 16000;
   const totalSamples = Math.max(0, Math.floor(params.totalSamples));
   if (totalSamples === 0) return [];
 
-  const maxChunkSec = Math.max(4, params.maxChunkSec ?? DEFAULT_SHAHAB_CHUNK_SEC);
-  const overlapSec = Math.max(0, Math.min(maxChunkSec * 0.4, params.overlapSec ?? DEFAULT_SHAHAB_OVERLAP_SEC));
+  const maxChunkSec = Math.max(4, Math.min(30, params.maxChunkSec ?? DEFAULT_SHAHAB_CHUNK_SEC));
+  const overlapSec = Math.max(
+    0,
+    Math.min(maxChunkSec * 0.25, params.overlapSec ?? DEFAULT_SHAHAB_OVERLAP_SEC),
+  );
+  const chunkSamples = Math.max(1, Math.round(maxChunkSec * safeRate));
+  const stepSamples = Math.max(Math.round(safeRate), Math.round((maxChunkSec - overlapSec) * safeRate));
 
-  const maxChunkSamples = Math.round(maxChunkSec * safeRate);
-  if (totalSamples <= maxChunkSamples + Math.round(safeRate)) {
+  if (totalSamples <= chunkSamples) {
     return [
       {
         index: 0,
         startSample: 0,
         endSample: totalSamples,
         startSec: 0,
-        endSec: Number((totalSamples / safeRate).toFixed(4)),
+        endSec: totalSamples / safeRate,
       },
     ];
   }
 
-  const overlapSamples = Math.round(overlapSec * safeRate);
-  const stepSamples = Math.max(Math.round(safeRate), maxChunkSamples - overlapSamples);
-
-  const chunks: PlannedAudioChunk[] = [];
-  let cursor = 0;
-  let index = 0;
-
-  while (cursor < totalSamples) {
-    const endSample = Math.min(totalSamples, cursor + maxChunkSamples);
+  const chunks: ChunkRangeSamples[] = [];
+  for (let start = 0; start < totalSamples; start += stepSamples) {
+    const end = Math.min(totalSamples, start + chunkSamples);
     chunks.push({
-      index,
-      startSample: cursor,
-      endSample,
-      startSec: Number((cursor / safeRate).toFixed(4)),
-      endSec: Number((endSample / safeRate).toFixed(4)),
+      index: chunks.length,
+      startSample: start,
+      endSample: end,
+      startSec: start / safeRate,
+      endSec: end / safeRate,
     });
-    if (endSample >= totalSamples) break;
-    cursor += stepSamples;
-    index += 1;
+    if (end >= totalSamples) break;
   }
-
   return chunks;
 }
 
-export interface VadAwareChunkPlan {
-  readonly skippedAllSilence: boolean;
-  readonly chunks: PlannedAudioChunk[];
+function wordCenterSec(w: TimedWordLike): number {
+  return (w.startSec + Math.max(w.startSec, w.endSec)) * 0.5;
 }
 
-export function planVadAwareAudioChunks(params: {
-  readonly pcm16k: Float32Array;
-  readonly sampleRate: number;
-  readonly maxChunkSec?: number;
-  readonly overlapSec?: number;
-  readonly silenceRmsThreshold?: number;
-}): VadAwareChunkPlan {
-  const safeRate = Number.isFinite(params.sampleRate) && params.sampleRate > 0 ? params.sampleRate : 16000;
-  const totalSamples = params.pcm16k.length;
-  if (totalSamples === 0) {
-    return { skippedAllSilence: true, chunks: [] };
-  }
-
-  const threshold = params.silenceRmsThreshold ?? 0.0012;
-  let peakAbs = 0;
-  let sumSq = 0;
-  for (let i = 0; i < totalSamples; i++) {
-    const s = params.pcm16k[i];
-    const abs = Math.abs(s);
-    if (abs > peakAbs) peakAbs = abs;
-    sumSq += s * s;
-  }
-  const overallRms = Math.sqrt(sumSq / totalSamples);
-  if (peakAbs < 0.002 && overallRms < threshold) {
-    return { skippedAllSilence: true, chunks: [] };
-  }
-
-  const maxChunkSec = Math.max(4, params.maxChunkSec ?? DEFAULT_SHAHAB_CHUNK_SEC);
-  const overlapSec = Math.max(0, Math.min(maxChunkSec * 0.4, params.overlapSec ?? DEFAULT_SHAHAB_OVERLAP_SEC));
-  const maxChunkSamples = Math.round(maxChunkSec * safeRate);
-  if (totalSamples <= maxChunkSamples + Math.round(safeRate)) {
-    return {
-      skippedAllSilence: false,
-      chunks: planAudioChunks({
-        totalSamples,
-        sampleRate: safeRate,
-        maxChunkSec,
-        overlapSec,
-      }),
-    };
-  }
-
-  const overlapSamples = Math.round(overlapSec * safeRate);
-  const minChunkSamples = Math.max(Math.round(4 * safeRate), Math.round(maxChunkSamples * 0.45));
-  const frameSamples = Math.max(1, Math.round(safeRate * 0.04)); // 40ms analysis window
-  const searchRadiusSamples = Math.round(safeRate * 2.5);
-
-  const chunks: PlannedAudioChunk[] = [];
-  let cursor = 0;
-  let index = 0;
-
-  while (cursor < totalSamples) {
-    const remaining = totalSamples - cursor;
-    if (remaining <= maxChunkSamples) {
-      chunks.push({
-        index,
-        startSample: cursor,
-        endSample: totalSamples,
-        startSec: Number((cursor / safeRate).toFixed(4)),
-        endSec: Number((totalSamples / safeRate).toFixed(4)),
-      });
-      break;
-    }
-
-    const nominalEnd = cursor + maxChunkSamples;
-    const searchStart = Math.max(cursor + minChunkSamples, nominalEnd - searchRadiusSamples);
-    const searchEnd = Math.min(totalSamples - frameSamples, nominalEnd);
-
-    let bestSplit = nominalEnd;
-    let lowestEnergy = Infinity;
-    for (let pos = searchStart; pos <= searchEnd; pos += frameSamples) {
-      let frameSum = 0;
-      for (let k = 0; k < frameSamples; k++) {
-        const v = params.pcm16k[pos + k];
-        frameSum += v * v;
-      }
-      if (frameSum < lowestEnergy) {
-        lowestEnergy = frameSum;
-        bestSplit = pos + Math.floor(frameSamples / 2);
-      }
-    }
-
-    const endSample = Math.min(totalSamples, Math.max(cursor + minChunkSamples, bestSplit));
-    chunks.push({
-      index,
-      startSample: cursor,
-      endSample,
-      startSec: Number((cursor / safeRate).toFixed(4)),
-      endSec: Number((endSample / safeRate).toFixed(4)),
-    });
-    if (endSample >= totalSamples) break;
-    cursor = Math.max(cursor + Math.round(safeRate), endSample - overlapSamples);
-    index += 1;
-  }
-
-  return { skippedAllSilence: false, chunks };
-}
-
-export interface MergeableWordToken {
-  readonly startSec: number;
-  readonly endSec: number;
-  readonly rawText: string;
-}
-
-export function mergeChunkedTranscriptWords<T extends MergeableWordToken>(params: {
+export function mergeChunkedTranscriptWords<T extends TimedWordLike>(params: {
   readonly buckets: readonly ChunkWordBucket<T>[];
-  readonly totalDurationSec?: number;
-}): T[] {
-  const { buckets, totalDurationSec } = params;
-  if (!buckets || buckets.length === 0) return [];
-  if (buckets.length === 1) {
-    return [...buckets[0].words];
-  }
+  readonly totalDurationSec: number;
+}): Array<T & { readonly startSec: number; readonly endSec: number }> {
+  const { buckets } = params;
+  const totalDurationSec = Math.max(0, Number.isFinite(params.totalDurationSec) ? params.totalDurationSec : 0);
 
-  const ordered = [...buckets].sort((a, b) => a.chunkStartSec - b.chunkStartSec);
   const merged: T[] = [];
+  let prevChunkEndSec: number | null = null;
 
-  for (let bIdx = 0; bIdx < ordered.length; bIdx++) {
-    const prevBucket = bIdx > 0 ? ordered[bIdx - 1] : null;
-    const currBucket = ordered[bIdx];
-    const nextBucket = bIdx + 1 < ordered.length ? ordered[bIdx + 1] : null;
-
-    // Split overlap zones cleanly at midpoints so duplicate words across boundaries are discarded once
-    const leftCutoffSec = prevBucket
-      ? (prevBucket.chunkEndSec + currBucket.chunkStartSec) / 2
-      : -Infinity;
-    const rightCutoffSec = nextBucket
-      ? (currBucket.chunkEndSec + nextBucket.chunkStartSec) / 2
-      : Infinity;
-
-    for (const word of currBucket.words) {
-      const midSec = (word.startSec + word.endSec) / 2;
-      if (prevBucket && midSec < leftCutoffSec) continue;
-      if (nextBucket && midSec >= rightCutoffSec) continue;
-
-      const clampedStart =
-        totalDurationSec !== undefined
-          ? Math.max(0, Math.min(totalDurationSec, word.startSec))
-          : Math.max(0, word.startSec);
-      const clampedEnd =
-        totalDurationSec !== undefined
-          ? Math.max(clampedStart, Math.min(totalDurationSec, word.endSec))
-          : Math.max(clampedStart, word.endSec);
-
-      // Guard exact adjacent duplicate word overlap near seam
-      const last = merged[merged.length - 1];
-      if (
-        last &&
-        last.rawText === word.rawText &&
-        Math.abs(last.startSec - clampedStart) < 0.35
-      ) {
-        continue;
-      }
-
-      merged.push({
-        ...word,
-        startSec: Number(clampedStart.toFixed(4)),
-        endSec: Number(clampedEnd.toFixed(4)),
-      });
+  for (const bucket of buckets) {
+    const incoming = bucket.words;
+    if (incoming.length === 0) {
+      prevChunkEndSec = bucket.chunkEndSec;
+      continue;
     }
+
+    if (merged.length === 0 || prevChunkEndSec === null || bucket.chunkStartSec >= prevChunkEndSec) {
+      for (const w of incoming) {
+        merged.push(w);
+      }
+      prevChunkEndSec = bucket.chunkEndSec;
+      continue;
+    }
+
+    const overlapStart = bucket.chunkStartSec;
+    const overlapEnd = prevChunkEndSec;
+    const overlapWidth = Math.max(0, overlapEnd - overlapStart);
+    const seamMid = (overlapStart + overlapEnd) * 0.5;
+    const edgeGuardSec = 0.06;
+
+    const incomingCoversSeam = incoming.some(
+      (w) => wordCenterSec(w) >= overlapStart - 0.1 && wordCenterSec(w) <= overlapEnd + 0.35,
+    );
+    const prevCoversSeam =
+      merged.length > 0 && wordCenterSec(merged[merged.length - 1]) >= overlapStart - 0.15;
+
+    if (incomingCoversSeam && prevCoversSeam && overlapWidth >= 0.2) {
+      while (merged.length > 0 && wordCenterSec(merged[merged.length - 1]) > seamMid + edgeGuardSec) {
+        merged.pop();
+      }
+    }
+
+    let startIdx = 0;
+    if (incomingCoversSeam && prevCoversSeam && overlapWidth >= 0.2) {
+      while (
+        startIdx < incoming.length &&
+        wordCenterSec(incoming[startIdx]) < seamMid - edgeGuardSec
+      ) {
+        startIdx++;
+      }
+    }
+
+    const tailIncoming = incoming.slice(startIdx);
+
+    let skipPrefix = 0;
+    if (merged.length > 0 && tailIncoming.length > 0) {
+      const prevTail = merged[merged.length - 1];
+      const nextHead = tailIncoming[0];
+      const bothInsideOverlapNeighborhood =
+        prevTail.endSec >= overlapStart - 0.15 && nextHead.startSec <= overlapEnd + 0.15;
+
+      if (bothInsideOverlapNeighborhood) {
+        const maxTimeDelta = Math.max(0.45, overlapWidth + 0.25);
+        const maxWin = Math.min(4, merged.length, tailIncoming.length);
+        for (let k = maxWin; k >= 1; k--) {
+          let allMatch = true;
+          for (let j = 0; j < k; j++) {
+            const leftWord = merged[merged.length - k + j];
+            const rightWord = tailIncoming[j];
+            const a = normalizeWordForSeamMatch(leftWord.rawText);
+            const b = normalizeWordForSeamMatch(rightWord.rawText);
+            const dt = Math.abs(rightWord.startSec - leftWord.startSec);
+            if (!a || a !== b || dt > maxTimeDelta) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch) {
+            skipPrefix = k;
+            break;
+          }
+        }
+      }
+    }
+
+    for (let i = skipPrefix; i < tailIncoming.length; i++) {
+      merged.push(tailIncoming[i]);
+    }
+
+    prevChunkEndSec = bucket.chunkEndSec;
   }
 
-  return merged;
+  const out: Array<T & { readonly startSec: number; readonly endSec: number }> = [];
+  let cursorSec = 0;
+  const maxAllowedEnd = totalDurationSec > 0 ? totalDurationSec : Infinity;
+
+  for (const w of merged) {
+    let startSec = Number.isFinite(w.startSec) ? Math.max(0, w.startSec) : cursorSec;
+    if (startSec < cursorSec) {
+      startSec = cursorSec;
+    }
+    if (maxAllowedEnd !== Infinity && startSec > maxAllowedEnd) {
+      startSec = Math.max(0, maxAllowedEnd - 0.02);
+    }
+
+    let endSec = Number.isFinite(w.endSec) ? Math.max(startSec + 0.02, w.endSec) : startSec + 0.04;
+    if (maxAllowedEnd !== Infinity && endSec > maxAllowedEnd) {
+      endSec = Math.max(startSec, maxAllowedEnd);
+    }
+    if (endSec <= startSec && maxAllowedEnd !== Infinity) {
+      startSec = Math.max(0, Math.min(startSec, maxAllowedEnd - 0.01));
+      endSec = maxAllowedEnd;
+    }
+
+    const cleanStart = Number(startSec.toFixed(4));
+    const cleanEnd = Number(Math.max(cleanStart + 0.001, endSec).toFixed(4));
+
+    out.push({
+      ...w,
+      startSec: cleanStart,
+      endSec: maxAllowedEnd !== Infinity ? Math.min(Number(maxAllowedEnd.toFixed(4)), cleanEnd) : cleanEnd,
+    });
+
+    cursorSec = cleanStart;
+  }
+
+  return out;
 }

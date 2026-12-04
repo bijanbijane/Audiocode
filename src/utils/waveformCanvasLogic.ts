@@ -5,6 +5,7 @@
 
 import type { AudioAsset, TimelineClip, Track } from '../contracts/v1_2';
 import type { WaveformSelectionState } from '../components/AuditionTransportBar';
+import { toPersianDigits } from './formatters';
 
 export interface RulerTick {
   readonly sec: number;
@@ -117,7 +118,11 @@ export function followPlayheadViewportStart(params: {
 /**
  * Formats seconds for timeline ruler ticks cleanly (e.g., 0:00, 0:05.5, 05:10, 1:02:00).
  */
-export function formatRulerTimeLabel(sec: number, showDecimals: boolean, persianDigits = false): string {
+export function formatRulerTimeLabel(
+  sec: number,
+  showDecimals: boolean,
+  persianDigits = false,
+): string {
   const clamped = Math.max(0, Number.isFinite(sec) ? sec : 0);
   const totalTenths = Math.round(clamped * 10);
   const wholeSec = Math.floor(totalTenths / 10);
@@ -126,13 +131,10 @@ export function formatRulerTimeLabel(sec: number, showDecimals: boolean, persian
   const mins = Math.floor((wholeSec % 3600) / 60);
   const secs = wholeSec % 60;
 
-  if (hours > 0) {
-    const raw = `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    return persianDigits ? raw.replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : raw;
-  }
-  const base = `${mins}:${String(secs).padStart(2, '0')}`;
-  const raw = showDecimals && tenths > 0 ? `${base}.${tenths}` : base;
-  return persianDigits ? raw.replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : raw;
+  const raw = hours > 0
+    ? `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+    : `${mins}:${String(secs).padStart(2, '0')}${showDecimals && tenths > 0 ? `.${tenths}` : ''}`;
+  return persianDigits ? toPersianDigits(raw) : raw;
 }
 
 /**
