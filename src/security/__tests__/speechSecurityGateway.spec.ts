@@ -9,6 +9,7 @@ import { SpeechSecurityService } from '../SpeechSecurityService';
 import { SpeechSecurityGateway } from '../SpeechSecurityGateway';
 import { createSpeechSecurityHttpRouter } from '../SpeechSecurityHttpRouter';
 import {
+  getActiveOrganizationRoleForOperation,
   PLATFORM_AUTHORIZATION_POLICIES,
   VALID_ORGANIZATION_ROLES,
   type SecurityOperationId,
@@ -81,6 +82,49 @@ function createMemberBearer(params: {
 }
 
 describe('Phase 14 Security Hardening — Adversarial Authorization, RBAC, Tenant Isolation & HTTP Routes', () => {
+  it('requires an active member with an allowed server-side role for privileged operations', () => {
+    const cp = new PlatformControlPlaneService();
+    const orgId = 'org_avapardaz_sandbox';
+    const activeAdminId = 'usr_active_admin';
+    const activeDeveloperId = 'usr_active_developer';
+
+    cp.createUser({
+      id: activeAdminId,
+      email: `${activeAdminId}@avapardaz.local`,
+      displayName: activeAdminId,
+    });
+    cp.setOrganizationMembership({
+      organizationId: orgId,
+      userId: activeAdminId,
+      role: 'ADMIN',
+      membershipStatus: 'ACTIVE',
+    });
+    cp.createUser({
+      id: activeDeveloperId,
+      email: `${activeDeveloperId}@avapardaz.local`,
+      displayName: activeDeveloperId,
+    });
+    cp.setOrganizationMembership({
+      organizationId: orgId,
+      userId: activeDeveloperId,
+      role: 'DEVELOPER',
+      membershipStatus: 'ACTIVE',
+    });
+
+    expect(
+      getActiveOrganizationRoleForOperation(cp, orgId, activeAdminId, 'ML_ROLLBACK_DEPLOYMENT'),
+    ).toBe('ADMIN');
+    expect(
+      getActiveOrganizationRoleForOperation(cp, orgId, activeDeveloperId, 'ML_ROLLBACK_DEPLOYMENT'),
+    ).toBeNull();
+    expect(getActiveOrganizationRoleForOperation(cp, orgId, 'usr_missing', 'ML_ROLLBACK_DEPLOYMENT')).toBeNull();
+
+    cp.setUserAccountStatus(activeAdminId, 'SUSPENDED');
+    expect(
+      getActiveOrganizationRoleForOperation(cp, orgId, activeAdminId, 'ML_ROLLBACK_DEPLOYMENT'),
+    ).toBeNull();
+  });
+
   it('1. Eliminates fail-open OWNER fallback & blocks role escalation across all roles and spoofed inputs', async () => {
     const cp = new PlatformControlPlaneService();
     const df = new SpeechDataFactoryService(cp);

@@ -11,6 +11,7 @@ import type {
   OrganizationRole,
   PlatformApiErrorEnvelope,
 } from '../platform/PlatformContractsAndSchemas';
+import type { PrivacyRetentionPolicy } from './SpeechSecurityContracts';
 
 export type SecurityOperationId =
   | 'SECURITY_READ_THREAT_MODEL'
@@ -151,7 +152,42 @@ export const PLATFORM_AUTHORIZATION_POLICIES = Object.fromEntries(
     operation,
     { scope: rule.scope, allowedRoles: [...rule.roles] },
   ]),
-) as Record<AnyPlatformOperationId, { readonly scope: ApiCredentialScope; readonly allowedRoles: readonly OrganizationRole[] }>;
+);
+
+export function getActiveOrganizationRoleForOperation(
+  controlPlane: PlatformControlPlaneService,
+  organizationId: string,
+  principalId: string,
+  operation: AnyPlatformOperationId,
+): OrganizationRole | null {
+  const user = controlPlane.getUser(principalId);
+  const membership = controlPlane.getOrganizationMembership(organizationId, principalId);
+  if (
+    user?.accountStatus !== 'ACTIVE' ||
+    !membership ||
+    membership.membershipStatus !== 'ACTIVE' ||
+    !OPERATION_RULES[operation].roles.has(membership.role)
+  ) {
+    return null;
+  }
+  return membership.role;
+}
+
+export type RetentionPolicyPatch = Partial<
+  {
+    -readonly [Key in keyof Pick<
+      PrivacyRetentionPolicy,
+      | 'rawAudioTtlDays'
+      | 'intermediateChunksTtlHours'
+      | 'rawTranscriptTtlDays'
+      | 'redactedTranscriptTtlDays'
+      | 'diagnosticsTtlDays'
+      | 'securityLogsTtlDays'
+      | 'externalApiTransferAllowed'
+      | 'allowedResidencyRegion'
+    >]: PrivacyRetentionPolicy[Key]
+  }
+>;
 
 export function extractClaimedTenantId(body: unknown): string | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -164,7 +200,7 @@ export function extractClaimedTenantId(body: unknown): string | null {
 }
 
 export function validateRetentionPolicyPatch(raw: unknown):
-  | { readonly ok: true; readonly patch: Record<string, unknown> }
+  | { readonly ok: true; readonly patch: RetentionPolicyPatch }
   | { readonly ok: false; readonly httpStatus: 400; readonly code: 'VALIDATION_ERROR'; readonly message: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: 'Retention policy update must be a JSON object.' };
@@ -179,23 +215,34 @@ export function validateRetentionPolicyPatch(raw: unknown):
     'externalApiTransferAllowed',
     'allowedResidencyRegion',
   ]);
-  const patch: Record<string, unknown> = {};
+  const patch: RetentionPolicyPatch = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!allowedKeys.has(k)) {
       return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `Forbidden or unknown retention policy field '${k}'.` };
     }
     if (k === 'externalApiTransferAllowed') {
       if (typeof v !== 'boolean') return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `${k} must be a boolean.` };
-    } else if (k === 'allowedResidencyRegion') {
+      patch.externalApiTransferAllowed = v;
+      continue;
+    }
+    if (k === 'allowedResidencyRegion') {
       if (v !== 'IR_LOCAL_ONLY' && v !== 'REGIONAL_EU' && v !== 'GLOBAL_EXPLICIT_OPT_IN') {
         return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: 'Invalid allowedResidencyRegion value.' };
       }
-    } else {
-      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 3650) {
-        return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `${k} must be a finite number between 0 and 3650.` };
-      }
+      patch.allowedResidencyRegion = v;
+      continue;
     }
-    patch[k] = v;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 3650) {
+      return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', message: `${k} must be an integer between 0 and 3650.` };
+    }
+    switch (k) {
+      case 'rawAudioTtlDays': patch.rawAudioTtlDays = v; break;
+      case 'intermediateChunksTtlHours': patch.intermediateChunksTtlHours = v; break;
+      case 'rawTranscriptTtlDays': patch.rawTranscriptTtlDays = v; break;
+      case 'redactedTranscriptTtlDays': patch.redactedTranscriptTtlDays = v; break;
+      case 'diagnosticsTtlDays': patch.diagnosticsTtlDays = v; break;
+      case 'securityLogsTtlDays': patch.securityLogsTtlDays = v; break;
+    }
   }
   return { ok: true, patch };
 }

@@ -48,6 +48,8 @@ import {
   GLOBAL_PLATFORM_CONTROL_PLANE,
   PHASE10_PUBLIC_MODEL_CATALOG,
 } from './src/platform/PlatformControlPlaneEngine.ts';
+import type { OrganizationRole } from './src/platform/PlatformContractsAndSchemas.ts';
+import { getActiveOrganizationRoleForOperation } from './src/security/AuthorizationPolicyEngine.ts';
 import { PlatformDataPlaneGateway } from './src/platform/PlatformDataPlaneGateway.ts';
 import { PlatformControlPlaneGateway } from './src/platform/PlatformControlPlaneGateway.ts';
 import { createPlatformControlPlaneHttpRouter } from './src/platform/PlatformControlPlaneHttpRouter.ts';
@@ -109,6 +111,7 @@ import {
 interface SandboxStudioScope {
   readonly tenantId: string;
   readonly operatorId: string;
+  readonly operatorRole: OrganizationRole;
 }
 
 function getSandboxStudioScope(res: express.Response): SandboxStudioScope {
@@ -150,7 +153,22 @@ const requireSandboxStudioAccess: express.RequestHandler = (req, res, next) => {
     return;
   }
 
-  res.locals.sandboxStudioScope = { tenantId, operatorId } satisfies SandboxStudioScope;
+  const operatorRole = getActiveOrganizationRoleForOperation(
+    GLOBAL_PLATFORM_CONTROL_PLANE,
+    tenantId,
+    operatorId,
+    'ML_ROLLBACK_DEPLOYMENT',
+  );
+  if (!operatorRole) {
+    res.status(403).json({ error: 'SANDBOX_STUDIO_MEMBERSHIP_REQUIRED' });
+    return;
+  }
+
+  res.locals.sandboxStudioScope = {
+    tenantId,
+    operatorId,
+    operatorRole,
+  } satisfies SandboxStudioScope;
   next();
 };
 
@@ -1315,10 +1333,12 @@ async function startServer() {
     try {
       await modelFactoryGateway.service.ensureSandboxDemoSeeded(getSandboxStudioScope(res).tenantId);
       try {
+        const scope = getSandboxStudioScope(res);
         const result = modelFactoryGateway.service.rollbackDeployment({
-          tenantId: getSandboxStudioScope(res).tenantId,
+          tenantId: scope.tenantId,
           deploymentId: req.params.deploymentId,
-          actorId: getSandboxStudioScope(res).operatorId,
+          actorId: scope.operatorId,
+          actorRole: scope.operatorRole,
           reason: 'Sandbox emergency rollback verification drill',
         });
         res.json(result);
