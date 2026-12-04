@@ -87,7 +87,6 @@ def main() -> int:
         )
         emit({
             "type": "ready",
-            "protocolVersion": WORKER_PROTOCOL_VERSION,
             "ok": True,
             "runtime": "sherpa-onnx-python-persistent",
             "runtimeVersion": getattr(sherpa_onnx, "__version__", "unknown"),
@@ -126,7 +125,6 @@ def main() -> int:
             emit({
                 "type": "result",
                 "protocolVersion": WORKER_PROTOCOL_VERSION,
-                "protocolVersion": WORKER_PROTOCOL_VERSION,
                 "requestId": request_id,
                 "ok": True,
                 "lang": str(getattr(result, "lang", "") or ""),
@@ -138,6 +136,7 @@ def main() -> int:
             })
         except Exception as exc:
             error_code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "WORKER_INFERENCE_FAILED"
+            error_code = str(error_code).split(":", 1)[0]
             if error_code not in {
                 "AUDIO_CHUNK_NOT_FOUND",
                 "UNSUPPORTED_CANONICAL_WAV",
@@ -149,6 +148,7 @@ def main() -> int:
                 error_code = "WORKER_INFERENCE_FAILED"
             emit({
                 "type": "result",
+                "protocolVersion": WORKER_PROTOCOL_VERSION,
                 "requestId": str(locals().get("request_id", "")),
                 "ok": False,
                 "error": error_code,

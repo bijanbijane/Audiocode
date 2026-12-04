@@ -37,7 +37,7 @@ interface RawTimedWord {
   startSec: number;
   endSec: number;
   alignmentSource: 'ASR' | 'AcousticSnap';
-  confidence: number;
+  confidence: number | null;
 }
 
 /**
@@ -67,7 +67,7 @@ export function buildCompanionTranscriptTokens(params: {
           startSec,
           endSec,
           alignmentSource: 'ASR',
-          confidence: 0.9,
+          confidence: null,
         });
       }
     } else if (seg.text && seg.text.trim().length > 0) {
@@ -83,7 +83,7 @@ export function buildCompanionTranscriptTokens(params: {
           startSec: ws,
           endSec: we,
           alignmentSource: 'AcousticSnap',
-          confidence: 0.85,
+          confidence: null,
         });
       });
     }

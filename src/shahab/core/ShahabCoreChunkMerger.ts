@@ -302,6 +302,16 @@ export function mergeChunkedTranscriptWords<T extends TimedWordLike>(params: {
     const cleanStart = Number(startSec.toFixed(4));
     const cleanEnd = Number(Math.max(cleanStart + 0.001, endSec).toFixed(4));
 
+    if (out.length > 0) {
+      const prev = out[out.length - 1];
+      if (prev.endSec > cleanStart) {
+        out[out.length - 1] = {
+          ...prev,
+          endSec: Number(Math.min(prev.endSec, cleanStart).toFixed(4)),
+        };
+      }
+    }
+
     out.push({
       ...w,
       startSec: cleanStart,

@@ -162,7 +162,7 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
         availability: 'AVAILABLE_NOW',
         ready: true,
         reason: 'Verified local Sherpa-ONNX runtime ready.',
-        timestampsSupported: true,
+        timestampsSupported: false,
         diarizationSupported: false,
         backendEngine: 'sherpa-onnx-cpu',
         modelDigestSha256: SHAHAB_FA_LITE_MANIFEST.files[0].sha256Hex,
@@ -265,7 +265,7 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
           text: s.text,
         })),
         processedSamples16k: artifact.totalSamples16k,
-        timestampsAvailable: Boolean(request.timestamps),
+        timestampsAvailable: false,
         diarizationAvailable: false,
       };
     }

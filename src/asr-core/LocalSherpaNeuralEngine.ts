@@ -961,6 +961,9 @@ async function startPersistentSherpaPythonWorker(params: {
           throw new Error('SHAHAB_PYTHON_WORKER_RESPONSE_MISMATCH');
         }
         if (response.protocolVersion !== SHAHAB_PYTHON_WORKER_PROTOCOL_VERSION) {
+          if (response.ok !== true) {
+            throw new Error(`SHAHAB_PYTHON_INFERENCE_FAILED: ${String(response.error ?? 'Unknown inference error')}`);
+          }
           throw new Error('SHAHAB_PYTHON_WORKER_PROTOCOL_MISMATCH');
         }
         if (response.ok !== true) {

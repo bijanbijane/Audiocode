@@ -200,8 +200,11 @@ export function auditShahabMetadataIntegrity(params: {
       const parsedManifest = JSON.parse(rawManifest.toString('utf8')) as {
         ed25519SignatureBase64?: string | null;
       };
+      const canonicalManifest = { ...parsedManifest };
+      delete canonicalManifest.ed25519SignatureBase64;
+      const canonicalBytes = Buffer.from(JSON.stringify(canonicalManifest), 'utf8');
       const sigCheck = verifyManifestEd25519Signature({
-        manifestBytes: rawManifest,
+        manifestBytes: canonicalBytes,
         signatureBase64: parsedManifest.ed25519SignatureBase64 ?? null,
         publicKeyPem: params.publicKeyPem ?? null,
       });
