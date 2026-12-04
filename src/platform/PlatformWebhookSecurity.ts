@@ -8,7 +8,7 @@ import {
   type PublicWebhookEventType,
 } from './PlatformContractsAndSchemas';
 
-export const MAX_WEBHOOK_ENDPOINTS_PER_ORGANIZATION = 10;
+export const MAX_WEBHOOK_ENDPOINTS_PER_ORGANIZATION = 25;
 
 export type WebhookDnsLookupFn = (
   hostname: string,

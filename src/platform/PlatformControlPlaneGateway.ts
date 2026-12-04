@@ -33,6 +33,7 @@ import type {
   PublicModelCatalogEntry,
 } from './PlatformContractsAndSchemas';
 import {
+  MAX_WEBHOOK_ENDPOINTS_PER_ORGANIZATION,
   validateWebhookDestinationUrl,
   validateWebhookEventSubscriptions,
   type WebhookDnsLookupFn,
@@ -1084,7 +1085,7 @@ export class PlatformControlPlaneGateway {
           body: buildPlatformErrorEnvelope({
             code: 'CONFLICT',
             message: msg.includes('LIMIT')
-              ? 'Organization has reached the maximum limit of 25 webhook endpoints.'
+              ? `Organization has reached the maximum limit of ${MAX_WEBHOOK_ENDPOINTS_PER_ORGANIZATION} webhook endpoints.`
               : 'Webhook destination URL is already registered for this organization.',
             requestId: auth.context.requestId,
           }),
