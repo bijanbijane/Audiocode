@@ -421,7 +421,12 @@ export class CompanionWebClient {
         panel_version: '1.0.0',
         host_adapter_version: '1.0.0',
         expected_contract_version: '2.0.0',
-        ...handshakeIdentity,
+        expected_asr_contract_version: '',
+        expected_cep_transcript_schema_version: '',
+        public_key_spki: handshakeIdentity.publicKeySpki,
+        signature: handshakeIdentity.signature,
+        handshake_nonce: handshakeIdentity.handshakeNonce,
+        timestamp_ms: handshakeIdentity.timestampMs,
       }),
     });
     const data = await parseJsonResponseSafe<{

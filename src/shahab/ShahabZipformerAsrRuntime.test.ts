@@ -480,10 +480,11 @@ test('SDK verifies the opened regular file, rejects symlinked parents and escape
     assert.deepEqual(read(audioPath, 0), Buffer.from('authorized-audio'));
 
     const originalOpenSync = fs.openSync;
+    const canonicalAudioPath = fs.realpathSync(audioPath);
     let replaced = false;
     try {
       fs.openSync = ((targetPath: fs.PathLike, flags: fs.OpenMode, mode?: number) => {
-        if (!replaced && targetPath.toString() === audioPath) {
+        if (!replaced && targetPath.toString() === canonicalAudioPath) {
           replaced = true;
           fs.renameSync(replacementPath, audioPath);
         }

@@ -1137,16 +1137,29 @@ export class ShahabSdkEngine {
       ) {
         throw new Error('PATH_CONFINEMENT');
       }
-      let openedPath: string;
-      try {
-        openedPath = fs.realpathSync(`/proc/self/fd/${fd}`);
-      } catch {
+      let openedPath: string | null = null;
+      for (const descriptorPath of [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`]) {
         try {
-          openedPath = fs.realpathSync(`/dev/fd/${fd}`);
+          const candidatePath = fs.realpathSync(descriptorPath);
+          // Some platforms expose /dev/fd/N as a synthetic path rather than resolving
+          // it to the opened file. Ignore that representation; fstat identity was
+          // already matched against the canonical pre-open stat above.
+          if (
+            candidatePath === descriptorPath ||
+            candidatePath.startsWith('/dev/fd/') ||
+            candidatePath.startsWith('/proc/self/fd/')
+          ) {
+            continue;
+          }
+          openedPath = candidatePath;
+          break;
         } catch {
-          throw new Error('PATH_CONFINEMENT');
+          // Try the platform's alternate descriptor filesystem.
         }
       }
+      // When descriptor-path introspection is unavailable, the opened descriptor's
+      // device/inode/size/timestamps must still match the canonical resolved target.
+      openedPath ??= resolved;
       const openedRelative = path.relative(root, openedPath);
       if (
         openedPath !== resolved ||
