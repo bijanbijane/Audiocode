@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpenCheck,
   Check,
   ChevronDown,
   ChevronUp,
   Eye,
   Flag,
+  Hash,
   Languages,
   Play,
   Redo2,
@@ -16,6 +18,7 @@ import {
   ShieldCheck,
   Sparkles,
   Undo2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { EditDecisionListSnapshot, EditProposal } from '../ai-engine/edit-decision';
@@ -64,6 +67,13 @@ interface EdlReviewPanelProps {
     updates: ReadonlyArray<{ tokenId: string; displayText: string }>,
     descriptionFa?: string,
   ) => void;
+  onRestoreProsodicPunctuation?: () => void;
+  onConvertColloquialToFormal?: () => void;
+  onNormalizeNumbersAndCompounds?: () => void;
+  onOptimizeTrilingualAsr?: (mode: 'LATIN_TECHNICAL' | 'PERSIAN_TRANSLITERATED') => void;
+  englishRenderMode?: 'LATIN_TECHNICAL' | 'PERSIAN_TRANSLITERATED';
+  requestedTab?: PanelTab | null;
+  requestedTabNonce?: number;
 }
 
 type PanelTab = 'edl' | 'events' | 'linguistics';
@@ -149,6 +159,13 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
   onRedoEdl,
   onApplyLinguisticReadableText,
   onApplyLinguisticBatchUpdates,
+  onRestoreProsodicPunctuation,
+  onConvertColloquialToFormal,
+  onNormalizeNumbersAndCompounds,
+  onOptimizeTrilingualAsr,
+  englishRenderMode = 'LATIN_TECHNICAL',
+  requestedTab = null,
+  requestedTabNonce,
 }) => {
   const isFa = locale === 'fa';
   const [activeTab, setActiveTab] = useState<PanelTab>('edl');
@@ -160,6 +177,13 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
       setIsDrawerOpen(true);
     }
   }, [forceExpanded]);
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab);
+      setIsDrawerOpen(true);
+    }
+  }, [requestedTab, requestedTabNonce]);
 
   // P13 Persian Linguistic Refinement interactive state (non-destructive, versioned)
   const [lingLayer, setLingLayer] = useState<TranscriptLayerKind>('READABLE');
@@ -811,6 +835,64 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
             forceExpanded ? 'flex-1 min-h-0' : 'max-h-[260px]'
           }`}
         >
+          {(onRestoreProsodicPunctuation ||
+            onConvertColloquialToFormal ||
+            onNormalizeNumbersAndCompounds ||
+            onOptimizeTrilingualAsr) && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-[var(--avp-border-subtle)]">
+              {onRestoreProsodicPunctuation && (
+                <button
+                  type="button"
+                  data-testid="btn-restore-punctuation"
+                  onClick={onRestoreProsodicPunctuation}
+                  className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] px-2 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[11px] font-medium cursor-pointer"
+                >
+                  <BookOpenCheck className="w-3.5 h-3.5 text-[var(--avp-accent-text)]" aria-hidden="true" />
+                  <span>{isFa ? 'علائم سجاوندی' : 'Punctuation'}</span>
+                </button>
+              )}
+              {onConvertColloquialToFormal && (
+                <button
+                  type="button"
+                  data-testid="btn-formalize-colloquial"
+                  onClick={onConvertColloquialToFormal}
+                  className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] px-2 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[11px] font-medium cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-[var(--avp-accent-text)]" aria-hidden="true" />
+                  <span>{isFa ? 'محاوره به معیار' : 'Formalize'}</span>
+                </button>
+              )}
+              {onNormalizeNumbersAndCompounds && (
+                <button
+                  type="button"
+                  data-testid="btn-normalize-numbers-compounds"
+                  onClick={onNormalizeNumbersAndCompounds}
+                  className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] px-2 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[11px] font-medium cursor-pointer"
+                >
+                  <Hash className="w-3.5 h-3.5 text-[var(--avp-accent-text)]" aria-hidden="true" />
+                  <span>{isFa ? 'اعداد و نیم‌فاصله' : 'Normalize'}</span>
+                </button>
+              )}
+              {onOptimizeTrilingualAsr && (
+                <button
+                  type="button"
+                  data-testid="btn-optimize-trilingual-asr"
+                  onClick={() =>
+                    onOptimizeTrilingualAsr(
+                      englishRenderMode === 'LATIN_TECHNICAL'
+                        ? 'PERSIAN_TRANSLITERATED'
+                        : 'LATIN_TECHNICAL',
+                    )
+                  }
+                  className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[28px] px-2 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[11px] font-medium cursor-pointer"
+                >
+                  <Languages className="w-3.5 h-3.5 text-[var(--avp-accent-text)]" aria-hidden="true" />
+                  <span>{isFa ? 'بهینه‌سازی سه‌زبانه' : 'Trilingual'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {lingStatusMsg && (
             <div className="rounded-lg border border-[var(--avp-accent)]/30 bg-[var(--avp-accent-soft)] px-2.5 py-2 text-[var(--avp-text)]">
               {lingStatusMsg}
@@ -891,7 +973,7 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => handleAcceptLingCandidate(cand)}
-                              className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] px-2.5 rounded bg-[var(--avp-accent)] text-white hover:bg-[var(--avp-accent-hover)] cursor-pointer text-[11px] font-semibold"
+                              className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] px-2.5 rounded bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] hover:bg-[var(--avp-brand-solid-hover)] cursor-pointer text-[11px] font-semibold"
                             >
                               <Check className="w-3 h-3" />
                               <span>{isFa ? 'اعمال روی لایه خوانا' : 'Accept'}</span>

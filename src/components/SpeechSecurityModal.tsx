@@ -67,6 +67,16 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
     setLoading(true);
     setSandboxGateState('none');
     try {
+      const capResp = await fetch('/api/v1/security/sandbox/capabilities');
+      if (capResp.ok) {
+        const capJson = (await capResp.json()) as { enabled?: boolean };
+        if (capJson.enabled === false) {
+          setData(null);
+          setSandboxGateState('disabled');
+          setActionMsg(null);
+          return;
+        }
+      }
       const resp = await fetch('/api/v1/security/sandbox/overview');
       if (resp.status === 404) {
         setData(null);

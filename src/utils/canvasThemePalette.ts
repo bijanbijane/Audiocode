@@ -26,6 +26,9 @@ export interface CanvasThemePalette {
   readonly danger: string;
   readonly waveBg: string;
   readonly waveSurface: string;
+  readonly waveBorder: string;
+  readonly waveText: string;
+  readonly waveTextMuted: string;
   readonly waveStroke: string;
   readonly waveStrokeSecondary: string;
   readonly waveSelection: string;
@@ -55,6 +58,9 @@ const FALLBACK_LIGHT: CanvasThemePalette = {
   danger: '#C83742',
   waveBg: '#0D1520',
   waveSurface: '#131E2D',
+  waveBorder: 'rgba(148, 163, 184, 0.24)',
+  waveText: '#E2E8F0',
+  waveTextMuted: '#94A3B8',
   waveStroke: '#1FA38B',
   waveStrokeSecondary: '#38BDF8',
   waveSelection: '#E5A13B',
@@ -98,6 +104,9 @@ export function readCanvasThemePalette(): CanvasThemePalette {
     danger: readCssVar(style, '--avp-danger', FALLBACK_LIGHT.danger),
     waveBg: readCssVar(style, '--avp-wave-bg', FALLBACK_LIGHT.waveBg),
     waveSurface: readCssVar(style, '--avp-wave-surface', FALLBACK_LIGHT.waveSurface),
+    waveBorder: readCssVar(style, '--avp-wave-border', FALLBACK_LIGHT.waveBorder),
+    waveText: readCssVar(style, '--avp-wave-text', FALLBACK_LIGHT.waveText),
+    waveTextMuted: readCssVar(style, '--avp-wave-text-muted', FALLBACK_LIGHT.waveTextMuted),
     waveStroke: readCssVar(style, '--avp-wave-stroke', FALLBACK_LIGHT.waveStroke),
     waveStrokeSecondary: readCssVar(
       style,

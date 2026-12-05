@@ -1,25 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BookOpenCheck,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  Edit3,
   FileDiff,
   FileText,
-  Gauge,
-  Hash,
+  Languages,
   ListTree,
   Loader2,
   Mic,
   Pause,
   Play,
-  Scissors,
   Search,
-  ShieldAlert,
   Sliders,
   Sparkles,
   VolumeX,
@@ -33,15 +28,7 @@ import {
 } from '../contracts/v1_2';
 import { flicksToSeconds, secondsToFlicks } from '../engine/timebase';
 import {
-  computeMultiWordCutRange,
-  determineSyncSafeEditMode,
-} from '../engine/timeline';
-import {
   compareReferenceScriptWithTranscript,
-  computeTrilingualTranscriptStats,
-  exportTranscriptToPraatTextGrid,
-  exportTranscriptToSrt,
-  exportTranscriptToVtt,
   ProsodyAndChaptersReport,
   searchTranscriptPhonetically,
 } from '../engine/persianAsrTranscriber';
@@ -104,6 +91,9 @@ interface TranscriptPanelProps {
   timelineSelection?: WaveformSelectionState | null;
   onSyncTimelineSelection?: (sel: WaveformSelectionState | null) => void;
   onPlaySelectionRange?: (sel: WaveformSelectionState) => void;
+  controlledSelectedTokenIds?: string[];
+  onSelectedTokenIdsChange?: (ids: string[]) => void;
+  onRequestEditSingleWord?: (tokenId: string) => void;
   isTranscribingAsr?: boolean;
   executionMode?: 'LOCAL' | 'CLOUD';
   cloudAsrConfigured?: boolean;
@@ -145,6 +135,8 @@ interface TranscriptPanelProps {
   onPunchInSpectralMatchSelectedWords?: (selectedTokenIds: string[]) => boolean | void;
   onOptimizeTrilingualAsr?: (mode: EnglishScriptRenderMode) => void;
   englishRenderMode?: EnglishScriptRenderMode;
+  onOpenLinguisticsInspector?: () => void;
+  onOpenExportModal?: () => void;
 }
 
 interface MemoWordProps {
@@ -156,6 +148,7 @@ interface MemoWordProps {
   isSpokenPast: boolean;
   activeProgressPct: number;
   isRtl: boolean;
+  isFa: boolean;
   isSelected: boolean;
   isInTimelineSelection: boolean;
   isDeleted: boolean;
@@ -176,6 +169,7 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
     isSpokenPast,
     activeProgressPct,
     isRtl,
+    isFa,
     isSelected,
     isInTimelineSelection,
     isDeleted,
@@ -199,8 +193,8 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
         onClick={(e) => onWordClick(tok, index, e)}
         onDoubleClick={() => onWordDoubleClick(tok, index)}
         onKeyDown={(e) => onWordKeyDown(tok, index, e)}
-        title={`${tok.speakerName || 'گوینده'} · ${startSec.toFixed(2)}s${hasConfidence ? ` · ${(tok.confidence * 100).toFixed(0)}%` : ''}`}
-        className={`group relative inline-flex items-baseline gap-1 px-1.5 pt-0.5 pb-1 rounded-md leading-snug transition-colors cursor-pointer ${
+        title={`${tok.speakerName || (isFa ? 'گوینده' : 'Speaker')} · ${startSec.toFixed(2)}s${hasConfidence ? ` · ${(tok.confidence * 100).toFixed(0)}%` : ''}`}
+        className={`group relative inline-flex items-center sm:items-baseline gap-1 px-2 sm:px-1.5 min-h-[44px] sm:min-h-0 pt-0.5 pb-1 rounded-md leading-snug transition-colors cursor-pointer ${
           isDeleted
             ? 'text-[var(--avp-danger)] line-through decoration-2 decoration-[var(--avp-danger)] bg-[var(--avp-danger-soft)]/60'
             : isSelected
@@ -210,7 +204,7 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
               : isSearchHit
                 ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-text)] ring-1 ring-[var(--avp-warning)] font-medium'
                 : isActivePlayhead
-                  ? 'bg-[var(--avp-brand)]/20 text-[var(--avp-text)] font-bold ring-1.5 ring-[var(--avp-brand)] shadow-xs'
+                  ? 'bg-[var(--avp-brand)]/20 text-[var(--avp-text)] font-bold ring-[1.5px] ring-[var(--avp-brand)] shadow-xs'
                   : isInTimelineSelection
                     ? 'bg-[var(--avp-warning-soft)]/70 text-[var(--avp-text)] border-b-2 border-[var(--avp-warning)]'
                     : tok.isCrosstalkSuppressed
@@ -287,7 +281,7 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
           <AlertTriangle
             className={`w-3 h-3 shrink-0 self-center ${isSelected ? 'text-[var(--avp-on-brand)]' : 'text-[var(--avp-warning)]'}`}
             strokeWidth={1.75}
-            aria-label="خطر کسره اضافه معلق"
+            aria-label={isFa ? 'خطر کسره اضافه معلق' : 'Trailing ezafe risk'}
           />
         )}
       </button>
@@ -340,13 +334,11 @@ const TranscriptGapItem = React.memo<MemoGapProps>(
         onClick={() => onSelectGap(gap)}
         title={titleText}
         aria-label={titleText}
-        className={`relative inline-flex items-baseline gap-1 self-baseline rounded-md leading-snug transition-colors cursor-pointer select-none ${
-          isSilence || isPause ? 'px-1.5 py-0.5 text-[11px]' : 'px-1 py-0.5 text-[10.5px]'
-        } ${
+        className={`relative inline-flex items-center sm:items-baseline gap-1 self-baseline rounded-md leading-snug transition-colors cursor-pointer select-none min-h-[44px] sm:min-h-0 px-2 sm:px-1.5 py-0.5 text-[11px] ${
           isActivePause
-            ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)] font-semibold ring-1.5 ring-[var(--avp-warning)] shadow-xs'
+            ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)] font-semibold ring-[1.5px] ring-[var(--avp-warning)] shadow-xs'
             : isSelectedGap
-              ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold ring-1.5 ring-[var(--avp-accent)]'
+              ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold ring-[1.5px] ring-[var(--avp-accent)]'
               : isSilence
                 ? 'border border-dashed border-[var(--avp-warning)]/45 bg-[var(--avp-warning-soft)]/55 text-[var(--avp-warning-text)] hover:bg-[var(--avp-warning-soft)]'
                 : isPause
@@ -367,7 +359,7 @@ const TranscriptGapItem = React.memo<MemoGapProps>(
             aria-hidden="true"
           />
         ) : (
-          <span aria-hidden="true" className="text-[10.5px] tracking-tighter opacity-70">
+          <span aria-hidden="true" className="text-[11px] tracking-tighter opacity-70">
             ··
           </span>
         )}
@@ -376,7 +368,7 @@ const TranscriptGapItem = React.memo<MemoGapProps>(
             {isSilence ? (isFa ? 'سکوت' : 'Silence') : isFa ? 'مکث' : 'Pause'}
           </span>
         )}
-        <bdi dir="ltr" className="avp-bidi-num text-[10.5px]">
+        <bdi dir="ltr" className="avp-bidi-num text-[11px]">
           {durLabel}s
         </bdi>
         {isActivePause && (
@@ -424,6 +416,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   timelineSelection = null,
   onSyncTimelineSelection,
   onPlaySelectionRange,
+  controlledSelectedTokenIds,
+  onSelectedTokenIdsChange,
+  onRequestEditSingleWord,
   isTranscribingAsr = false,
   executionMode = 'LOCAL',
   cloudAsrConfigured = false,
@@ -442,28 +437,29 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onOpenLocalModelInstaller,
   onSwitchToLocalExecutionMode,
   onSeekSec,
-  onCutSelectedWords,
-  onUpdateTokenDisplayText,
   onRunPersianAsr,
   onRunForcedAlignment,
-  onRestoreProsodicPunctuation,
-  onConvertColloquialToFormal,
-  onNormalizeNumbersAndCompounds,
-  onRedactSelectedWords,
   prosodyAndChaptersReport,
   onApplyCustomLexicon,
-  onWsolaTimeStretchSelectedWords,
-  onPunchInSpectralMatchSelectedWords,
-  onOptimizeTrilingualAsr,
-  englishRenderMode = 'LATIN_TECHNICAL',
+  onOpenLinguisticsInspector,
+  onOpenExportModal,
 }) => {
   const isFa = locale === 'fa';
   const [layer, setLayer] = useState<TranscriptLayer>('display');
-  const [selectedTokenIds, setSelectedTokenIds] = useState<string[]>([]);
+  const [internalSelectedTokenIds, setInternalSelectedTokenIds] = useState<string[]>([]);
+  const selectedTokenIds =
+    controlledSelectedTokenIds !== undefined ? controlledSelectedTokenIds : internalSelectedTokenIds;
+  const setSelectedTokenIds = useCallback(
+    (next: string[]) => {
+      if (controlledSelectedTokenIds === undefined) {
+        setInternalSelectedTokenIds(next);
+      }
+      onSelectedTokenIdsChange?.(next);
+    },
+    [controlledSelectedTokenIds, onSelectedTokenIdsChange],
+  );
   const [anchorTokenIndex, setAnchorTokenIndex] = useState<number | null>(null);
   const [anchorTokenId, setAnchorTokenId] = useState<string | null>(null);
-  const [editingTokenId, setEditingTokenId] = useState<string | null>(null);
-  const [editingTextValue, setEditingTextValue] = useState<string>('');
   const [showAdvancedTools, setShowAdvancedTools] = useState<boolean>(false);
   const [showForcedAlignDrawer, setShowForcedAlignDrawer] = useState<boolean>(false);
   const [forcedAlignError, setForcedAlignError] = useState<string | null>(null);
@@ -481,9 +477,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   const [phoneticQuery, setPhoneticQuery] = useState<string>('');
   const [showMobileSearch, setShowMobileSearch] = useState<boolean>(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
-  const [subtitlePreviewMode, setSubtitlePreviewMode] = useState<
-    'none' | 'srt' | 'vtt' | 'textgrid'
-  >('none');
   const [showScriptDiffDrawer, setShowScriptDiffDrawer] = useState<boolean>(false);
   const [referenceBookScript, setReferenceBookScript] = useState<string>(
     'سلام امروز پادکست جذاب ما درباره هوش مصنوعی صحبت می‌کنیم و نتیجه‌هایش عالی است',
@@ -506,7 +499,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     setSelectedTokenIds([]);
     setAnchorTokenIndex(null);
     setAnchorTokenId(null);
-    setEditingTokenId(null);
     setForcedAlignError(null);
     setWindowPage(0);
   }, [projectSessionNonce]);
@@ -702,8 +694,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     }
   };
 
-  const trilingualStats = useMemo(() => computeTrilingualTranscriptStats(tokens), [tokens]);
-
   const scriptDiffReport = useMemo(() => {
     if (!showScriptDiffDrawer) return null;
     const primaryTrackId = tracks[0]?.id ?? 'track-host';
@@ -713,37 +703,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       targetTrackId: primaryTrackId,
     });
   }, [showScriptDiffDrawer, referenceBookScript, tokens, tracks]);
-
-  const multiWordCutSpec = useMemo(
-    () => computeMultiWordCutRange(tokens, activeSelectedIds),
-    [tokens, activeSelectedIds],
-  );
-
-  const validatedSelectedAudioRange = useMemo(
-    () => resolveSelectionAudioRange(tokens, activeSelectedIds, totalDurationSec),
-    [tokens, activeSelectedIds, totalDurationSec],
-  );
-
-  const syncSafetyDecision = useMemo(() => {
-    if (!multiWordCutSpec) return null;
-    return determineSyncSafeEditMode(
-      tracks,
-      multiWordCutSpec.trackId,
-      multiWordCutSpec.range,
-      tokens,
-      pcmSources,
-      sampleRate,
-    );
-  }, [tracks, multiWordCutSpec, tokens, pcmSources, sampleRate]);
-
-  const subtitlePreviewContent = useMemo(() => {
-    if (subtitlePreviewMode === 'srt') return exportTranscriptToSrt(tokens);
-    if (subtitlePreviewMode === 'vtt') return exportTranscriptToVtt(tokens);
-    if (subtitlePreviewMode === 'textgrid') {
-      return exportTranscriptToPraatTextGrid(tokens, totalDurationSec);
-    }
-    return '';
-  }, [tokens, subtitlePreviewMode, totalDurationSec]);
 
   const syncSelectionToTimeline = useCallback(
     (ids: string[], trackId: string) => {
@@ -769,7 +728,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     (gap: InterWordGap) => {
       onSeekSec(gap.startSec);
       setSelectedTokenIds([]);
-      setEditingTokenId(null);
       onSyncTimelineSelection?.({
         startSec: gap.startSec,
         endSec: gap.endSec,
@@ -777,7 +735,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         scope: 'all',
       });
     },
-    [onSeekSec, onSyncTimelineSelection],
+    [onSeekSec, onSyncTimelineSelection, setSelectedTokenIds],
   );
 
   const handleWordClick = useCallback(
@@ -839,10 +797,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       setAnchorTokenIndex(globalIndex);
       setSelectedTokenIds([tok.id]);
       syncSelectionToTimeline([tok.id], tok.trackId);
-      setEditingTokenId(tok.id);
-      setEditingTextValue(tok.displayText);
+      onRequestEditSingleWord?.(tok.id);
     },
-    [onSeekSec, syncSelectionToTimeline],
+    [onRequestEditSingleWord, onSeekSec, setSelectedTokenIds, syncSelectionToTimeline],
   );
 
   const handleWordKeyDown = useCallback(
@@ -859,7 +816,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       }
       if (e.key === 'Escape') {
         setSelectedTokenIds([]);
-        setEditingTokenId(null);
         onSyncTimelineSelection?.(null);
         return;
       }
@@ -889,64 +845,20 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         onSeekSec(flicksToSeconds(nextTok.range?.startFlicks ?? 0));
       }
     },
-    [anchorTokenIndex, isFa, onSeekSec, onSyncTimelineSelection, syncSelectionToTimeline, tokens],
+    [
+      anchorTokenIndex,
+      deletedWordTokenIds,
+      isFa,
+      onDeleteSelectedWords,
+      onRestoreWord,
+      onSeekSec,
+      onSyncTimelineSelection,
+      setSelectedTokenIds,
+      syncSelectionToTimeline,
+      tokens,
+      wordInteractionMode,
+    ],
   );
-
-  const handleStartEditSingleWord = () => {
-    if (activeSelectedIds.length !== 1) return;
-    const tok = tokens.find((t) => t.id === activeSelectedIds[0]);
-    if (!tok) return;
-    setEditingTokenId(tok.id);
-    setEditingTextValue(tok.displayText);
-  };
-
-  const handleSaveSingleWordEdit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingTokenId || !editingTextValue.trim()) return;
-    onUpdateTokenDisplayText(editingTokenId, editingTextValue.trim());
-    setEditingTokenId(null);
-    setSelectedTokenIds([]);
-  };
-
-  const handleApplyCut = (explicitMode?: RecommendationActionMode) => {
-    if (activeSelectedIds.length === 0) return;
-    const applied = onCutSelectedWords(activeSelectedIds, explicitMode);
-    if (applied !== false) {
-      setSelectedTokenIds([]);
-      setEditingTokenId(null);
-      onSyncTimelineSelection?.(null);
-    }
-  };
-
-  const handlePreviewSelectedWords = () => {
-    if (!validatedSelectedAudioRange || !onPlaySelectionRange) return;
-    const trackId = multiWordCutSpec?.trackId ?? tracks[0]?.id ?? 'track-host';
-    onPlaySelectionRange({
-      startSec: validatedSelectedAudioRange.startSec,
-      endSec: validatedSelectedAudioRange.endSec,
-      trackId,
-      scope: 'all',
-    });
-  };
-
-  const handleDownloadSubtitleFile = (format: 'srt' | 'vtt' | 'textgrid') => {
-    const content =
-      format === 'srt'
-        ? exportTranscriptToSrt(tokens)
-        : format === 'vtt'
-          ? exportTranscriptToVtt(tokens)
-          : exportTranscriptToPraatTextGrid(tokens, totalDurationSec);
-    const ext = format === 'textgrid' ? 'TextGrid' : format;
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `avapardaz-transcript.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  };
 
   const openForcedAlignDrawer = () => {
     setShowAdvancedTools(true);
@@ -1131,26 +1043,27 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       aria-label={isFa ? 'تدوین متن‌محور و رونویسی' : 'Text-Based Transcript Editor'}
       className="avp-pane relative flex-1 flex flex-col min-h-0 overflow-hidden"
     >
-      {/* Responsive Editorial Toolbar (2-Row Collision-Free <640px Mobile, Single-Line >=38px Desktop) */}
-      <div className="min-h-[44px] sm:min-h-[38px] sm:h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-0 border-b border-[var(--avp-border)] bg-[var(--avp-surface)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-2 shrink-0">
-        {/* Row 1 (<sm) / Start (sm+): Title + Word Count Pill + Inline Desktop Search / Mobile Search Toggle */}
-        <div className="flex items-center justify-between sm:justify-start gap-1.5 sm:gap-2 min-w-0 sm:flex-1">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <h2 className="text-[12px] sm:text-[12.5px] font-bold text-[var(--avp-text)] whitespace-nowrap">
-              {isFa ? 'متن رونویسی' : 'Transcript'}
-            </h2>
-            <span
-              data-testid="transcript-token-count"
-              className="inline-flex items-center h-[22px] px-1.5 rounded bg-[var(--avp-surface-secondary)] border border-[var(--avp-border-subtle)] text-[11px] font-medium text-[var(--avp-text-secondary)] whitespace-nowrap"
-            >
-              <bdi dir="ltr" className="avp-bidi-num font-mono font-semibold">
-                {formatNumberForLocale(tokens.length, { persianDigits })}
-              </bdi>
-              <span className="hidden xl:inline ms-1">{isFa ? 'واژه' : 'words'}</span>
-            </span>
-          </div>
+      {/* Responsive Editorial Toolbar (Wraps cleanly in narrow 468px tablet panes & mobile, Single-Line >=1280px) */}
+      <div className="relative shrink-0">
+        <div className="min-h-[44px] xl:min-h-[38px] px-2.5 sm:px-3 py-1.5 xl:py-1 border-b border-[var(--avp-border)] bg-[var(--avp-surface)] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+          {/* Row 1 (<xl) / Start (xl+): Title + Word Count Pill + Inline Desktop Search / Compact Search Toggle */}
+          <div className="flex items-center justify-between sm:justify-start gap-1.5 sm:gap-2 min-w-0 shrink-0 xl:flex-1">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <h2 className="text-[12px] sm:text-[12.5px] font-bold text-[var(--avp-text)] whitespace-nowrap">
+                {isFa ? 'متن رونویسی' : 'Transcript'}
+              </h2>
+              <span
+                data-testid="transcript-token-count"
+                className="inline-flex items-center h-[22px] px-1.5 rounded bg-[var(--avp-surface-secondary)] border border-[var(--avp-border-subtle)] text-[11px] font-medium text-[var(--avp-text-secondary)] whitespace-nowrap"
+              >
+                <bdi dir="ltr" className="avp-bidi-num font-mono font-semibold">
+                  {formatNumberForLocale(tokens.length, { persianDigits })}
+                </bdi>
+                <span className="hidden xl:inline ms-1">{isFa ? 'واژه' : 'words'}</span>
+              </span>
+            </div>
 
-          <span className="avp-divider-v hidden xl:inline-block" aria-hidden="true" />
+            <span className="avp-divider-v hidden xl:inline-block" aria-hidden="true" />
 
           {/* Desktop Inline Search Input (xl+) */}
           <div className="hidden xl:flex items-center gap-1 flex-1 min-w-0 max-w-[220px]">
@@ -1247,12 +1160,12 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           </div>
         </div>
 
-        {/* Row 2 (<sm) / End (sm+): Layer Segmented + Framed Text Tools + ASR Trigger */}
-        <div className="flex items-center justify-between sm:justify-end gap-1.5 shrink-0 w-full sm:w-auto">
+        {/* Row 2 (<xl) / End (xl+): Layer Segmented + Framed Text Tools + ASR Trigger */}
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 min-w-0 max-w-full w-full sm:w-auto">
           <div
             role="group"
             aria-label={isFa ? 'حالت تعامل واژه' : 'Word interaction mode'}
-            className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-h-[44px] sm:min-h-[28px] sm:h-[28px] p-[2px]"
+            className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-w-[120px] min-h-[44px] sm:min-h-[28px] sm:h-[28px] p-[2px]"
           >
             {(['NAVIGATION', 'EDIT'] as const).map((mode) => (
               <button
@@ -1309,31 +1222,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
             <span className="hidden 2xl:inline">{isFa ? 'مکث‌ها' : 'Pauses'}</span>
           </button>
-
-          {wordInteractionMode === 'EDIT' && (
-            <>
-              <button
-                type="button"
-                data-testid="btn-delete-selected-words"
-                disabled={activeSelectedIds.length === 0}
-                onClick={() => onDeleteSelectedWords?.(activeSelectedIds)}
-                title={isFa ? 'حذف واژه‌های انتخاب‌شده — Delete' : 'Delete selected words — Delete'}
-                className="inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border border-[var(--avp-danger)]/35 bg-[var(--avp-danger-soft)] text-[var(--avp-danger)] text-[11px] font-medium disabled:opacity-40"
-              >
-                {isFa ? 'حذف انتخاب‌شده' : 'Delete selected'}
-              </button>
-              {activeSelectedIds.length === 1 && deletedWordTokenIds.includes(activeSelectedIds[0]) && (
-                <button
-                  type="button"
-                  data-testid="btn-restore-selected-word"
-                  onClick={() => onRestoreWord?.(activeSelectedIds[0])}
-                  className="inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border border-[var(--avp-accent)]/35 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] text-[11px] font-medium"
-                >
-                  {isFa ? 'بازگردانی' : 'Restore'}
-                </button>
-              )}
-            </>
-          )}
 
           <button
             type="button"
@@ -1443,7 +1331,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       {showAdvancedTools && (
         <div
           data-testid="transcript-advanced-tools-popover"
-          className="px-4 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-floating)] lg:bg-[var(--avp-surface-floating)]/98 lg:backdrop-blur-xs lg:absolute lg:top-[38px] lg:inset-x-0 lg:z-[var(--avp-z-popover)] lg:shadow-[var(--avp-shadow-md)] lg:max-h-[420px] lg:overflow-y-auto space-y-2.5 text-xs"
+          className="px-4 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-floating)] lg:bg-[var(--avp-surface-floating)]/98 lg:backdrop-blur-xs lg:absolute lg:top-full lg:inset-x-0 lg:z-[var(--avp-z-popover)] lg:shadow-[var(--avp-shadow-md)] lg:max-h-[420px] lg:overflow-y-auto space-y-2.5 text-xs"
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -1466,80 +1354,45 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               <span>{isFa ? 'تطبیق متن مرجع (Script Diff)' : 'Script Diff'}</span>
             </button>
 
-            {onRestoreProsodicPunctuation && (
-              <button
-                type="button"
-                data-testid="btn-restore-punctuation"
-                onClick={onRestoreProsodicPunctuation}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] cursor-pointer"
-              >
-                <BookOpenCheck className="w-3.5 h-3.5" />
-                <span>{isFa ? 'علائم سجاوندی' : 'Punctuation'}</span>
-              </button>
-            )}
-
-            {onConvertColloquialToFormal && (
-              <button
-                type="button"
-                data-testid="btn-formalize-colloquial"
-                onClick={onConvertColloquialToFormal}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] cursor-pointer"
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-                <span>{isFa ? 'محاوره به معیار' : 'Formalize'}</span>
-              </button>
-            )}
-
-            {onNormalizeNumbersAndCompounds && (
-              <button
-                type="button"
-                data-testid="btn-normalize-numbers-compounds"
-                onClick={onNormalizeNumbersAndCompounds}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] cursor-pointer"
-              >
-                <Hash className="w-3.5 h-3.5" />
-                <span>{isFa ? 'اعداد و نیم‌فاصله' : 'Normalize'}</span>
-              </button>
-            )}
-
-            {onOptimizeTrilingualAsr && (
-              <button
-                type="button"
-                data-testid="btn-optimize-trilingual-asr"
-                onClick={() =>
-                  onOptimizeTrilingualAsr(
-                    englishRenderMode === 'LATIN_TECHNICAL'
-                      ? 'PERSIAN_TRANSLITERATED'
-                      : 'LATIN_TECHNICAL',
-                  )
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] cursor-pointer"
-              >
-                <span>
-                  {isFa ? 'سه‌زبانه' : 'Trilingual'} ({trilingualStats.englishCount} EN)
-                </span>
-              </button>
-            )}
-
             <button
               type="button"
               data-testid="btn-toggle-prosody-lexicon"
               onClick={() => setShowProsodyLexiconDrawer((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] cursor-pointer"
+              className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[30px] px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-text)] cursor-pointer"
             >
-              <ListTree className="w-3.5 h-3.5" />
+              <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{isFa ? 'فصل‌بندی و واژگان' : 'Chapters & Lexicon'}</span>
             </button>
 
-            <button
-              type="button"
-              data-testid="btn-toggle-srt-preview"
-              onClick={() => setSubtitlePreviewMode((m) => (m === 'none' ? 'srt' : 'none'))}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>SRT / VTT / TextGrid</span>
-            </button>
+            {onOpenLinguisticsInspector && (
+              <button
+                type="button"
+                data-testid="btn-crosslink-linguistics"
+                onClick={() => {
+                  setShowAdvancedTools(false);
+                  onOpenLinguisticsInspector();
+                }}
+                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[30px] px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-accent-text)] cursor-pointer"
+              >
+                <Languages className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isFa ? 'پالایش زبان‌شناختی (EDL)' : 'Persian Linguistics (EDL)'}</span>
+              </button>
+            )}
+
+            {onOpenExportModal && (
+              <button
+                type="button"
+                data-testid="btn-crosslink-subtitle-export"
+                onClick={() => {
+                  setShowAdvancedTools(false);
+                  onOpenExportModal();
+                }}
+                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-[30px] px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-accent-text)] cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isFa ? 'خروجی SRT / VTT / TextGrid' : 'Export SRT / VTT / TextGrid'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1704,228 +1557,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             </div>
           )}
 
-          {subtitlePreviewMode !== 'none' && (
-            <div
-              data-testid="subtitle-export-drawer"
-              className="p-3 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  {(['srt', 'vtt', 'textgrid'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      data-testid={m === 'textgrid' ? 'btn-preview-textgrid' : undefined}
-                      onClick={() => setSubtitlePreviewMode(m)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-mono uppercase cursor-pointer ${
-                        subtitlePreviewMode === m
-                          ? 'bg-[var(--avp-accent)] text-white'
-                          : 'border border-[var(--avp-border)]'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="btn-download-srt"
-                    onClick={() => handleDownloadSubtitleFile('srt')}
-                    className="px-2 py-1 rounded-md border border-[var(--avp-border)] text-[11px] cursor-pointer"
-                  >
-                    SRT
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-download-vtt"
-                    onClick={() => handleDownloadSubtitleFile('vtt')}
-                    className="px-2 py-1 rounded-md border border-[var(--avp-border)] text-[11px] cursor-pointer"
-                  >
-                    VTT
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="btn-download-textgrid"
-                    onClick={() => handleDownloadSubtitleFile('textgrid')}
-                    className="px-2 py-1 rounded-md border border-[var(--avp-border)] text-[11px] cursor-pointer"
-                  >
-                    TextGrid
-                  </button>
-                </div>
-              </div>
-              <pre
-                data-testid="subtitle-preview-text"
-                dir="ltr"
-                className="max-h-32 overflow-y-auto p-2 rounded-lg bg-[var(--avp-surface-secondary)] font-mono text-[11px]"
-              >
-                {subtitlePreviewContent}
-              </pre>
-            </div>
-          )}
         </div>
       )}
-
-      {/* Contextual Word Selection Action Bar (Clear Separation: Text-Only Edit vs Audio Deletion) */}
-      {activeSelectedIds.length > 0 && (
-        <div
-          data-testid="transcript-word-edit-bar"
-          className="px-4 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-accent-soft)]/70 space-y-2 text-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-[var(--avp-accent-text)]">
-                {activeSelectedIds.length} {isFa ? 'واژه انتخاب‌شده' : 'word(s) selected'}
-              </span>
-              {validatedSelectedAudioRange && (
-                <span dir="ltr" className="font-mono text-[11px] text-[var(--avp-text-secondary)]">
-                  {validatedSelectedAudioRange.startSec.toFixed(2)}s –{' '}
-                  {validatedSelectedAudioRange.endSec.toFixed(2)}s (Δ{' '}
-                  {validatedSelectedAudioRange.durationSec.toFixed(2)}s)
-                </span>
-              )}
-              {syncSafetyDecision?.mode === 'in-place-room-tone-suppression' && (
-                <span className="text-[11px] text-[var(--avp-warning)] font-medium">
-                  · {isFa ? 'پیشنهاد حفظ سینک: Room Tone' : 'Sync-Safe: Room Tone'}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Preview Selected Words Audio */}
-              {onPlaySelectionRange && validatedSelectedAudioRange && (
-                <button
-                  type="button"
-                  data-testid="btn-preview-selected-words"
-                  onClick={handlePreviewSelectedWords}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-text)] font-medium cursor-pointer"
-                >
-                  <Play className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
-                  <span>{isFa ? 'پخش انتخاب' : 'Play Selection'}</span>
-                </button>
-              )}
-
-              {/* Action 1: Text-Only Correction (Explicitly does NOT modify audio) */}
-              {activeSelectedIds.length === 1 && (
-                <button
-                  type="button"
-                  data-testid="btn-edit-word-spelling"
-                  onClick={handleStartEditSingleWord}
-                  title={
-                    isFa
-                      ? 'اصلاح املای کلمه فقط در متن رونویسی — هیچ تغییری در فایل صوتی ایجاد نمی‌شود'
-                      : 'Edit transcript text only — does not alter audio'
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-text)] font-medium cursor-pointer"
-                >
-                  <Edit3 className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
-                  <span>{isFa ? 'اصلاح متن (بدون تغییر صوت)' : 'Edit Text Only'}</span>
-                </button>
-              )}
-
-              {/* Action 2: Audio Range Deletion (Non-destructive Ripple Cut) */}
-              <button
-                type="button"
-                data-testid="btn-cut-selected-words"
-                onClick={() => handleApplyCut()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--avp-danger)] hover:opacity-90 text-white font-semibold cursor-pointer"
-              >
-                <Scissors className="w-3 h-3" aria-hidden="true" />
-                <span>{isFa ? 'حذف از صوت' : 'Delete Audio'}</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="btn-roomtone-cut-words"
-                onClick={() => handleApplyCut('in-place-room-tone-suppression')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-accent)]/40 bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-medium cursor-pointer"
-              >
-                <VolumeX className="w-3 h-3" aria-hidden="true" />
-                <span>{isFa ? 'Room Tone درجا' : 'Room Tone'}</span>
-              </button>
-
-              {onRedactSelectedWords && (
-                <button
-                  type="button"
-                  data-testid="btn-redact-bleep-words"
-                  onClick={() => {
-                    if (onRedactSelectedWords(activeSelectedIds, 'BROADCAST_BLEEP_1KHZ') !== false) {
-                      setSelectedTokenIds([]);
-                    }
-                  }}
-                  title={isFa ? 'بوق سانسور ۱ کیلوهرتز' : '1kHz Bleep Redaction'}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] cursor-pointer"
-                >
-                  <ShieldAlert className="w-3 h-3 text-[var(--avp-warning)]" aria-hidden="true" />
-                  <span>{isFa ? 'بوق' : 'Bleep'}</span>
-                </button>
-              )}
-
-              {onWsolaTimeStretchSelectedWords && (
-                <button
-                  type="button"
-                  data-testid="btn-wsola-fast-words"
-                  onClick={() => {
-                    if (onWsolaTimeStretchSelectedWords(activeSelectedIds, 1.2) !== false) {
-                      setSelectedTokenIds([]);
-                    }
-                  }}
-                  title={isFa ? 'تند کردن گفتار انتخابی (WSOLA)' : 'Speed up selection (WSOLA)'}
-                  className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] cursor-pointer"
-                >
-                  <Gauge className="w-3 h-3" aria-hidden="true" />
-                  <span>1.2x</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedTokenIds([]);
-                  setEditingTokenId(null);
-                  onSyncTimelineSelection?.(null);
-                }}
-                aria-label={isFa ? 'لغو انتخاب واژه‌ها' : 'Clear word selection'}
-                className="p-1 rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {/* Inline Text-Only Spelling Correction Form */}
-          {editingTokenId && (
-            <form
-              onSubmit={handleSaveSingleWordEdit}
-              className="flex items-center gap-2 pt-1.5 border-t border-[var(--avp-border)]"
-            >
-              <label
-                htmlFor="input-edit-word-text"
-                className="text-[11px] text-[var(--avp-text-secondary)] shrink-0"
-              >
-                {isFa ? 'اصلاح فقط متن رونویسی:' : 'Transcript text only:'}
-              </label>
-              <input
-                id="input-edit-word-text"
-                type="text"
-                autoFocus
-                data-testid="input-edit-word-text"
-                value={editingTextValue}
-                onChange={(e) => setEditingTextValue(e.target.value)}
-                dir="auto"
-                className="flex-1 max-w-xs px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-lg border border-[var(--avp-accent)] bg-[var(--avp-surface)] text-xs text-[var(--avp-text)]"
-              />
-              <button
-                type="submit"
-                data-testid="btn-save-word-text"
-                className="avp-btn avp-btn-primary avp-btn-sm min-h-[44px] sm:min-h-[28px]"
-              >
-                {isFa ? 'ذخیره متن' : 'Save Text'}
-              </button>
-            </form>
-          )}
-        </div>
-      )}
+      </div>
 
       {/* Honest Inline ASR Status / Unavailability Panel */}
       {asrInlineFeedback && (
@@ -1975,7 +1609,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                     data-testid="btn-inline-cloud-gemini-asr"
                     disabled={isTranscribingAsr}
                     onClick={onRunCloudGeminiAsr}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--avp-accent)] text-white font-semibold text-xs hover:bg-[var(--avp-accent-hover)] disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] font-semibold text-xs hover:bg-[var(--avp-brand-solid-hover)] disabled:opacity-50 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
@@ -1995,7 +1629,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   type="button"
                   data-testid="btn-inline-switch-local"
                   onClick={onSwitchToLocalExecutionMode}
-                  className="px-2.5 py-1.5 rounded-lg bg-[var(--avp-accent)] text-white font-semibold text-xs cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] hover:bg-[var(--avp-brand-solid-hover)] font-semibold text-xs cursor-pointer"
                 >
                   {isFa ? 'تغییر به حالت محلی' : 'Switch to Local'}
                 </button>
@@ -2044,7 +1678,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   data-testid="btn-inline-test-sample-persian"
                   disabled={isTranscribingAsr}
                   onClick={onLoadAndTranscribeSamplePersianAudio}
-                  className="px-2.5 py-1.5 rounded-lg bg-[var(--avp-accent)] text-white font-semibold text-xs hover:bg-[var(--avp-accent-hover)] disabled:opacity-50 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] font-semibold text-xs hover:bg-[var(--avp-brand-solid-hover)] disabled:opacity-50 cursor-pointer"
                 >
                   {isFa ? 'تست با نمونه صوت واقعی فارسی' : 'Test Real Persian Sample'}
                 </button>
@@ -2250,7 +1884,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   <div
                     dir={turnDir}
                     lang={turnLang}
-                    className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-2 max-w-[74ch]"
+                    className="col-span-2 row-start-2 sm:col-span-1 sm:col-start-2 sm:row-start-1 w-full flex flex-wrap items-baseline gap-x-1.5 gap-y-2 max-w-[74ch]"
                   >
                     {turn.items.map(({ tok, globalIdx, textValue, precedingGap: rawGap }) => {
                       const precedingGap = showInterWordPauses ? rawGap : null;
@@ -2294,6 +1928,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                             isSpokenPast={isWordPast}
                             activeProgressPct={isWordActive ? activeWordProgressPct : 0}
                             isRtl={isTurnRtl}
+                            isFa={isFa}
                             isSelected={selectedIdSet.has(tok.id)}
                             isInTimelineSelection={timelineSelectedTokenIdSet.has(tok.id)}
                             isDeleted={deletedWordTokenIds.includes(tok.id)}

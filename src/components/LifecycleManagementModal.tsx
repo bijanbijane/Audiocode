@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Archive,
@@ -95,6 +95,7 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
   const [isInstallingModel, setIsInstallingModel] = useState(false);
   const [installProgressPct, setInstallProgressPct] = useState<number | null>(null);
   const [modelTick, setModelTick] = useState(0);
+  const titleHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -675,6 +676,7 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
       isOpen={isOpen}
       onClose={onClose}
       labelledBy="lifecycle-modal-title"
+      initialFocusRef={titleHeadingRef}
       dir={isFa ? 'rtl' : 'ltr'}
       dataTestId="lifecycle-management-modal"
       panelClassName="w-full max-w-4xl"
@@ -684,13 +686,18 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] flex items-center justify-between shrink-0">
           <div>
-            <h2 id="lifecycle-modal-title" className="text-sm font-bold">
+            <h2
+              id="lifecycle-modal-title"
+              ref={titleHeadingRef}
+              tabIndex={-1}
+              className="text-sm font-bold focus:outline-none"
+            >
               {isFa
                 ? 'مدیریت مدل محلی، اتصال Companion و سلامت زیرسیستم‌ها'
                 : 'Local Models, Companion Bridge & Subsystem Health'}
             </h2>
-            <p className="text-xs text-[var(--avp-text-muted)] mt-0.5 font-mono" dir="ltr">
-              v{AVAPARDAZ_VERSION_CONTRACT.appVersion} · Schema v{AVAPARDAZ_VERSION_CONTRACT.projectSchemaVersion} · OPFS · Local-First
+            <p className="text-xs text-[var(--avp-text-secondary)] mt-0.5" dir="ltr">
+              v{AVAPARDAZ_VERSION_CONTRACT.appVersion} · Local-First
             </p>
           </div>
           <button
@@ -763,20 +770,52 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
             <div className="space-y-3">
               <div className="rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-shell)] p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold">
-                    {isFa ? 'وضعیت فعلی مدل محلی:' : 'Current Local Model State:'}{' '}
+                  <div className="font-semibold flex items-center gap-2">
+                    <span>{isFa ? 'وضعیت مدل محلی:' : 'Local Model Status:'}</span>
                     <span
                       data-testid="model-lifecycle-state"
-                      className="font-mono text-[var(--avp-accent-text)]"
+                      data-state={modelSnap.state}
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        modelSnap.state === 'MODEL_READY' || modelSnap.state === 'MODEL_AVAILABLE'
+                          ? 'bg-[var(--avp-success-soft)] text-[var(--avp-success-text)] border-[var(--avp-success)]/35'
+                          : modelSnap.state === 'INTEGRITY_FAILURE'
+                            ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger-text)] border-[var(--avp-danger)]/35'
+                            : 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)] border-[var(--avp-warning)]/35'
+                      }`}
                     >
-                      {modelSnap.state}
+                      {!modelSnap.initialized
+                        ? isFa
+                          ? 'در حال بررسی'
+                          : 'Checking'
+                        : modelSnap.state === 'MODEL_READY'
+                          ? isFa
+                            ? 'آماده اجرا'
+                            : 'Ready'
+                          : modelSnap.state === 'MODEL_AVAILABLE'
+                            ? isFa
+                              ? 'تأییدشده در مرورگر'
+                              : 'Verified in Browser'
+                            : modelSnap.state === 'INTEGRITY_FAILURE'
+                              ? isFa
+                                ? 'خطای اصالت فایل'
+                                : 'Integrity Error'
+                              : modelSnap.state === 'MODEL_UNAVAILABLE'
+                                ? isFa
+                                  ? 'فضای مرورگر ناممکن'
+                                  : 'Storage Unavailable'
+                                : isFa
+                                  ? 'مدل نصب نشده'
+                                  : 'Not Installed'}
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-[var(--avp-text-muted)]" dir={isFa ? 'rtl' : 'ltr'}>
-                    {isFa ? 'مخزن:' : 'Storage:'}{' '}
-                    <span dir="ltr">{modelSnap.storageBackend}</span> ·{' '}
-                    {isFa ? 'آماده اجرا:' : 'Runtime Ready:'}{' '}
-                    <span dir="ltr">{String(modelSnap.runtimeReady)}</span>
+                  <div className="text-[11px] text-[var(--avp-text-secondary)]">
+                    {modelSnap.runtimeReady
+                      ? isFa
+                        ? 'پردازش آفلاین فعال است'
+                        : 'Offline inference active'
+                      : isFa
+                        ? 'ذخیره‌سازی امن مرورگر'
+                        : 'Browser-isolated storage'}
                   </div>
                 </div>
 

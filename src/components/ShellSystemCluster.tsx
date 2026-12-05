@@ -12,6 +12,7 @@ interface ShellSystemClusterProps {
   onOpenSettings: () => void;
   settingsButtonTestId?: string;
   hideSecondaryOnXs?: boolean;
+  hideSecondaryBelowLg?: boolean;
   children?: React.ReactNode;
 }
 
@@ -25,10 +26,15 @@ export const ShellSystemCluster: React.FC<ShellSystemClusterProps> = ({
   onOpenSettings,
   settingsButtonTestId = 'btn-open-settings',
   hideSecondaryOnXs = false,
+  hideSecondaryBelowLg = false,
   children,
 }) => {
   const isFa = locale === 'fa';
-  const secondaryVisibility = hideSecondaryOnXs ? 'hidden sm:inline-flex' : 'inline-flex';
+  const secondaryVisibility = hideSecondaryBelowLg
+    ? 'hidden lg:inline-flex'
+    : hideSecondaryOnXs
+      ? 'hidden sm:inline-flex'
+      : 'inline-flex';
   const btnHeightCls = 'h-11 min-w-[44px] sm:h-7 sm:min-w-[28px] lg:h-[26px] lg:min-w-[26px]';
   const iconBtnCls = 'w-11 h-11 sm:w-7 sm:h-7 lg:w-[26px] lg:h-[26px]';
 

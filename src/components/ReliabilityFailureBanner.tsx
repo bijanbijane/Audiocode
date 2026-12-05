@@ -31,7 +31,7 @@ export function formatAsrShortStatus(
   const isFa = locale === 'fa';
   switch (state) {
     case 'MODEL_NOT_INSTALLED':
-      return isFa ? 'مدل محلی نصب نشده' : 'Local Model Not Installed';
+      return isFa ? 'مدل محلی نصب نشده' : 'No Local Model';
     case 'MODEL_AVAILABLE':
       return isFa ? 'مدل محلی آماده' : 'Local Model Verified';
     case 'MODEL_INTEGRITY_FAILURE':

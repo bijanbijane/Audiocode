@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accessibility,
   AlertTriangle,
@@ -81,10 +81,40 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
   const [storageEstimate, setStorageEstimate] = useState<StorageUsageEstimate | null>(null);
   const [confirmResetScope, setConfirmResetScope] = useState<'category' | 'all' | null>(null);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [showSavedFlash, setShowSavedFlash] = useState<boolean>(false);
+  const titleHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const savedFlashTimerRef = useRef<number | null>(null);
+
+  const commitSettingsChange = (next: GlobalSettingsV1) => {
+    onUpdateSettings(next);
+    setShowSavedFlash(true);
+    if (savedFlashTimerRef.current !== null) {
+      window.clearTimeout(savedFlashTimerRef.current);
+    }
+    savedFlashTimerRef.current = window.setTimeout(() => {
+      setShowSavedFlash(false);
+    }, 2200);
+  };
 
   useEffect(() => {
-    if (isOpen) setActiveTab(initialTab ?? 'appearance');
+    if (!isOpen) {
+      setShowSavedFlash(false);
+      if (savedFlashTimerRef.current !== null) {
+        window.clearTimeout(savedFlashTimerRef.current);
+        savedFlashTimerRef.current = null;
+      }
+      return;
+    }
+    setActiveTab(initialTab ?? 'appearance');
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    return () => {
+      if (savedFlashTimerRef.current !== null) {
+        window.clearTimeout(savedFlashTimerRef.current);
+      }
+    };
+  }, []);
 
   const auditionCapabilities = useMemo(
     () => new AdobeAuditionHostAdapter().getHostCapabilityMatrix(),
@@ -97,10 +127,6 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
       typeof window !== 'undefined' ? window.location.search : '',
       typeof window !== 'undefined' ? window.location.pathname : '',
     );
-
-  useEffect(() => {
-    if (isOpen) setActiveTab(initialTab);
-  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (!isOpen || activeTab !== 'storage') return;
@@ -128,9 +154,9 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
 
   const handleResetConfirm = () => {
     if (confirmResetScope === 'all') {
-      onUpdateSettings(resetAllGlobalSettings());
+      commitSettingsChange(resetAllGlobalSettings());
     } else if (confirmResetScope === 'category' && activeTab !== 'advanced') {
-      onUpdateSettings(resetSettingsCategory(settings, activeTab));
+      commitSettingsChange(resetSettingsCategory(settings, activeTab));
     }
     setConfirmResetScope(null);
   };
@@ -153,6 +179,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
       onClose={onClose}
       closeOnBackdropClick={!confirmResetScope}
       labelledBy="settings-center-title"
+      initialFocusRef={titleHeadingRef}
       dir={isFa ? 'rtl' : 'ltr'}
       disableEscape={Boolean(confirmResetScope)}
       dataTestId="settings-center-modal"
@@ -162,7 +189,12 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
         {/* Top Header */}
         <div className="px-6 py-4 border-b border-[var(--avp-border)] flex items-center justify-between gap-4 shrink-0">
           <div>
-            <h2 id="settings-center-title" className="text-lg font-bold">
+            <h2
+              id="settings-center-title"
+              ref={titleHeadingRef}
+              tabIndex={-1}
+              className="text-lg font-bold focus:outline-none"
+            >
               {isFa ? 'تنظیمات' : 'Settings'}
             </h2>
             <p className="text-xs text-[var(--avp-text-secondary)] mt-0.5">
@@ -174,22 +206,23 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
           <div className="flex items-center gap-3">
             <span
               data-testid="settings-save-status"
-              className={`text-xs font-medium inline-flex items-center gap-1 ${
+              aria-live="polite"
+              className={`text-xs font-medium inline-flex items-center gap-1 min-w-[60px] justify-end ${
                 saveStatus === 'error'
                   ? 'text-[var(--avp-error)]'
                   : 'text-[var(--avp-text-secondary)]'
               }`}
             >
-              {saveStatus === 'saved' && <Check className="w-3.5 h-3.5 text-[var(--avp-brand)]" />}
-              {saveStatus === 'saved'
-                ? isFa
-                  ? 'ذخیره شد'
-                  : 'Saved'
-                : saveStatus === 'saving'
-                  ? isFa
-                    ? 'در حال ذخیره...'
-                    : 'Saving...'
-                  : saveError ?? (isFa ? 'خطا در ذخیره' : 'Save error')}
+              {saveStatus === 'error' ? (
+                saveError ?? (isFa ? 'خطا در ذخیره' : 'Save error')
+              ) : saveStatus === 'saving' ? (
+                isFa ? 'در حال ذخیره...' : 'Saving...'
+              ) : showSavedFlash ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[var(--avp-brand)]" aria-hidden="true" />
+                  <span>{isFa ? 'ذخیره شد' : 'Saved'}</span>
+                </>
+              ) : null}
             </span>
             <button
               type="button"
@@ -341,7 +374,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         type="button"
                         data-testid={`settings-theme-${choice}`}
                         onClick={() =>
-                          onUpdateSettings({
+                          commitSettingsChange({
                             ...settings,
                             appearance: { ...settings.appearance, theme: choice },
                           })
@@ -383,28 +416,6 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     );
                   })}
                 </div>
-
-                <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] cursor-pointer">
-                  <div>
-                    <div className="text-xs font-semibold">
-                      {isFa ? 'خطوط راهنمای زمانی روی Waveform' : 'Show subtle time grid on Waveform'}
-                    </div>
-                    <div className="text-[11px] text-[var(--avp-text-secondary)]">
-                      {isFa ? 'نمایش خطوط عمودی کم‌رنگ در ناحیه تایملاین' : 'Display subtle vertical time markers'}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.appearance.showWaveformGrid}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        appearance: { ...settings.appearance, showWaveformGrid: e.target.checked },
-                      })
-                    }
-                    className="w-4 h-4 accent-[var(--avp-brand)]"
-                  />
-                </label>
               </section>
             )}
 
@@ -418,7 +429,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       type="button"
                       data-testid={`settings-locale-${loc}`}
                       onClick={() =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           language: { ...settings.language, locale: loc },
                         })
@@ -446,7 +457,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                   <select
                     value={settings.language.timecodeFormat}
                     onChange={(e) =>
-                      onUpdateSettings({
+                      commitSettingsChange({
                         ...settings,
                         language: {
                           ...settings.language,
@@ -478,7 +489,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     data-testid="settings-persian-digits"
                     checked={settings.language.persianDigits}
                     onChange={(e) =>
-                      onUpdateSettings({
+                      commitSettingsChange({
                         ...settings,
                         language: { ...settings.language, persianDigits: e.target.checked },
                       })
@@ -528,7 +539,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         type="checkbox"
                         checked={settings.workspace[item.key]}
                         onChange={(e) =>
-                          onUpdateSettings({
+                          commitSettingsChange({
                             ...settings,
                             workspace: { ...settings.workspace, [item.key]: e.target.checked },
                           })
@@ -537,6 +548,29 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       />
                     </label>
                   ))}
+
+                  <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] cursor-pointer">
+                    <div>
+                      <div className="text-xs font-medium">
+                        {isFa ? 'خطوط راهنمای زمانی روی Waveform' : 'Show subtle time grid on Waveform'}
+                      </div>
+                      <div className="text-[11px] text-[var(--avp-text-secondary)]">
+                        {isFa ? 'نمایش خطوط عمودی کم‌رنگ در ناحیه تایملاین' : 'Display subtle vertical time markers'}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-waveform-grid"
+                      checked={settings.appearance.showWaveformGrid}
+                      onChange={(e) =>
+                        commitSettingsChange({
+                          ...settings,
+                          appearance: { ...settings.appearance, showWaveformGrid: e.target.checked },
+                        })
+                      }
+                      className="w-4 h-4 accent-[var(--avp-brand)]"
+                    />
+                  </label>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -551,7 +585,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           type="button"
                           data-testid={`settings-density-${den}`}
                           onClick={() =>
-                            onUpdateSettings({
+                            commitSettingsChange({
                               ...settings,
                               workspace: { ...settings.workspace, density: den },
                             })
@@ -584,7 +618,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           key={sz}
                           type="button"
                           onClick={() =>
-                            onUpdateSettings({
+                            commitSettingsChange({
                               ...settings,
                               workspace: { ...settings.workspace, transcriptFontScale: sz },
                               accessibility: { ...settings.accessibility, fontScale: sz },
@@ -614,7 +648,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         type="button"
                         data-testid={`settings-inspector-side-${side}`}
                         onClick={() =>
-                          onUpdateSettings({
+                          commitSettingsChange({
                             ...settings,
                             workspace: { ...settings.workspace, inspectorSide: side },
                           })
@@ -656,7 +690,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       data-testid="settings-playback-rate"
                       value={settings.playback.defaultRate}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           playback: {
                             ...settings.playback,
@@ -681,7 +715,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     <select
                       value={settings.playback.seekStepSec}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           playback: {
                             ...settings.playback,
@@ -704,7 +738,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     <select
                       value={settings.playback.contextBeforeSec}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           playback: {
                             ...settings.playback,
@@ -728,7 +762,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     <select
                       value={settings.playback.contextAfterSec}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           playback: {
                             ...settings.playback,
@@ -770,7 +804,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         type="checkbox"
                         checked={settings.playback[opt.key]}
                         onChange={(e) =>
-                          onUpdateSettings({
+                          commitSettingsChange({
                             ...settings,
                             playback: { ...settings.playback, [opt.key]: e.target.checked },
                           })
@@ -800,7 +834,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     <select
                       value={settings.suggestions.defaultCategory}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           suggestions: {
                             ...settings.suggestions,
@@ -825,7 +859,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     <select
                       value={settings.suggestions.defaultSort}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           suggestions: {
                             ...settings.suggestions,
@@ -870,7 +904,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       type="checkbox"
                       checked={settings.suggestions[opt.key]}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           suggestions: { ...settings.suggestions, [opt.key]: e.target.checked },
                         })
@@ -897,7 +931,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       dir="ltr"
                       value={settings.exportDefaults.format}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           exportDefaults: {
                             ...settings.exportDefaults,
@@ -921,7 +955,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       value={settings.exportDefaults.sampleRate}
                       onChange={(e) => {
                         const v = e.target.value;
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           exportDefaults: {
                             ...settings.exportDefaults,
@@ -946,7 +980,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       dir="ltr"
                       value={settings.exportDefaults.defaultCrossfadeMs}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           exportDefaults: {
                             ...settings.exportDefaults,
@@ -972,7 +1006,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                       dir="auto"
                       value={settings.exportDefaults.filenamePrefix}
                       onChange={(e) =>
-                        onUpdateSettings({
+                        commitSettingsChange({
                           ...settings,
                           exportDefaults: {
                             ...settings.exportDefaults,
@@ -1042,7 +1076,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                             return;
                           }
                           setShortcutError(null);
-                          onUpdateSettings({
+                          commitSettingsChange({
                             ...settings,
                             shortcuts: { ...settings.shortcuts, [k]: nextVal.trim() },
                           });
@@ -1071,7 +1105,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     type="checkbox"
                     checked={settings.accessibility.motion === 'reduced'}
                     onChange={(e) =>
-                      onUpdateSettings({
+                      commitSettingsChange({
                         ...settings,
                         accessibility: {
                           ...settings.accessibility,
@@ -1096,7 +1130,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     type="checkbox"
                     checked={settings.accessibility.highContrast}
                     onChange={(e) =>
-                      onUpdateSettings({
+                      commitSettingsChange({
                         ...settings,
                         accessibility: {
                           ...settings.accessibility,
@@ -1177,7 +1211,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                     type="checkbox"
                     checked={settings.storage.autoSaveProjectEdits}
                     onChange={(e) =>
-                      onUpdateSettings({
+                      commitSettingsChange({
                         ...settings,
                         storage: { autoSaveProjectEdits: e.target.checked },
                       })

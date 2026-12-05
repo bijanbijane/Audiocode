@@ -148,6 +148,7 @@
     --avp-ready-bg: #DDF4E7;
     --avp-ready-text: #0F6254;
     --avp-success: #15803D;
+    --avp-success-solid: #15803D;
     --avp-success-soft: #DCFCE7;
     --avp-success-text: #14532D;
 
@@ -158,6 +159,7 @@
     --avp-error: #C83742;
     --avp-error-soft: #FDEEEF;
     --avp-danger: #C83742;
+    --avp-danger-solid: #C83742;
     --avp-danger-soft: #FDEEEF;
     --avp-danger-text: #9F1F2B;
 
@@ -165,6 +167,9 @@
     --avp-wave-bg: #0D1520;
     --avp-waveform-bg: #0D1520;
     --avp-wave-surface: #131E2D;
+    --avp-wave-border: rgba(148, 163, 184, 0.24);
+    --avp-wave-text: #E2E8F0;
+    --avp-wave-text-muted: #94A3B8;
     --avp-wave-stroke: #1FA38B;
     --avp-wave-stroke-secondary: #38BDF8;
     --avp-wave-selection: #E5A13B;
@@ -263,7 +268,8 @@
     --avp-accent-text: #5EE0C0;
     --avp-ready-bg: rgba(52, 211, 183, 0.16);
     --avp-ready-text: #6EE0C3;
-    --avp-success: #16A34A;
+    --avp-success: #34D399;
+    --avp-success-solid: #15803D;
     --avp-success-soft: rgba(52, 211, 153, 0.16);
     --avp-success-text: #6EE7B7;
 
@@ -274,6 +280,7 @@
     --avp-error: #E56F77;
     --avp-error-soft: rgba(229, 111, 119, 0.16);
     --avp-danger: #DC5C65;
+    --avp-danger-solid: #B91C1C;
     --avp-track-host: #34D3B7;
     --avp-track-guest: #38BDF8;
     --avp-danger-soft: rgba(229, 111, 119, 0.16);
@@ -283,6 +290,9 @@
     --avp-wave-bg: #090F17;
     --avp-waveform-bg: #090F17;
     --avp-wave-surface: #111A26;
+    --avp-wave-border: rgba(148, 163, 184, 0.22);
+    --avp-wave-text: #EDF2F7;
+    --avp-wave-text-muted: #94A3B8;
     --avp-wave-stroke: #43C7A7;
     --avp-wave-selection: #E8AB4A;
 
@@ -560,8 +570,8 @@
 
   /* Semantic Danger & Warning Buttons */
   .avp-btn-danger {
-    background-color: var(--avp-danger);
-    color: #FFFFFF;
+    background-color: var(--avp-danger-solid);
+    color: var(--avp-on-brand);
     font-weight: 600;
     border: 1px solid transparent;
   }

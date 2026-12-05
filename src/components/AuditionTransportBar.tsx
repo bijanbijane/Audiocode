@@ -7,7 +7,6 @@ import {
   Play,
   Repeat,
   RotateCcw,
-  Scissors,
   SkipBack,
   SkipForward,
   Square,
@@ -39,7 +38,7 @@ interface AuditionTransportBarProps {
   timecodeFormat?: 'mm:ss.ms' | 'hh:mm:ss';
   persianDigits?: boolean;
   onTogglePlay: () => void;
-  onPlaySelection: () => void;
+  onPlaySelection?: () => void;
   onStopAndReset: () => void;
   onExitPreview?: () => void;
   onSeekSec: (sec: number) => void;
@@ -72,7 +71,6 @@ export const AuditionTransportBar: React.FC<AuditionTransportBarProps> = ({
   timecodeFormat = 'mm:ss.ms',
   persianDigits = false,
   onTogglePlay,
-  onPlaySelection,
   onStopAndReset,
   onExitPreview,
   onSeekSec,
@@ -276,20 +274,20 @@ export const AuditionTransportBar: React.FC<AuditionTransportBarProps> = ({
               data-testid="audition-btn-set-in"
               disabled={!hasAudio}
               onClick={onSetInAtPlayhead}
-              title={isFa ? 'تنظیم شروع انتخاب (I)' : 'Set Selection In (I)'}
-              className="avp-btn avp-btn-sm avp-btn-ghost min-w-[26px] px-1.5 font-mono text-[11px]"
+              title={isFa ? 'تنظیم شروع انتخاب (کلید I)' : 'Set Selection In (Key I)'}
+              className="avp-btn avp-btn-sm avp-btn-ghost min-w-[34px] px-1.5 font-mono text-[11px]"
             >
-              I
+              In [
             </button>
             <button
               type="button"
               data-testid="audition-btn-set-out"
               disabled={!hasAudio}
               onClick={onSetOutAtPlayhead}
-              title={isFa ? 'تنظیم پایان انتخاب (O)' : 'Set Selection Out (O)'}
-              className="avp-btn avp-btn-sm avp-btn-ghost min-w-[26px] px-1.5 font-mono text-[11px]"
+              title={isFa ? 'تنظیم پایان انتخاب (کلید O)' : 'Set Selection Out (Key O)'}
+              className="avp-btn avp-btn-sm avp-btn-ghost min-w-[34px] px-1.5 font-mono text-[11px]"
             >
-              O
+              ] Out
             </button>
           </div>
 
@@ -413,32 +411,18 @@ export const AuditionTransportBar: React.FC<AuditionTransportBarProps> = ({
           </button>
         </div>
 
-        {/* Zone 3 (End — Selection Play + Marker Nav + Playback Rate) */}
+        {/* Zone 3 (End — Selection HUD + Marker Nav + Playback Rate) */}
         <div className="order-3 flex items-center justify-end gap-1 sm:gap-1.5 shrink-0 justify-self-end">
           {selection && selectionLenSec >= 0.05 && (
-            <>
-              <div
-                data-testid="audition-selection-hud"
-                dir="ltr"
-                className="hidden 2xl:inline-flex items-center text-[11px] font-mono tabular-nums text-[var(--avp-warning-text)] font-medium whitespace-nowrap"
-              >
-                {formatNumberForLocale(selection.startSec, { persianDigits, maximumFractionDigits: 2 })}–
-                {formatNumberForLocale(selection.endSec, { persianDigits, maximumFractionDigits: 2 })}s (Δ
-                {formatNumberForLocale(selectionLenSec, { persianDigits, maximumFractionDigits: 2 })}s)
-              </div>
-
-              <button
-                type="button"
-                data-testid="audition-btn-play-selection"
-                disabled={!hasAudio}
-                onClick={onPlaySelection}
-                title={isFa ? 'پخش محدوده انتخاب‌شده' : 'Play Selected Range'}
-                className="hidden sm:inline-flex avp-btn avp-btn-sm avp-btn-tonal"
-              >
-                <Scissors className="w-3.5 h-3.5 text-[var(--avp-accent)]" strokeWidth={1.75} aria-hidden="true" />
-                <span className="hidden lg:inline">{isFa ? 'پخش انتخاب' : 'Range'}</span>
-              </button>
-            </>
+            <div
+              data-testid="audition-selection-hud"
+              dir="ltr"
+              className="hidden 2xl:inline-flex items-center text-[11px] font-mono tabular-nums text-[var(--avp-warning-text)] font-medium whitespace-nowrap"
+            >
+              {formatNumberForLocale(selection.startSec, { persianDigits, maximumFractionDigits: 2 })}–
+              {formatNumberForLocale(selection.endSec, { persianDigits, maximumFractionDigits: 2 })}s (Δ
+              {formatNumberForLocale(selectionLenSec, { persianDigits, maximumFractionDigits: 2 })}s)
+            </div>
           )}
 
           {/* Framed Marker Step & Playback Speed Utility Capsule */}

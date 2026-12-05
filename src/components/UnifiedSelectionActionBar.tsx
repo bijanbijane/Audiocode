@@ -1,0 +1,408 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Edit3,
+  Gauge,
+  Maximize2,
+  Play,
+  RotateCcw,
+  Scissors,
+  ShieldAlert,
+  Trash2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import type {
+  FlickRange,
+  PersianWordToken,
+  RecommendationActionMode,
+  Track,
+} from '../contracts/v1_2';
+import type { AudioRedactionMaskMode } from '../../packages/audio-runtime';
+import { secondsToFlicks } from '../engine/timebase';
+import { computeMultiWordCutRange, determineSyncSafeEditMode } from '../engine/timeline';
+import { resolveSelectionAudioRange } from '../utils/transcriptSync';
+import { formatNumberForLocale } from '../utils/formatters';
+import { resolveUnifiedSelectionBarModel } from '../studio/layoutUtils';
+import type { WaveformSelectionState } from './AuditionTransportBar';
+
+export interface UnifiedSelectionActionBarProps {
+  isFa: boolean;
+  persianDigits: boolean;
+  tokens: PersianWordToken[];
+  tracks: Track[];
+  pcmSources?: Record<string, Float32Array>;
+  sampleRate?: number;
+  totalDurationSec: number;
+  selectedTokenIds: string[];
+  selection: WaveformSelectionState | null;
+  wordInteractionMode?: 'NAVIGATION' | 'EDIT';
+  deletedWordTokenIds?: readonly string[];
+  editingTokenId: string | null;
+  onStartEditSingleWord: (tokenId: string, initialText: string) => void;
+  onSaveSingleWordEdit: (tokenId: string, nextText: string) => void;
+  onCancelSingleWordEdit: () => void;
+  onPlaySelectionRange?: (sel: WaveformSelectionState) => void;
+  onZoomToSelection: (startSec: number, endSec: number) => void;
+  onCutSelectedWords: (
+    selectedTokenIds: string[],
+    explicitMode?: RecommendationActionMode,
+  ) => boolean | void;
+  onCutWaveformRange?: (
+    range: FlickRange,
+    targetTrackId: string,
+    mode: RecommendationActionMode,
+    scope?: 'track' | 'all',
+  ) => boolean | void;
+  onDeleteSelectedWords?: (tokenIds: readonly string[]) => boolean | void | Promise<boolean | void>;
+  onRestoreWord?: (tokenId: string) => boolean | void | Promise<boolean | void>;
+  onRedactSelectedWords?: (
+    selectedTokenIds: string[],
+    mode: AudioRedactionMaskMode,
+  ) => boolean | void;
+  onWsolaTimeStretchSelectedWords?: (
+    selectedTokenIds: string[],
+    tempoRatio: number,
+  ) => boolean | void;
+  onClearSelection: () => void;
+}
+
+export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps> = ({
+  isFa,
+  persianDigits,
+  tokens,
+  tracks,
+  pcmSources,
+  sampleRate = 48000,
+  totalDurationSec,
+  selectedTokenIds,
+  selection,
+  wordInteractionMode = 'NAVIGATION',
+  deletedWordTokenIds = [],
+  editingTokenId,
+  onSaveSingleWordEdit,
+  onStartEditSingleWord,
+  onCancelSingleWordEdit,
+  onPlaySelectionRange,
+  onZoomToSelection,
+  onCutSelectedWords,
+  onCutWaveformRange,
+  onDeleteSelectedWords,
+  onRestoreWord,
+  onRedactSelectedWords,
+  onWsolaTimeStretchSelectedWords,
+  onClearSelection,
+}) => {
+  const [draftWordText, setDraftWordText] = useState('');
+
+  useEffect(() => {
+    if (!editingTokenId) {
+      setDraftWordText('');
+      return;
+    }
+    const tok = tokens.find((t) => t.id === editingTokenId);
+    if (tok) {
+      setDraftWordText(tok.displayText);
+    }
+  }, [editingTokenId, tokens]);
+
+  const wordSpan = resolveSelectionAudioRange(tokens, selectedTokenIds, totalDurationSec);
+  const multiWordCutSpec = computeMultiWordCutRange(tokens, selectedTokenIds);
+  const barModel = resolveUnifiedSelectionBarModel({
+    selectedWordCount: selectedTokenIds.length,
+    wordSpan,
+    wordTrackId: multiWordCutSpec?.trackId ?? null,
+    waveformSelection: selection,
+  });
+
+  if (!barModel.active) {
+    return null;
+  }
+
+  const syncSafetyDecision =
+    barModel.kind === 'words' && multiWordCutSpec
+      ? determineSyncSafeEditMode(
+          tracks,
+          multiWordCutSpec.trackId,
+          multiWordCutSpec.range,
+          tokens,
+          pcmSources,
+          sampleRate,
+        )
+      : null;
+
+  const isSingleDeletedWord =
+    wordInteractionMode === 'EDIT' &&
+    selectedTokenIds.length === 1 &&
+    deletedWordTokenIds.includes(selectedTokenIds[0]);
+
+  const startLabel = formatNumberForLocale(barModel.startSec, {
+    persianDigits,
+    maximumFractionDigits: 2,
+  });
+  const endLabel = formatNumberForLocale(barModel.endSec, {
+    persianDigits,
+    maximumFractionDigits: 2,
+  });
+  const durLabel = formatNumberForLocale(barModel.durationSec, {
+    persianDigits,
+    maximumFractionDigits: 2,
+  });
+
+  const handlePlay = () => {
+    onPlaySelectionRange?.({
+      startSec: barModel.startSec,
+      endSec: barModel.endSec,
+      trackId: barModel.trackId,
+      scope: barModel.scope,
+    });
+  };
+
+  const handleRippleCut = () => {
+    if (barModel.kind === 'words') {
+      if (onCutSelectedWords(selectedTokenIds) !== false) {
+        onClearSelection();
+      }
+    } else if (barModel.kind === 'range' && onCutWaveformRange) {
+      const applied = onCutWaveformRange(
+        {
+          startFlicks: secondsToFlicks(barModel.startSec),
+          endFlicks: secondsToFlicks(barModel.endSec),
+        },
+        barModel.trackId,
+        'sync-locked-ripple-cut',
+        barModel.scope,
+      );
+      if (applied !== false) {
+        onClearSelection();
+      }
+    }
+  };
+
+  const handleRoomTone = () => {
+    if (barModel.kind === 'words') {
+      if (onCutSelectedWords(selectedTokenIds, 'in-place-room-tone-suppression') !== false) {
+        onClearSelection();
+      }
+    } else if (barModel.kind === 'range' && onCutWaveformRange) {
+      const applied = onCutWaveformRange(
+        {
+          startFlicks: secondsToFlicks(barModel.startSec),
+          endFlicks: secondsToFlicks(barModel.endSec),
+        },
+        barModel.trackId,
+        'in-place-room-tone-suppression',
+        barModel.scope,
+      );
+      if (applied !== false) {
+        onClearSelection();
+      }
+    }
+  };
+
+  return (
+    <div
+      data-testid="unified-selection-action-bar"
+      className="px-3 sm:px-4 py-2 border-b border-[var(--avp-border)] bg-[var(--avp-accent-soft)]/55 space-y-2 text-xs shrink-0"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-bold text-[var(--avp-accent-text)]">
+            {barModel.kind === 'words'
+              ? `${formatNumberForLocale(barModel.wordCount, { persianDigits })} ${
+                  isFa ? 'واژه انتخاب‌شده' : 'word(s) selected'
+                }`
+              : isFa
+                ? 'بازه انتخاب‌شده:'
+                : 'Selected Range:'}
+          </span>
+          <bdi
+            dir="ltr"
+            className="avp-bidi-num font-mono text-[11px] text-[var(--avp-text-secondary)]"
+          >
+            {startLabel}s – {endLabel}s (Δ {durLabel}s)
+          </bdi>
+          {syncSafetyDecision?.mode === 'in-place-room-tone-suppression' && (
+            <span className="text-[11px] text-[var(--avp-warning-text)] font-medium">
+              · {isFa ? 'پیشنهاد حفظ سینک: Room Tone' : 'Sync-Safe: Room Tone'}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onPlaySelectionRange && (
+            <button
+              type="button"
+              data-testid="btn-unified-play-selection"
+              onClick={handlePlay}
+              className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
+            >
+              <Play className="w-3 h-3" strokeWidth={2} aria-hidden="true" />
+              <span>{isFa ? 'پخش بازه' : 'Play Range'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="btn-unified-zoom-selection"
+            onClick={() => onZoomToSelection(barModel.startSec, barModel.endSec)}
+            title={isFa ? 'بزرگ‌نمایی روی بازه انتخابی' : 'Zoom to selection'}
+            className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
+          >
+            <Maximize2 className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+            <span>{isFa ? 'بزرگ‌نمایی انتخاب' : 'Zoom Sel'}</span>
+          </button>
+
+          {barModel.kind === 'words' && barModel.canEditSingleWord && (
+            <button
+              type="button"
+              data-testid="btn-edit-word-spelling"
+              onClick={() => {
+                const tok = tokens.find((t) => t.id === selectedTokenIds[0]);
+                if (tok) onStartEditSingleWord(tok.id, tok.displayText);
+              }}
+              title={
+                isFa
+                  ? 'اصلاح املای کلمه فقط در متن رونویسی — بدون تغییر فایل صوتی'
+                  : 'Edit transcript text only — does not alter audio'
+              }
+              className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
+            >
+              <Edit3 className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
+              <span>{isFa ? 'اصلاح متن فقط' : 'Edit Text Only'}</span>
+            </button>
+          )}
+
+          {barModel.kind === 'words' && wordInteractionMode === 'EDIT' && onDeleteSelectedWords && (
+            <button
+              type="button"
+              data-testid="btn-delete-selected-words"
+              onClick={() => void onDeleteSelectedWords(selectedTokenIds)}
+              className="avp-btn avp-btn-sm avp-btn-warning-tonal min-h-[44px] sm:min-h-[28px]"
+            >
+              <Trash2 className="w-3 h-3" aria-hidden="true" />
+              <span>{isFa ? 'علامت حذف واژه' : 'Mark Deleted'}</span>
+            </button>
+          )}
+
+          {isSingleDeletedWord && onRestoreWord && (
+            <button
+              type="button"
+              data-testid="btn-restore-selected-word"
+              onClick={() => void onRestoreWord(selectedTokenIds[0])}
+              className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
+            >
+              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+              <span>{isFa ? 'بازگردانی' : 'Restore'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="btn-cut-selected-words"
+            onClick={handleRippleCut}
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-md bg-[var(--avp-danger-solid)] hover:opacity-90 text-[var(--avp-on-brand)] font-semibold cursor-pointer"
+          >
+            <Scissors className="w-3 h-3" aria-hidden="true" />
+            <span>{isFa ? 'حذف بازه (Ripple)' : 'Ripple Cut'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-roomtone-cut-words"
+            onClick={handleRoomTone}
+            className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
+          >
+            <VolumeX className="w-3 h-3" aria-hidden="true" />
+            <span>{isFa ? 'Room Tone درجا' : 'Room Tone'}</span>
+          </button>
+
+          {barModel.kind === 'words' && onRedactSelectedWords && (
+            <button
+              type="button"
+              data-testid="btn-redact-bleep-words"
+              onClick={() => {
+                if (onRedactSelectedWords(selectedTokenIds, 'BROADCAST_BLEEP_1KHZ') !== false) {
+                  onClearSelection();
+                }
+              }}
+              title={isFa ? 'بوق سانسور ۱ کیلوهرتز' : '1kHz Bleep Redaction'}
+              className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
+            >
+              <ShieldAlert className="w-3 h-3 text-[var(--avp-warning)]" aria-hidden="true" />
+              <span>{isFa ? 'بوق 1kHz' : '1kHz Bleep'}</span>
+            </button>
+          )}
+
+          {barModel.kind === 'words' && onWsolaTimeStretchSelectedWords && (
+            <button
+              type="button"
+              data-testid="btn-wsola-fast-words"
+              onClick={() => {
+                if (onWsolaTimeStretchSelectedWords(selectedTokenIds, 1.2) !== false) {
+                  onClearSelection();
+                }
+              }}
+              title={isFa ? 'تند کردن گفتار انتخابی (WSOLA 1.2x)' : 'Speed up selection (WSOLA 1.2x)'}
+              className="hidden xl:inline-flex avp-btn avp-btn-sm avp-btn-outline min-h-[28px]"
+            >
+              <Gauge className="w-3 h-3" aria-hidden="true" />
+              <bdi dir="ltr" className="avp-bidi-num">1.2x</bdi>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="btn-clear-unified-selection"
+            onClick={onClearSelection}
+            aria-label={isFa ? 'لغو انتخاب' : 'Clear selection'}
+            className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
+          >
+            <X className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+
+      {editingTokenId && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!draftWordText.trim()) return;
+            onSaveSingleWordEdit(editingTokenId, draftWordText.trim());
+          }}
+          className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[var(--avp-border)]"
+        >
+          <label
+            htmlFor="input-edit-word-text"
+            className="text-[11px] text-[var(--avp-text-secondary)] shrink-0"
+          >
+            {isFa ? 'اصلاح فقط متن رونویسی:' : 'Transcript text only:'}
+          </label>
+          <input
+            id="input-edit-word-text"
+            type="text"
+            autoFocus
+            data-testid="input-edit-word-text"
+            value={draftWordText}
+            onChange={(e) => setDraftWordText(e.target.value)}
+            dir="auto"
+            className="flex-1 min-w-[160px] max-w-xs px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-lg border border-[var(--avp-accent)] bg-[var(--avp-surface)] text-xs text-[var(--avp-text)]"
+          />
+          <button
+            type="submit"
+            data-testid="btn-save-word-text"
+            className="avp-btn avp-btn-primary avp-btn-sm min-h-[44px] sm:min-h-[28px]"
+          >
+            {isFa ? 'ذخیره متن' : 'Save Text'}
+          </button>
+          <button
+            type="button"
+            onClick={onCancelSingleWordEdit}
+            className="avp-btn avp-btn-outline avp-btn-sm min-h-[44px] sm:min-h-[28px]"
+          >
+            {isFa ? 'انصراف' : 'Cancel'}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+};

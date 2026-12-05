@@ -30,6 +30,7 @@ import { ShellSystemCluster } from './ShellSystemCluster';
 import { HeaderAccountControl } from './HeaderAccountControl';
 import { formatNumberForLocale } from '../utils/formatters';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
+import { shouldRenderCloudModeToggle } from '../studio/layoutUtils';
 
 export type WorkspaceTab =
   | 'studio'
@@ -77,6 +78,7 @@ interface HeaderNavProps {
   onUndo: () => void;
   onRedo: () => void;
   executionMode: 'LOCAL' | 'CLOUD';
+  cloudAsrConfigured?: boolean;
   onChangeExecutionMode: (mode: 'LOCAL' | 'CLOUD') => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
@@ -113,6 +115,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   onUndo,
   onRedo,
   executionMode,
+  cloudAsrConfigured = false,
   onChangeExecutionMode,
   theme,
   onToggleTheme,
@@ -121,6 +124,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   persianDigits = false,
   isLabMode = false,
 }) => {
+  const showCloudToggle = shouldRenderCloudModeToggle(cloudAsrConfigured);
   const isFa = locale === 'fa';
   const BackIcon = isFa ? ArrowRight : ArrowLeft;
   const StepChevron = isFa ? ChevronLeft : ChevronRight;
@@ -171,7 +175,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             data-testid="project-title"
             dir={detectContentDirection(projectTitle, isFa ? 'rtl' : 'ltr')}
             lang={detectContentLang(projectTitle)}
-            className="text-[12.5px] sm:text-[13px] font-semibold text-[var(--avp-text)] truncate min-w-0 max-w-none sm:max-w-[200px] xl:max-w-[280px]"
+            className="text-[12.5px] sm:text-[13px] font-semibold text-[var(--avp-text)] truncate min-w-0 max-w-none sm:max-w-[260px] xl:max-w-[290px]"
             title={projectTitle}
           >
             {projectTitle}
@@ -472,33 +476,35 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         </div>
       )}
 
-      {/* Local / Cloud Execution Mode (Studio editing view only; hidden on dedicated Lab routes) */}
-      {activeTab === 'studio' && (
+      {/* Local / Cloud Execution Mode (Cloud toggle strictly gated on real cloudAsrConfigured capability) */}
+      {activeTab === 'studio' && (showCloudToggle || asrStatusLabel) && (
         <div className="hidden sm:flex items-center gap-0.5 bg-[var(--avp-surface-secondary)] border border-[var(--avp-border)] rounded-lg p-0.5">
-          <div
-            role="group"
-            aria-label={isFa ? 'مسیر اجرای پردازش' : 'Processing execution mode'}
-            className="inline-flex items-center gap-0.5"
-          >
-            <button
-              type="button"
-              data-testid="btn-mode-local"
-              aria-pressed={executionMode === 'LOCAL'}
-              onClick={() => onChangeExecutionMode('LOCAL')}
-              className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
+          {showCloudToggle && (
+            <div
+              role="group"
+              aria-label={isFa ? 'مسیر اجرای پردازش' : 'Processing execution mode'}
+              className="inline-flex items-center gap-0.5"
             >
-              {isFa ? 'محلی' : 'Local'}
-            </button>
-            <button
-              type="button"
-              data-testid="btn-mode-cloud"
-              aria-pressed={executionMode === 'CLOUD'}
-              onClick={() => onChangeExecutionMode('CLOUD')}
-              className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
-            >
-              {isFa ? 'ابری' : 'Cloud'}
-            </button>
-          </div>
+              <button
+                type="button"
+                data-testid="btn-mode-local"
+                aria-pressed={executionMode === 'LOCAL'}
+                onClick={() => onChangeExecutionMode('LOCAL')}
+                className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
+              >
+                {isFa ? 'محلی' : 'Local'}
+              </button>
+              <button
+                type="button"
+                data-testid="btn-mode-cloud"
+                aria-pressed={executionMode === 'CLOUD'}
+                onClick={() => onChangeExecutionMode('CLOUD')}
+                className="avp-segmented-item h-7 lg:h-[26px] px-2 text-[11px]"
+              >
+                {isFa ? 'ابری' : 'Cloud'}
+              </button>
+            </div>
+          )}
 
           {asrStatusLabel && (
             <button
@@ -515,18 +521,18 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                 }`}
                 aria-hidden="true"
               />
-              <span className="hidden xl:inline max-w-[120px] truncate">{asrStatusLabel}</span>
-              <span className="sr-only xl:hidden">{asrStatusLabel}</span>
+              <span className="hidden lg:inline max-w-[126px] truncate">{asrStatusLabel}</span>
+              <span className="sr-only lg:hidden">{asrStatusLabel}</span>
             </button>
           )}
         </div>
       )}
 
-      <div className="hidden sm:inline-flex items-center">
+      <div className="hidden lg:inline-flex items-center">
         <HeaderAccountControl locale={locale} />
       </div>
 
-      {/* Unified System Utility Cluster (Shield removed from top bar to eliminate redundant health/settings trigger; accessible via engine dot & Settings) */}
+      {/* Unified System Utility Cluster (secondary tools collapse into More popover on <lg tablet/mobile) */}
       <ShellSystemCluster
         locale={locale}
         theme={theme}
@@ -536,8 +542,9 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         onOpenSettings={onOpenSettings}
         settingsButtonTestId="btn-open-settings"
         hideSecondaryOnXs={true}
+        hideSecondaryBelowLg={true}
       >
-        {/* Mobile Secondary Overflow Menu (< sm) */}
+        {/* Tablet & Mobile Overflow Menu (< lg) */}
         <button
           type="button"
           data-testid="btn-header-mobile-menu"
@@ -548,19 +555,19 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             setMobileStageMenuOpen(false);
             setMobileMenuOpen((v) => !v);
           }}
-          className="sm:hidden inline-flex items-center justify-center w-11 h-11 rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-surface)] cursor-pointer"
+          className="lg:hidden inline-flex items-center justify-center w-11 h-11 sm:w-7 sm:h-7 rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-surface)] cursor-pointer"
         >
           <MoreVertical className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
         </button>
       </ShellSystemCluster>
 
-      {/* Mobile Overflow Popover */}
+      {/* Tablet & Mobile Overflow Popover */}
       {mobileMenuOpen && (
         <div
           role="menu"
-          className="sm:hidden absolute top-full end-0 mt-1.5 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-2 z-[var(--avp-z-popover)] text-xs"
+          className="lg:hidden absolute top-full end-0 mt-1.5 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-2 z-[var(--avp-z-popover)] text-xs"
         >
-          {activeTab === 'studio' && (
+          {activeTab === 'studio' && showCloudToggle && (
             <div className="px-3 py-1.5 border-b border-[var(--avp-border-subtle)] space-y-1.5">
               <div className="text-[11px] font-semibold text-[var(--avp-text-muted)]">
                 {isFa ? 'مسیر پردازش' : 'Processing Mode'}

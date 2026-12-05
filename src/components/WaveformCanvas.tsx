@@ -3,13 +3,10 @@ import {
   Activity,
   BookmarkPlus,
   Lock,
-  Maximize2,
   Minimize2,
-  Play,
   Scissors,
   SplitSquareVertical,
   Volume2,
-  VolumeX,
   Waves,
   X,
   ZoomIn,
@@ -81,6 +78,7 @@ interface WaveformCanvasProps {
   selection?: WaveformSelectionState | null;
   onSelectionChange?: (next: WaveformSelectionState | null) => void;
   onPlaySelectionRange?: (sel: WaveformSelectionState) => void;
+  viewFocusRange?: { startSec: number; endSec: number; nonce: number } | null;
   trackHeightPx?: number;
   onTrackHeightChange?: (nextTrackHeightPx: number) => void;
 }
@@ -115,7 +113,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   onNudgeSyncedTracksMs,
   selection: controlledSelection,
   onSelectionChange,
-  onPlaySelectionRange,
+  viewFocusRange,
   trackHeightPx = 82,
   onTrackHeightChange,
 }) => {
@@ -132,9 +130,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   const [manualViewStartSec, setManualViewStartSec] = useState(0);
   const [hoverCursor, setHoverCursor] = useState<'ew-resize' | 'crosshair'>('crosshair');
   const [themeRevision, setThemeRevision] = useState(0);
-  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark'),
-  );
   const paletteRef = useRef<CanvasThemePalette>(readCanvasThemePalette());
   const prevPlayheadRef = useRef<number>(playheadSec);
   const suppressAutoFollowRef = useRef<boolean>(false);
@@ -144,7 +139,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const htmlEl = document.documentElement;
     const syncTheme = () => {
       paletteRef.current = readCanvasThemePalette();
-      setIsDarkTheme(htmlEl.classList.contains('dark'));
       setThemeRevision((v) => v + 1);
     };
     syncTheme();
@@ -261,6 +255,19 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
   }, [playheadSec, zoom, viewport.viewStartSec, viewport.visibleSec, viewport.safeTotalSec]);
 
+  useEffect(() => {
+    if (!viewFocusRange) return;
+    const len = Math.max(0.25, viewFocusRange.endSec - viewFocusRange.startSec);
+    const nextZoom = Math.max(1, Math.min(12, Number((viewport.safeTotalSec / (len * 1.4)).toFixed(2))));
+    const nextVisible = viewport.safeTotalSec / nextZoom;
+    const maxStart = Math.max(0, viewport.safeTotalSec - nextVisible);
+    const desiredStart = Math.max(0, Math.min(maxStart, viewFocusRange.startSec - len * 0.2));
+    setManualViewStartSec(desiredStart);
+    suppressAutoFollowRef.current = true;
+    onSeekSec(viewFocusRange.startSec);
+    onZoomChange(nextZoom);
+  }, [viewFocusRange?.nonce]);
+
   const CANVAS_PAD_X = 6;
   const rulerHeight = showRuler ? 24 : 0;
   const markerLaneHeight = showMarkers && markers.length > 0 ? 20 : 0;
@@ -297,8 +304,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Base surface
-    ctx.fillStyle = isDarkTheme ? palette.waveBg : palette.surfaceSecondary;
+    // Base surface (L2: Always Deep Navy #0D1520 / #090F17 for signal precision)
+    ctx.fillStyle = palette.waveBg;
     ctx.fillRect(0, 0, width, height);
 
     // 1. Time Ruler & Vertical Grid (0.5px pixel-snapped + collision-free formatted ticks)
@@ -309,10 +316,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         }))
       : [];
     if (showRuler) {
-      ctx.fillStyle = isDarkTheme ? palette.waveSurface : palette.borderSubtle;
+      ctx.fillStyle = palette.waveSurface;
       ctx.fillRect(0, 0, width, rulerHeight);
       const rulerBottomY = Math.floor(rulerHeight) - 0.5;
-      ctx.strokeStyle = palette.border;
+      ctx.strokeStyle = palette.waveBorder;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, rulerBottomY);
@@ -320,12 +327,12 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.stroke();
 
       ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = palette.textMuted;
+      ctx.fillStyle = palette.waveTextMuted;
       ctx.textAlign = 'left';
       let lastRulerLabelEndX = -Infinity;
       for (const tick of ticks) {
         const lineX = Math.floor(tick.x) + 0.5;
-        ctx.strokeStyle = palette.border;
+        ctx.strokeStyle = palette.waveBorder;
         ctx.beginPath();
         ctx.moveTo(lineX, rulerHeight - 6);
         ctx.lineTo(lineX, rulerHeight);
@@ -341,12 +348,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
 
     if (markerLaneHeight > 0) {
-      ctx.fillStyle = isDarkTheme
-        ? colorWithAlpha(palette.waveSurface, 0.72)
-        : colorWithAlpha(palette.surface, 0.75);
+      ctx.fillStyle = colorWithAlpha(palette.waveSurface, 0.84);
       ctx.fillRect(0, rulerHeight, width, markerLaneHeight);
       const laneBottomY = Math.floor(tracksTopY) - 0.5;
-      ctx.strokeStyle = palette.border;
+      ctx.strokeStyle = palette.waveBorder;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, laneBottomY);
@@ -368,7 +373,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
     // 2. Render Each Track & Clipped Audio Regions
     if (tracks.length === 0 || totalClipsCount === 0) {
-      ctx.fillStyle = palette.textMuted;
+      ctx.fillStyle = palette.waveTextMuted;
       ctx.font = '12px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(
@@ -383,17 +388,11 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         const midY = top + trackHeight / 2;
         const trackAudible = isTrackAudible(track, tracks);
 
-        ctx.fillStyle = isDarkTheme
-          ? tIdx % 2 === 0
-            ? palette.waveBg
-            : palette.waveSurface
-          : tIdx % 2 === 0
-            ? palette.surfaceShell
-            : palette.surfaceSecondary;
+        ctx.fillStyle = tIdx % 2 === 0 ? palette.waveBg : palette.waveSurface;
         ctx.fillRect(0, top, width, trackHeight);
 
         const bottomLineY = Math.floor(top + trackHeight) - 0.5;
-        ctx.strokeStyle = palette.border;
+        ctx.strokeStyle = palette.waveBorder;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(0, bottomLineY);
@@ -425,7 +424,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           ctx.clip();
 
           if (clip.kind === 'room-tone-fill') {
-            ctx.fillStyle = palette.brandSoft;
+            ctx.fillStyle = colorWithAlpha(palette.waveStroke, 0.16);
             ctx.fillRect(x0, top + 8, clipW, trackHeight - 16);
             ctx.strokeStyle = palette.waveStroke;
             ctx.strokeRect(
@@ -434,7 +433,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
               Math.max(1, clipW - 1),
               trackHeight - 17,
             );
-            ctx.fillStyle = palette.accentText;
+            ctx.fillStyle = palette.waveText;
             ctx.font = '11px sans-serif';
             if (clipW > 48) {
               ctx.fillText('Room Tone', x0 + 6, top + 22);
@@ -474,7 +473,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           const rmsColor =
             !trackAudible || clip.muted
               ? colorWithAlpha(palette.textMuted, 0.2)
-              : colorWithAlpha(baseStroke, isDarkTheme ? 0.42 : 0.34);
+              : colorWithAlpha(baseStroke, 0.4);
 
           const amp = (trackHeight - 18) * 0.5;
           const pxStart = Math.floor(x0);
@@ -627,7 +626,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     markerLaneHeight,
     tracksTopY,
     trackHeight,
-    isDarkTheme,
     themeRevision,
     isFa,
     persianDigits,
@@ -734,20 +732,28 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         ctx.fillRect(mx - 3, Math.max(0, rulerHeight - 7), 6, 6);
 
         if (m.label && mx >= lastLabelEndX + 4) {
-          const textW = Math.min(116, ctx.measureText(m.label).width);
+          const maxAllowedChipW = Math.min(116, Math.max(44, width - Math.max(CANVAS_PAD_X, mx + 4) - 4));
+          let displayLabel = m.label;
+          if (ctx.measureText(displayLabel).width > maxAllowedChipW - 10) {
+            while (
+              displayLabel.length > 1 &&
+              ctx.measureText(`${displayLabel}…`).width > maxAllowedChipW - 10
+            ) {
+              displayLabel = displayLabel.slice(0, -1);
+            }
+            displayLabel = `${displayLabel}…`;
+          }
+          const textW = Math.min(maxAllowedChipW - 10, ctx.measureText(displayLabel).width);
           const chipW = textW + 10;
           const chipX = Math.max(CANVAS_PAD_X, Math.min(width - chipW - 2, mx + 4));
           const chipY = rulerHeight + 2;
-          ctx.fillStyle = colorWithAlpha(
-            isDarkTheme ? palette.waveSurface : palette.surface,
-            0.94,
-          );
+          ctx.fillStyle = colorWithAlpha(palette.waveSurface, 0.94);
           ctx.fillRect(chipX, chipY, chipW, 16);
           ctx.strokeStyle = colorWithAlpha(palette.waveStrokeSecondary, 0.55);
           ctx.lineWidth = 1;
           ctx.strokeRect(Math.floor(chipX) + 0.5, chipY + 0.5, chipW, 16);
-          ctx.fillStyle = palette.text;
-          ctx.fillText(m.label, chipX + 5, chipY + 12, 108);
+          ctx.fillStyle = palette.waveText;
+          ctx.fillText(displayLabel, chipX + 5, chipY + 12, Math.max(24, chipW - 8));
           lastLabelEndX = chipX + chipW;
         }
       }
@@ -757,7 +763,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const playX = secToX(playheadSec);
     if (playX >= -1 && playX <= width + 1) {
       const clampedPlayX = Math.max(0.5, Math.min(width - 0.5, playX));
-      ctx.strokeStyle = isDarkTheme ? palette.text : palette.wavePlayhead;
+      ctx.strokeStyle = palette.wavePlayhead;
       ctx.lineWidth = 1.75;
       ctx.beginPath();
       ctx.moveTo(clampedPlayX, 0);
@@ -797,7 +803,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     markerLaneHeight,
     tracksTopY,
     trackHeight,
-    isDarkTheme,
     themeRevision,
   ]);
 
@@ -1152,22 +1157,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     }
   };
 
-  const handleZoomToSelection = () => {
-    if (!selectedRangeSec) return;
-    const len = Math.max(0.25, selectedRangeSec.endSec - selectedRangeSec.startSec);
-    const nextZoom = Math.max(1, Math.min(12, Number((viewport.safeTotalSec / (len * 1.4)).toFixed(2))));
-    const nextVisible = viewport.safeTotalSec / nextZoom;
-    const maxStart = Math.max(0, viewport.safeTotalSec - nextVisible);
-    const desiredStart = Math.max(
-      0,
-      Math.min(maxStart, selectedRangeSec.startSec - len * 0.2),
-    );
-    setManualViewStartSec(desiredStart);
-    suppressAutoFollowRef.current = true;
-    onSeekSec(selectedRangeSec.startSec);
-    onZoomChange(nextZoom);
-  };
-
   const hasSyncedPeerTrack = tracks.some((t, idx) => idx > 0 && Boolean(t.syncGroupId));
   const hasDetectedDrift =
     hasSyncedPeerTrack &&
@@ -1406,75 +1395,6 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         </div>
       </div>
 
-      {/* Contextual Selection Action Strip (only when user selects a range) */}
-      {selectedRangeSec && (
-        <div
-          data-testid="waveform-range-action-bar"
-          className="px-3 py-1.5 border-b border-[var(--avp-border)] bg-[var(--avp-warning-soft)]/70 flex flex-wrap items-center justify-between gap-2 text-xs"
-        >
-          <span className="text-[11px] font-semibold text-[var(--avp-text)] flex items-center gap-1.5">
-            <span>{isFa ? 'بازه انتخاب:' : 'Selection:'}</span>
-            <bdi dir="ltr" className="avp-bidi-num">
-              {selectedRangeSec.startSec.toFixed(2)}s – {selectedRangeSec.endSec.toFixed(2)}s (Δ{' '}
-              {(selectedRangeSec.endSec - selectedRangeSec.startSec).toFixed(2)}s)
-            </bdi>
-          </span>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {onPlaySelectionRange && (
-              <button
-                type="button"
-                data-testid="btn-play-waveform-selection"
-                onClick={() => onPlaySelectionRange(selectedRangeSec)}
-                className="avp-btn avp-btn-sm avp-btn-tonal"
-              >
-                <Play className="w-3 h-3" strokeWidth={2} aria-hidden="true" />
-                <span>{isFa ? 'پخش بازه' : 'Play Range'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="btn-zoom-to-selection"
-              onClick={handleZoomToSelection}
-              title={isFa ? 'بزرگ‌نمایی روی بازه انتخابی' : 'Zoom to selection'}
-              className="avp-btn avp-btn-sm avp-btn-outline"
-            >
-              <Maximize2 className="w-3 h-3" strokeWidth={1.75} />
-              <span>{isFa ? 'بزرگ‌نمایی انتخاب' : 'Zoom Sel'}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="btn-waveform-ripple-cut"
-              onClick={() => handleExecuteWaveformRangeCut('sync-locked-ripple-cut')}
-              className="avp-btn avp-btn-sm avp-btn-secondary font-semibold"
-            >
-              {isFa ? 'حذف بازه (Ripple)' : 'Ripple Cut'}
-            </button>
-
-            <button
-              type="button"
-              data-testid="btn-waveform-roomtone-cut"
-              onClick={() => handleExecuteWaveformRangeCut('in-place-room-tone-suppression')}
-              className="avp-btn avp-btn-sm avp-btn-tonal"
-            >
-              {isFa ? 'Room Tone درجا' : 'Room Tone'}
-            </button>
-
-            <button
-              type="button"
-              data-testid="btn-clear-waveform-selection"
-              onClick={() => setSelectedRangeSec(null)}
-              aria-label={isFa ? 'لغو انتخاب بازه' : 'Clear selection'}
-              className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
-            >
-              <X className="w-3.5 h-3.5" strokeWidth={1.75} />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Collapsible Multi-Track Sync Drift Drawer (opened via Δ badge in toolbar) */}
       {hasSyncedPeerTrack && showSyncPopover && (
         <div
@@ -1711,9 +1631,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
         <div
           ref={containerRef}
-          className={`w-full overflow-hidden select-none ${
-            isDarkTheme ? 'bg-[var(--avp-wave-bg)]' : 'bg-[var(--avp-surface-secondary)]'
-          }`}
+          className="w-full overflow-hidden select-none bg-[var(--avp-wave-bg)]"
         >
           <canvas
             ref={canvasRef}

@@ -5,6 +5,7 @@ import { ShahabLabView } from '../components/ShahabLabView';
 import { AsrResearchLabModal } from '../components/AsrResearchLabModal';
 import { SpeechSecurityModal } from '../components/SpeechSecurityModal';
 import { DeveloperPlatformPortalModal } from '../components/DeveloperPlatformPortalModal';
+import { LabConsoleShell } from './LabConsoleShell';
 import type { WorkspaceTab } from '../components/HeaderNav';
 import type {
   AudioAsset,
@@ -16,6 +17,7 @@ import type {
 
 export interface StudioLabRouterViewProps {
   activeTab: Exclude<WorkspaceTab, 'studio'>;
+  onSelectTab: (tab: Exclude<WorkspaceTab, 'studio'>) => void;
   graphNodes: ProcessingNodeDescriptor[];
   graphEdges: ProcessingGraphEdge[];
   sampleRate: number;
@@ -38,6 +40,7 @@ export interface StudioLabRouterViewProps {
 
 export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
   activeTab,
+  onSelectTab,
   graphNodes,
   graphEdges,
   sampleRate,
@@ -59,7 +62,12 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
   };
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto max-w-[1440px] w-full mx-auto px-4 py-4">
+    <LabConsoleShell
+      activeTab={activeTab}
+      onSelectTab={onSelectTab}
+      onNavigateStudio={onNavigateStudio}
+      locale={locale}
+    >
       {activeTab === 'graph' && (
         <ProcessingGraphView
           nodes={graphNodes}
@@ -121,6 +129,6 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
           locale={locale}
         />
       )}
-    </div>
+    </LabConsoleShell>
   );
 };

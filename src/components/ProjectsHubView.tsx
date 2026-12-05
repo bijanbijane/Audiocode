@@ -431,15 +431,17 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               <PWAInstallButton compact locale={locale} />
             </div>
 
-            <button
-              type="button"
-              data-testid="btn-new-project"
-              onClick={onOpenNewProjectModal}
-              className="avp-btn avp-btn-sm avp-btn-primary px-3 shadow-[var(--avp-shadow-xs)] min-h-[44px] sm:min-h-0"
-            >
-              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{isFa ? 'پروژه جدید' : 'New Project'}</span>
-            </button>
+            {projects.length > 0 && (
+              <button
+                type="button"
+                data-testid="btn-new-project"
+                onClick={onOpenNewProjectModal}
+                className="avp-btn avp-btn-sm avp-btn-primary px-3 shadow-[var(--avp-shadow-xs)] min-h-[44px] sm:min-h-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isFa ? 'پروژه جدید' : 'New Project'}</span>
+              </button>
+            )}
 
             <HeaderAccountControl locale={locale} />
 
@@ -559,10 +561,10 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               const file = e.dataTransfer.files?.[0];
               if (file) onDropCreateProject(file);
             }}
-            className={`rounded-3xl border p-7 sm:p-11 shadow-[var(--avp-shadow-sm)] text-center max-w-3xl mx-auto my-6 space-y-6 transition-colors ${
+            className={`rounded-3xl p-7 sm:p-11 shadow-[var(--avp-shadow-sm)] text-center max-w-3xl mx-auto my-6 space-y-6 transition-colors ${
               isEmptyDropDragging
                 ? 'border-2 border-dashed border-[var(--avp-brand)] bg-[var(--avp-brand-soft)]/50'
-                : 'border-[var(--avp-border)] bg-[var(--avp-surface)]'
+                : 'border-2 border-dashed border-[var(--avp-border-strong)] bg-[var(--avp-surface)] hover:border-[var(--avp-brand)]/60'
             }`}
           >
             <div className="w-16 h-16 rounded-2xl bg-[var(--avp-brand-soft)] text-[var(--avp-brand)] flex items-center justify-center mx-auto">
@@ -577,14 +579,18 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               </h1>
               <p className="text-sm text-[var(--avp-text-secondary)] leading-relaxed">
                 {isFa
-                  ? 'فایل صوتی گفتار یا پادکست خود را اینجا رها کنید یا انتخاب نمایید تا متن زمان‌بندی‌شده استخراج و تپق‌ها با یک کلیک اصلاح شوند.'
-                  : 'Drop your Persian speech or podcast audio file here or browse to extract a timed transcript and clean disfluencies in one click.'}
+                  ? 'فایل صوتی گفتار یا پادکست خود را به اینجا بکشید و رها کنید یا از دکمه زیر انتخاب نمایید تا متن زمان‌بندی‌شده استخراج و تپق‌ها با یک کلیک اصلاح شوند.'
+                  : 'Drag and drop your Persian speech or podcast audio file anywhere in this box, or choose a file below to extract a timed transcript.'}
               </p>
-              {isEmptyDropDragging && (
-                <p className="text-xs font-semibold text-[var(--avp-brand)] pt-1">
-                  {isFa ? 'فایل صوتی را رها کنید تا پروژه ساخته شود' : 'Release audio file to create project'}
-                </p>
-              )}
+              <p className="text-xs font-medium text-[var(--avp-accent-text)]">
+                {isEmptyDropDragging
+                  ? isFa
+                    ? 'فایل صوتی را رها کنید تا پروژه ساخته شود'
+                    : 'Release audio file to create project'
+                  : isFa
+                    ? 'رها کردن مستقیم WAV، MP3، M4A، FLAC یا OGG پشتیبانی می‌شود'
+                    : 'Direct drag-and-drop supported: WAV, MP3, M4A, FLAC, OGG'}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -933,7 +939,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                                 type="button"
                                 disabled={isSavingRename}
                                 onClick={() => void handleCommitRename(item.id)}
-                                className="h-8 px-2.5 rounded-lg bg-[var(--avp-brand)] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                                className="h-8 px-2.5 rounded-lg bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] text-xs font-semibold cursor-pointer disabled:opacity-60"
                               >
                                 {isSavingRename ? (isFa ? 'در حال ذخیره...' : 'Saving...') : isFa ? 'ثبت' : 'Save'}
                               </button>
@@ -988,7 +994,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                           aria-label={isFa ? 'پیش‌شنود سریع صوت پروژه' : 'Quick Audio Audition'}
                           className={`relative z-10 w-11 h-11 lg:w-7 lg:h-7 rounded-[var(--avp-radius-sm)] shrink-0 flex items-center justify-center border transition-all cursor-pointer ${
                             isPlayingPreview
-                              ? 'bg-[var(--avp-brand)] text-white border-[var(--avp-brand)] shadow-[var(--avp-shadow-xs)]'
+                              ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] border-[var(--avp-brand-solid)] shadow-[var(--avp-shadow-xs)]'
                               : 'bg-[var(--avp-surface)] text-[var(--avp-brand)] border-[var(--avp-border)] hover:border-[var(--avp-brand)]/60 hover:bg-[var(--avp-brand-soft)]'
                           }`}
                         >
@@ -1138,7 +1144,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                                       type="button"
                                       disabled={isSavingRename}
                                       onClick={() => void handleCommitRename(item.id)}
-                                      className="h-7 px-2 rounded bg-[var(--avp-brand)] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+                                      className="h-7 px-2 rounded bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] text-[11px] font-semibold cursor-pointer disabled:opacity-60"
                                     >
                                       {isSavingRename ? (isFa ? 'در حال ذخیره...' : 'Saving...') : isFa ? 'ثبت' : 'Save'}
                                     </button>

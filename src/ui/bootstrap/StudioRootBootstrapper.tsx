@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   DeviceTier,
   ResilientAiRuntimeManager,
@@ -45,56 +45,32 @@ interface StudioRootBootstrapperProps {
 export const StudioRootBootstrapper: React.FC<StudioRootBootstrapperProps> = ({
   desktopStudioElement,
 }) => {
-  const [, setBootstrapSummary] = useState<BootstrapDiagnosticSummary | null>(null);
-
   useEffect(() => {
-    let active = true;
-
     async function bootstrapEnvironment() {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/sw.js').catch(() => {});
       }
 
-      let opfsPersisted = false;
       if (navigator.storage && navigator.storage.persist) {
         try {
-          opfsPersisted = await navigator.storage.persist();
+          await navigator.storage.persist();
         } catch {
-          opfsPersisted = false;
+          // Ignore storage persistence denial
         }
       }
 
       const crashLock = new CrashRecoveryAndSessionLock();
-      const recoveryInspection = await crashLock.inspectCrashRecovery('proj_persian_studio_default');
-      const dirtyRecoveryDetected = recoveryInspection.status === 'RECOVERY_AVAILABLE';
+      await crashLock.inspectCrashRecovery('proj_persian_studio_default');
 
       const runtimeMgr = new ResilientAiRuntimeManager();
       const cap = await runtimeMgr.detectCapabilityTier();
-      const hwProfile = await HardwareBenchmarkProfiler.runEmpiricalCalibration(
+      await HardwareBenchmarkProfiler.runEmpiricalCalibration(
         cap.tier,
         cap.recommendedBackend,
       );
-
-      const searchStr = typeof window !== 'undefined' ? window.location.search : '';
-      const resolvedTier = resolveEffectiveDeviceTier(cap.tier, searchStr);
-
-      if (active) {
-        setBootstrapSummary({
-          crossOriginIsolated:
-            typeof window !== 'undefined' ? Boolean(window.crossOriginIsolated) : false,
-          opfsPersisted,
-          dirtyRecoveryDetected,
-          hardwareProfile: hwProfile,
-          resolvedTier,
-          maxSafeRamMb: cap.maxWasmMemoryMb,
-        });
-      }
     }
 
     void bootstrapEnvironment();
-    return () => {
-      active = false;
-    };
   }, []);
 
   if (desktopStudioElement) {

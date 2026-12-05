@@ -54,9 +54,9 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await expect(page.locator('html')).not.toHaveClass(/dark/);
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
 
-    // Core landmarks & default LOCAL execution mode
-    await expect(page.getByTestId('btn-mode-local')).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByTestId('btn-mode-cloud')).toHaveAttribute('aria-pressed', 'false');
+    // Core landmarks & default LOCAL execution mode (Local/Cloud toggle omitted when Cloud ASR is unconfigured)
+    await expect(page.getByTestId('btn-mode-local')).toHaveCount(0);
+    await expect(page.getByTestId('btn-mode-cloud')).toHaveCount(0);
     await expect(page.getByTestId('toolbar-btn-play-pause')).toBeVisible();
     await expect(page.locator('canvas').first()).toBeVisible();
 
@@ -153,29 +153,13 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     const runAsrBtn = page.getByTestId('btn-run-persian-asr');
     await expect(runAsrBtn).toBeVisible();
 
-    // 1. Explicit opt-in CLOUD switch first -> either invokes /api/v1/asr/transcribe (when Gemini key is configured)
-    // or reports honest CLOUD_PROVIDER_UNAVAILABLE without silent Local fallback
-    await page.getByTestId('btn-mode-cloud').click();
-    await expect(page.getByTestId('btn-mode-cloud')).toHaveAttribute('aria-pressed', 'true');
-    const asrStatusText = (await page.getByTestId('btn-asr-status-inspect').textContent()) ?? '';
-    await runAsrBtn.click();
-    if (asrStatusText.includes('Gemini ASR')) {
-      await expect.poll(() => asrRequests.length, { timeout: 15_000 }).toBeGreaterThan(0);
-    } else {
-      await expect(page.getByTestId('studio-status-notice')).toContainText(
-        /ارسال صوت به سرور ابری غیرفعال است|سرویس‌دهنده ابری پیکربندی نشده است/,
-      );
-      expect(asrRequests).toEqual([]);
-    }
-
-    // 2. Switch back to LOCAL default & verify zero silent Cloud fallback requests
-    const cloudCountBeforeLocal = asrRequests.length;
-    await page.getByTestId('btn-mode-local').click();
-    await expect(page.getByTestId('btn-mode-local')).toHaveAttribute('aria-pressed', 'true');
+    // 1. Verify Local/Cloud toggle is omitted when unconfigured & LOCAL default performs zero silent Cloud calls
+    await expect(page.getByTestId('btn-mode-cloud')).toHaveCount(0);
+    await expect(page.getByTestId('btn-mode-local')).toHaveCount(0);
     await expect(runAsrBtn).toBeEnabled({ timeout: 10_000 });
     await runAsrBtn.click();
     await expect(page.getByTestId('studio-status-notice')).toBeVisible({ timeout: 10_000 });
-    expect(asrRequests.length).toBe(cloudCountBeforeLocal);
+    expect(asrRequests).toEqual([]);
   });
 
   test('F. Browser model persistence: Refresh downloads zero additional model content', async ({
@@ -390,8 +374,8 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
     await expect(page.locator('html')).not.toHaveClass(/dark/);
     await expect(page.getByTestId('projects-empty-state')).toBeVisible();
 
-    // Open New Project Modal
-    await page.getByTestId('btn-new-project').click();
+    // Open New Project Modal from primary empty-state CTA
+    await page.getByTestId('btn-empty-create-project').click();
     await expect(page.getByTestId('new-project-modal')).toBeVisible();
 
     // Upload invalid .txt fixture -> binary validation rejects inline
@@ -568,7 +552,7 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
   }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('projects-hub-view')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId('btn-new-project').click();
+    await page.getByTestId('btn-empty-create-project').click();
     await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
     await page.getByTestId('new-project-name-input').fill('QA Bluebird');
     await page.getByTestId('btn-confirm-create-project').click();

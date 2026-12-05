@@ -43,6 +43,8 @@ interface UnifiedEditorialInspectorProps {
   canUndoEdl: boolean;
   canRedoEdl: boolean;
   requestedFocus?: EditorialInspectorFocus | null;
+  requestedFocusNonce?: number;
+  requestedEdlTab?: 'edl' | 'events' | 'linguistics' | null;
   onSelectSuggestion: (id: string) => void;
   onPreviewSuggestion: (rec: SmartRecommendation, mode: 'before' | 'after') => void;
   onPreviewSuggestionWithContext: (
@@ -70,6 +72,11 @@ interface UnifiedEditorialInspectorProps {
     updates: ReadonlyArray<{ tokenId: string; displayText: string }>,
     descriptionFa?: string,
   ) => void;
+  onRestoreProsodicPunctuation?: () => void;
+  onConvertColloquialToFormal?: () => void;
+  onNormalizeNumbersAndCompounds?: () => void;
+  onOptimizeTrilingualAsr?: (mode: 'LATIN_TECHNICAL' | 'PERSIAN_TRANSLITERATED') => void;
+  englishRenderMode?: 'LATIN_TECHNICAL' | 'PERSIAN_TRANSLITERATED';
 }
 
 export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps> = ({
@@ -119,6 +126,13 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
   onUndoEdl,
   onRedoEdl,
   onApplyLinguisticBatchUpdates,
+  onRestoreProsodicPunctuation,
+  onConvertColloquialToFormal,
+  onNormalizeNumbersAndCompounds,
+  onOptimizeTrilingualAsr,
+  englishRenderMode,
+  requestedFocusNonce,
+  requestedEdlTab = null,
 }) => {
   const isFa = locale === 'fa';
   const [focusMode, setFocusMode] = useState<EditorialInspectorFocus>('suggestions');
@@ -127,7 +141,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
     if (requestedFocus) {
       setFocusMode(requestedFocus);
     }
-  }, [requestedFocus]);
+  }, [requestedFocus, requestedFocusNonce]);
 
   const pendingSuggestions = recommendations.filter((r) => r.status === 'Pending').length;
   const edlCount = edlSnapshot?.proposals.length ?? 0;
@@ -225,8 +239,8 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
         </div>
       </div>
 
-      <div className="px-2.5 py-1 border-b border-[var(--avp-border-subtle)] bg-[var(--avp-bg-subtle)] text-[11px] text-[var(--avp-text-muted)] flex items-center justify-between gap-2 shrink-0">
-        <span className="truncate">
+      <div className="px-2.5 py-1.5 border-b border-[var(--avp-border-subtle)] bg-[var(--avp-bg-subtle)] text-[11px] text-[var(--avp-text-secondary)] flex items-start justify-between gap-2 shrink-0">
+        <span className="leading-snug min-w-0">
           {focusMode === 'suggestions'
             ? isFa
               ? 'برش‌های پیشنهادی تپق و مکث · برای ویرایش متن از نوار رونوشت استفاده کنید'
@@ -298,7 +312,13 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
 
       {/* Bottom / Expanded Section: EDL Review, Speech Events & Persian Linguistics */}
       {focusMode !== 'suggestions' && (
-        <div className={focusMode === 'edl' ? 'flex-1 min-h-0 flex flex-col overflow-hidden' : 'shrink-0'}>
+        <div
+          className={
+            focusMode === 'edl'
+              ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+              : 'max-h-[45%] flex flex-col min-h-0 overflow-hidden'
+          }
+        >
           <EdlReviewPanel
             locale={locale}
             persianDigits={persianDigits}
@@ -321,6 +341,13 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             onUndoEdl={onUndoEdl}
             onRedoEdl={onRedoEdl}
             onApplyLinguisticBatchUpdates={onApplyLinguisticBatchUpdates}
+            onRestoreProsodicPunctuation={onRestoreProsodicPunctuation}
+            onConvertColloquialToFormal={onConvertColloquialToFormal}
+            onNormalizeNumbersAndCompounds={onNormalizeNumbersAndCompounds}
+            onOptimizeTrilingualAsr={onOptimizeTrilingualAsr}
+            englishRenderMode={englishRenderMode}
+            requestedTab={requestedEdlTab}
+            requestedTabNonce={requestedFocusNonce}
           />
         </div>
       )}

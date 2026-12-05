@@ -1245,6 +1245,16 @@ async function startServer() {
     res.status(out.status).json(out.body);
   });
 
+  // Public read-only capability probe so Lab Security UI can check provisioning without triggering 404 console noise.
+  app.get('/api/v1/security/sandbox/capabilities', (_req, res) => {
+    const enabled =
+      process.env.ENABLE_SANDBOX_STUDIO_ROUTES === 'true' &&
+      Boolean(process.env.AVAPARDAZ_SANDBOX_TENANT_ID?.trim()) &&
+      Boolean(process.env.AVAPARDAZ_SANDBOX_OPERATOR_ID?.trim()) &&
+      (process.env.AVAPARDAZ_SANDBOX_STUDIO_TOKEN ?? '').length >= 32;
+    res.json({ enabled });
+  });
+
   // Sandbox studio APIs require explicit environment provisioning and a bearer token.
   app.use('/api/v1/data-factory/sandbox', requireSandboxStudioAccess);
   app.use('/api/v1/model-factory/sandbox', requireSandboxStudioAccess);

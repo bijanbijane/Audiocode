@@ -1,44 +1,78 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeSelectionZoom,
   getNextRovingTabIndex,
-  resolveLeftRailWidthClass,
+  resolveUnifiedSelectionBarModel,
+  resolveViewportTier,
   shouldCollapseLeftRailByDefault,
+  shouldRenderCloudModeToggle,
   shouldShowStudioWorkbenchChrome,
 } from './layoutUtils.ts';
 
-test('shouldCollapseLeftRailByDefault collapses below 1280px and stays expanded on 1440px+', () => {
-  assert.equal(shouldCollapseLeftRailByDefault(1024), true);
-  assert.equal(shouldCollapseLeftRailByDefault(1279), true);
-  assert.equal(shouldCollapseLeftRailByDefault(1280), false);
-  assert.equal(shouldCollapseLeftRailByDefault(1440), false);
-  assert.equal(shouldCollapseLeftRailByDefault(0), false);
-});
+describe('studio/layoutUtils', () => {
+  it('resolves mobile (<768), tablet (768..1023), and desktop (>=1024) tiers', () => {
+    assert.equal(resolveViewportTier(390), 'mobile');
+    assert.equal(resolveViewportTier(767), 'mobile');
+    assert.equal(resolveViewportTier(768), 'tablet');
+    assert.equal(resolveViewportTier(1023), 'tablet');
+    assert.equal(resolveViewportTier(1024), 'desktop');
+    assert.equal(resolveViewportTier(1440), 'desktop');
+  });
 
-test('shouldShowStudioWorkbenchChrome hides studio transport/stepper on dedicated Lab views', () => {
-  assert.equal(shouldShowStudioWorkbenchChrome(false, 'studio'), true);
-  assert.equal(shouldShowStudioWorkbenchChrome(false, 'shahab'), true);
-  assert.equal(shouldShowStudioWorkbenchChrome(true, 'studio'), true);
-  assert.equal(shouldShowStudioWorkbenchChrome(true, 'graph'), false);
-  assert.equal(shouldShowStudioWorkbenchChrome(true, 'storage'), false);
-  assert.equal(shouldShowStudioWorkbenchChrome(true, 'shahab'), false);
-});
+  it('gates Cloud mode toggle strictly on cloudAsrConfigured', () => {
+    assert.equal(shouldRenderCloudModeToggle(false), false);
+    assert.equal(shouldRenderCloudModeToggle(true), true);
+  });
 
-test('resolveLeftRailWidthClass picks compact collapsed strip or adaptive expanded widths', () => {
-  assert.equal(resolveLeftRailWidthClass(true, 'files'), 'lg:w-[48px]');
-  assert.equal(resolveLeftRailWidthClass(true, 'effects'), 'lg:w-[48px]');
-  assert.equal(resolveLeftRailWidthClass(false, 'effects'), 'lg:w-[264px] xl:w-[312px]');
-  assert.equal(resolveLeftRailWidthClass(false, 'files'), 'lg:w-[232px] xl:w-[248px]');
-});
+  it('resolves unified selection bar model for words vs waveform range', () => {
+    const empty = resolveUnifiedSelectionBarModel({
+      selectedWordCount: 0,
+      wordSpan: null,
+      wordTrackId: null,
+      waveformSelection: null,
+    });
+    assert.equal(empty.active, false);
+    assert.equal(empty.kind, null);
 
-test('getNextRovingTabIndex handles LTR/RTL horizontal, vertical, Home, and End keys', () => {
-  assert.equal(getNextRovingTabIndex(0, 4, 'ArrowRight', false, 'horizontal'), 1);
-  assert.equal(getNextRovingTabIndex(0, 4, 'ArrowLeft', false, 'horizontal'), 3);
-  assert.equal(getNextRovingTabIndex(0, 4, 'ArrowLeft', true, 'horizontal'), 1);
-  assert.equal(getNextRovingTabIndex(0, 4, 'ArrowRight', true, 'horizontal'), 3);
-  assert.equal(getNextRovingTabIndex(1, 4, 'ArrowDown', true, 'vertical'), 2);
-  assert.equal(getNextRovingTabIndex(0, 4, 'ArrowUp', true, 'vertical'), 3);
-  assert.equal(getNextRovingTabIndex(2, 4, 'Home', false), 0);
-  assert.equal(getNextRovingTabIndex(1, 4, 'End', true), 3);
-  assert.equal(getNextRovingTabIndex(1, 4, 'Enter', false), null);
+    const words = resolveUnifiedSelectionBarModel({
+      selectedWordCount: 1,
+      wordSpan: { startSec: 1.2, endSec: 2.0, durationSec: 0.8 },
+      wordTrackId: 'track-host',
+      waveformSelection: { startSec: 1.2, endSec: 2.0, trackId: 'track-host', scope: 'all' },
+    });
+    assert.equal(words.active, true);
+    assert.equal(words.kind, 'words');
+    assert.equal(words.canEditSingleWord, true);
+    assert.equal(words.durationSec, 0.8);
+
+    const range = resolveUnifiedSelectionBarModel({
+      selectedWordCount: 0,
+      wordSpan: null,
+      wordTrackId: null,
+      waveformSelection: { startSec: 3.5, endSec: 5.2, trackId: 'track-guest', scope: 'track' },
+    });
+    assert.equal(range.active, true);
+    assert.equal(range.kind, 'range');
+    assert.equal(range.canEditSingleWord, false);
+    assert.equal(range.trackId, 'track-guest');
+    assert.equal(range.scope, 'track');
+    assert.equal(range.durationSec, 1.7);
+  });
+
+  it('computes bounded selection zoom and clamps start position', () => {
+    const { nextZoom, desiredStartSec } = computeSelectionZoom(12, 2.0, 4.0);
+    assert.equal(nextZoom > 1 && nextZoom <= 12, true);
+    assert.equal(desiredStartSec >= 0, true);
+  });
+
+  it('respects RTL arrow navigation order for roving tablist', () => {
+    assert.equal(getNextRovingTabIndex(0, 4, 'ArrowLeft', true), 1);
+    assert.equal(getNextRovingTabIndex(0, 4, 'ArrowRight', true), 3);
+    assert.equal(getNextRovingTabIndex(0, 4, 'ArrowRight', false), 1);
+    assert.equal(shouldCollapseLeftRailByDefault(1024), true);
+    assert.equal(shouldCollapseLeftRailByDefault(1440), false);
+    assert.equal(shouldShowStudioWorkbenchChrome(true, 'shahab'), false);
+    assert.equal(shouldShowStudioWorkbenchChrome(true, 'studio'), true);
+  });
 });

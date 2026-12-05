@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Braces,
@@ -21,6 +21,10 @@ import {
 import { AudioAsset, PersianWordToken, Track } from '../contracts/v1_2';
 import { SampleRate, TimeMath } from '../contracts/timebase.contract';
 import { flicksToSeconds, msToFlicks } from '../engine/timebase';
+import {
+  exportTranscriptToPraatTextGrid,
+  exportTranscriptToVtt,
+} from '../engine/persianAsrTranscriber';
 import { StudioWorkflowState } from '../workflow/StudioWorkflowController';
 import {
   AudioRenderConfig,
@@ -312,6 +316,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
 
   const [customFileName, setCustomFileName] = useState<string>(sanitizedDefaultName);
   const [exportedArtifactNotice, setExportedArtifactNotice] = useState<string | null>(null);
+  const titleHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     setCustomFileName(sanitizedDefaultName);
@@ -408,6 +413,28 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     );
   };
 
+  const handleExportVtt = () => {
+    const vtt = exportTranscriptToVtt(tokens);
+    const fileName = `${cleanBaseName || 'subtitles'}.vtt`;
+    triggerBrowserDownload(vtt || 'WEBVTT\n\n', fileName, 'text/vtt;charset=utf-8');
+    setExportedArtifactNotice(
+      isFa
+        ? `فایل زیرنویس WebVTT (${fileName}) دانلود شد.`
+        : `WebVTT subtitles exported (${fileName}).`,
+    );
+  };
+
+  const handleExportTextGrid = () => {
+    const textGrid = exportTranscriptToPraatTextGrid(tokens, totalDurationSec);
+    const fileName = `${cleanBaseName || 'subtitles'}.TextGrid`;
+    triggerBrowserDownload(textGrid || '', fileName, 'text/plain;charset=utf-8');
+    setExportedArtifactNotice(
+      isFa
+        ? `فایل برچسب آوایی Praat TextGrid (${fileName}) دانلود شد.`
+        : `Praat TextGrid exported (${fileName}).`,
+    );
+  };
+
   const handleExportProjectJson = () => {
     const fileName = `${cleanBaseName || 'project'}-summary.json`;
     const approvedEdlCount =
@@ -470,6 +497,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       disableEscape={isRunning}
       dir={isFa ? 'rtl' : 'ltr'}
       labelledBy="render-export-modal-title"
+      initialFocusRef={titleHeadingRef}
       dataTestId="render-export-modal"
       panelClassName="bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-2xl max-w-[820px] w-full shadow-[var(--avp-shadow-md)] overflow-hidden text-[var(--avp-text)] flex flex-col max-h-[90vh]"
     >
@@ -480,7 +508,12 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
             <FileAudio className="w-5 h-5" />
           </div>
           <div>
-            <h2 id="render-export-modal-title" className="text-base font-bold text-[var(--avp-text)]">
+            <h2
+              id="render-export-modal-title"
+              ref={titleHeadingRef}
+              tabIndex={-1}
+              className="text-base font-bold text-[var(--avp-text)] focus:outline-none"
+            >
               {isFa ? 'خروجی نهایی پروژه و مسترینگ صوت' : 'Final Export & Audio Mastering'}
             </h2>
             <p className="text-xs text-[var(--avp-text-secondary)]">
@@ -880,6 +913,38 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" />
               </button>
 
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="btn-export-vtt"
+                  onClick={handleExportVtt}
+                  className="min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--avp-text)] truncate">WebVTT (.vtt)</div>
+                    <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
+                      {isFa ? 'زیرنویس وب' : 'Web captions'}
+                    </div>
+                  </div>
+                  <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="btn-export-textgrid"
+                  onClick={handleExportTextGrid}
+                  className="min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--avp-text)] truncate">TextGrid</div>
+                    <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
+                      {isFa ? 'آواشناسی Praat' : 'Praat phonetic tiers'}
+                    </div>
+                  </div>
+                  <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
+                </button>
+              </div>
+
               <button
                 type="button"
                 data-testid="btn-export-clean-txt"
@@ -976,7 +1041,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               type="button"
               data-testid="btn-download-validated-audio"
               onClick={() => void handleDownloadValidatedAudio()}
-              className="avp-btn min-h-[44px] sm:min-h-[36px] bg-[var(--avp-success)] hover:opacity-95 text-white font-bold shadow-[var(--avp-shadow-xs)]"
+              className="avp-btn min-h-[44px] sm:min-h-[36px] bg-[var(--avp-success-solid)] hover:opacity-95 text-[var(--avp-on-brand)] font-bold shadow-[var(--avp-shadow-xs)]"
             >
               <Download className="w-3.5 h-3.5" />
               <span>

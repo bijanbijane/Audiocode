@@ -774,7 +774,7 @@ print(result["text"], result["usage"])`;
                 : '(Held in memory only; cleared when modal closes)'}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 flex-1 max-w-xl justify-end">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 max-w-xl justify-end">
             <input
               id="portal-admin-bearer-input"
               data-testid="input-portal-admin-token"
@@ -789,7 +789,7 @@ print(result["text"], result["usage"])`;
                   : 'asr_test_... (with platform:read / api-keys:manage scopes)'
               }
               dir="ltr"
-              className="flex-1 min-w-[220px] min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] font-mono text-xs text-[var(--avp-text)]"
+              className="flex-1 min-w-0 sm:min-w-[220px] min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] font-mono text-xs text-[var(--avp-text)]"
             />
             <button
               type="button"
@@ -835,7 +835,7 @@ print(result["text"], result["usage"])`;
                 }}
                 className={`min-h-[44px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer border transition-colors ${
                   active
-                    ? 'bg-[var(--avp-brand)] text-[var(--avp-on-brand)] border-[var(--avp-brand)] font-semibold'
+                    ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] border-[var(--avp-brand-solid)] font-semibold'
                     : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)] border-[var(--avp-border)]'
                 }`}
               >
@@ -1298,7 +1298,7 @@ print(result["text"], result["usage"])`;
                       onClick={() => setSdkLangTab('ts')}
                       className={`min-h-[36px] sm:min-h-[28px] px-2.5 py-1 rounded font-mono cursor-pointer border ${
                         sdkLangTab === 'ts'
-                          ? 'bg-[var(--avp-brand)] text-white border-[var(--avp-brand)]'
+                          ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] border-[var(--avp-brand-solid)]'
                           : 'bg-[var(--avp-bg)] text-[var(--avp-text-secondary)] border-[var(--avp-border)]'
                       }`}
                     >
@@ -1309,7 +1309,7 @@ print(result["text"], result["usage"])`;
                       onClick={() => setSdkLangTab('py')}
                       className={`min-h-[36px] sm:min-h-[28px] px-2.5 py-1 rounded font-mono cursor-pointer border ${
                         sdkLangTab === 'py'
-                          ? 'bg-[var(--avp-brand)] text-white border-[var(--avp-brand)]'
+                          ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] border-[var(--avp-brand-solid)]'
                           : 'bg-[var(--avp-bg)] text-[var(--avp-text-secondary)] border-[var(--avp-border)]'
                       }`}
                     >
