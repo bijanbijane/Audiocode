@@ -500,6 +500,8 @@ export interface ModelDeploymentRecord {
   };
   readonly startedAtIso: string;
   readonly completedAtIso: string | null;
+  readonly restoredModelVersion?: ModelVersionRecord;
+  readonly preservedPinnedSessions?: number;
 }
 
 export interface ModelDeploymentEventRecord {

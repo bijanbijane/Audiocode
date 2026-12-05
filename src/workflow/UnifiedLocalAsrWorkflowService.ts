@@ -199,7 +199,16 @@ export class UnifiedLocalAsrWorkflowService {
         }
       }
 
-      const ctcVocabulary = loadModelCtcVocabulary(installedActive.modelId, installedActive.version);
+      let ctcVocabulary = loadModelCtcVocabulary(installedActive.modelId, installedActive.version) ?? [];
+      if (ctcVocabulary.length === 0) {
+        const persistedTokens = await this.modelManager.readActiveModelTokensTxt();
+        if (persistedTokens) {
+          ctcVocabulary = parseCtcTokensTxt(persistedTokens);
+          if (ctcVocabulary.length > 0) {
+            saveModelCtcVocabulary(installedActive.modelId, installedActive.version, persistedTokens);
+          }
+        }
+      }
       modelDescriptor = {
         modelId: installedActive.modelId,
         modelVersion: installedActive.version,
@@ -214,6 +223,7 @@ export class UnifiedLocalAsrWorkflowService {
     this.activeJobId = request.jobId;
 
     try {
+      await adapter.loadModel(modelDescriptor);
       const result = await adapter.transcribe({
         jobId: request.jobId,
         projectId: request.projectId,

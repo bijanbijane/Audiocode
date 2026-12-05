@@ -736,6 +736,7 @@ export async function ingestAudioBufferToCanonical16kMonoAsync(params: {
   rawPcm16Hint?: boolean;
   signal?: AbortSignal;
   includePcm16?: boolean;
+  timeoutMs?: number;
 }): Promise<CoreAudioIngestResult> {
   const { filename, rawBytes, rawPcm16Hint = false, signal, includePcm16 = true } = params;
   const recordingId = params.recordingId ?? `rec_${crypto.randomBytes(6).toString('hex')}`;

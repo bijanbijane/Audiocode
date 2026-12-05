@@ -261,6 +261,23 @@ export class SpeechIntelligenceOrchestrator {
 
   constructor(private readonly controlPlane?: PlatformControlPlaneService) {}
 
+  public resolveEnterpriseSsoRoleFailClosed(params: {
+    readonly idpVerified: boolean;
+    readonly claims: { readonly groups?: readonly string[] };
+    readonly configuredGroupRoleBindings: Readonly<Record<string, 'OWNER' | 'ADMIN' | 'DEVELOPER' | 'SECURITY_AUDITOR'>>;
+  }): { readonly role: 'OWNER' | 'ADMIN' | 'DEVELOPER' | 'SECURITY_AUDITOR' | null; readonly authorized: boolean } {
+    if (!params.idpVerified) return { role: null, authorized: false };
+    const groups = params.claims.groups ?? [];
+    for (const group of groups) {
+      const role = params.configuredGroupRoleBindings[group];
+      if (role === 'ADMIN' || role === 'SECURITY_AUDITOR') {
+        return { role, authorized: true };
+      }
+      if (role === 'OWNER') return { role, authorized: true };
+    }
+    return { role: null, authorized: false };
+  }
+
   public getSemanticIndex(): SemanticIndexStore {
     return this.semanticIndex;
   }
@@ -347,6 +364,13 @@ export class SpeechIntelligenceOrchestrator {
       outputArtifactIds.push(artifactId);
       return artifactId;
     };
+
+    saveArtifact('ASR_HYPOTHESIS', 'speech.diarization', {
+      recordingId: params.recordingId,
+      sourceTranscriptSegments: params.sourceTranscriptSegments,
+      transcriptText,
+      immutable: true,
+    });
 
     for (const item of params.capabilities) {
       const desc = PHASE11_CAPABILITY_REGISTRY.find((c) => c.capabilityId === item.id);

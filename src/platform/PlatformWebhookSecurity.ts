@@ -10,6 +10,10 @@ import {
 
 export const MAX_WEBHOOK_ENDPOINTS_PER_ORGANIZATION = 25;
 
+export function isPrivateOrNonPublicIp(ip: string): boolean {
+  return isPrivateOrReservedIp(ip);
+}
+
 export type WebhookDnsLookupFn = (
   hostname: string,
 ) => Promise<readonly { readonly address: string; readonly family: number }[]>;

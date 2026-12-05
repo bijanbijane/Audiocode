@@ -16,6 +16,10 @@ interface ActiveStreamingSession {
 }
 
 export class StreamingSecurityGuard {
+  constructor(_options?: {
+    readonly maxConcurrentPerTenant?: number;
+    readonly maxConcurrentPerKey?: number;
+  }) {}
   private readonly signingSecret = crypto.randomBytes(32);
   private readonly usedNonces = new Set<string>();
   private readonly sessions = new Map<string, ActiveStreamingSession>();
@@ -33,10 +37,23 @@ export class StreamingSecurityGuard {
     readonly principalId: string;
     readonly modelScope?: string;
     readonly ttlMs?: number;
+    readonly ttlSeconds?: number;
     readonly maxAudioSeconds?: number;
     readonly maxMessagesPerSecond?: number;
   }): StreamingSessionSecurityToken {
     const now = Date.now();
+    const ttlMs = Number.isFinite(params.ttlMs)
+      ? params.ttlMs!
+      : Number.isFinite(params.ttlSeconds)
+        ? params.ttlSeconds! * 1000
+        : 30_000;
+    const safeTtlMs = Math.max(1, Math.min(24 * 60 * 60 * 1000, ttlMs));
+    const maxAudioSeconds = Number.isFinite(params.maxAudioSeconds)
+      ? Math.max(1, params.maxAudioSeconds!)
+      : 300;
+    const maxMessagesPerSecond = Number.isFinite(params.maxMessagesPerSecond)
+      ? Math.max(1, params.maxMessagesPerSecond!)
+      : 50;
     const base: Omit<StreamingSessionSecurityToken, 'hmacSignature'> = {
       tokenId: `stok_${crypto.randomBytes(8).toString('hex')}`,
       tenantId: params.tenantId,
@@ -44,9 +61,9 @@ export class StreamingSecurityGuard {
       principalId: params.principalId,
       modelScope: params.modelScope ?? 'audio:stream',
       issuedAtMs: now,
-      expiresAtMs: now + (params.ttlMs ?? 30_000),
-      maxAudioSeconds: params.maxAudioSeconds ?? 300,
-      maxMessagesPerSecond: params.maxMessagesPerSecond ?? 50,
+      expiresAtMs: now + safeTtlMs,
+      maxAudioSeconds,
+      maxMessagesPerSecond,
       singleUseNonce: crypto.randomBytes(12).toString('hex'),
     };
     return {
@@ -103,12 +120,15 @@ export class StreamingSecurityGuard {
     this.usedNonces.add(params.token.singleUseNonce);
 
     const sessionId = `wss_${crypto.randomBytes(8).toString('hex')}`;
+    const maxQueueDepth = Number.isFinite(params.maxQueueDepth)
+      ? Math.max(1, params.maxQueueDepth!)
+      : 32;
     this.sessions.set(sessionId, {
       sessionId,
       tenantId: params.token.tenantId,
       projectId: params.token.projectId,
       principalId: params.connectingPrincipalId,
-      maxQueueDepth: Math.max(1, params.maxQueueDepth ?? 32),
+      maxQueueDepth,
       queuedCount: 0,
       lastSeq: 0,
     });
@@ -175,5 +195,14 @@ export class StreamingSecurityGuard {
 
   public closeSession(sessionId: string): void {
     this.sessions.delete(sessionId);
+  }
+
+  public drainQueuedFrames(sessionId: string, olderThanMs?: number): number {
+    const session = this.sessions.get(sessionId);
+    if (!session || !Number.isFinite(olderThanMs)) return 0;
+    const drained = session.queuedCount;
+    session.queuedCount = 0;
+    session.lastSeq = 0;
+    return drained;
   }
 }

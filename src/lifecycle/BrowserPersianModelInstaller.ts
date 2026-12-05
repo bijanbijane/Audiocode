@@ -159,6 +159,32 @@ export async function installShenavaRizehInBrowser(
   const expectedOnnxSha = onnxArtifact.sha256Hex.toLowerCase();
   const expectedTokensSha = tokensArtifact.sha256Hex.toLowerCase();
 
+  const existing = options.modelManager.getSnapshot().activeModel;
+  if (
+    existing?.architecture === 'FASTCONFORMER_CTC' &&
+    existing.version === prepared.modelVersion
+  ) {
+    const verifyRes = await options.modelManager.verifyInstalledActiveModelOffline();
+    const persistedTokens = await options.modelManager.readActiveModelTokensTxt();
+    if (verifyRes.ok && persistedTokens) {
+      const persistedTokenBytes = new TextEncoder().encode(persistedTokens);
+      if (sha256Bytes(persistedTokenBytes) === expectedTokensSha) {
+        const vocabRes = saveVocabulary(prepared.modelId, prepared.modelVersion, persistedTokens);
+        if (vocabRes.ok) {
+          options.onProgress?.(100, 'COMPLETED');
+          return {
+            ok: true,
+            modelId: prepared.modelId,
+            modelVersion: prepared.modelVersion,
+            tokenCount: vocabRes.tokenCount,
+            sampleAudioAvailable: Boolean(prepared.sampleAudioAvailable),
+            snapshot: options.modelManager.getSnapshot(),
+          };
+        }
+      }
+    }
+  }
+
   // Fail-fast atomic step: fetch, SHA-256 verify, and parse small tokens.txt before touching OPFS
   options.onProgress?.(6, 'VERIFYING_TOKENS');
   let tokensText: string;

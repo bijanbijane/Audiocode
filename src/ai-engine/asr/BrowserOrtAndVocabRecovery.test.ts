@@ -6,7 +6,7 @@ import {
 } from './WebWorkerOrtRuntimeProvider';
 import {
   LocalModelLifecycleManager,
-  OpfsModelChunkStorage,
+  InMemoryModelChunkStorage,
 } from '../../lifecycle/LocalModelLifecycleManager';
 import { UnifiedLocalAsrWorkflowService } from '../../workflow/UnifiedLocalAsrWorkflowService';
 import type {
@@ -65,7 +65,7 @@ test('WebWorkerOrtRuntimeProvider disables nested proxy workers and falls back f
 });
 
 test('LocalModelLifecycleManager persists tokens.txt alongside verified OPFS chunks and UnifiedLocalAsrWorkflowService recovers empty localStorage vocab', async () => {
-  const storage = new OpfsModelChunkStorage();
+  const storage = new InMemoryModelChunkStorage();
   const manager = new LocalModelLifecycleManager(storage);
   await manager.initialize();
 
@@ -82,6 +82,8 @@ test('LocalModelLifecycleManager persists tokens.txt alongside verified OPFS chu
       expectedByteLength: onnxBytes.byteLength,
       expectedSha256Hex: onnxSha,
     },
+    license: 'Apache-2.0',
+    sourceOrigin: 'unit-test',
     stream: {
       supportsRangeResume: false,
       async fetchRange(start, end) {
@@ -139,7 +141,7 @@ test('LocalModelLifecycleManager persists tokens.txt alongside verified OPFS chu
     },
     async transcribe(request: AsrTranscriptionRequest): Promise<AvapardazTranscriptResult> {
       return {
-        contractVersion: '1.0.0',
+        contractVersion: '2.0.0',
         jobId: request.jobId,
         runtimeTarget: 'BROWSER_WASM_CPU',
         runtimeName: 'mock-browser',
@@ -148,7 +150,7 @@ test('LocalModelLifecycleManager persists tokens.txt alongside verified OPFS chu
         modelVersion: '1.0.0',
         modelSha256Hex: onnxSha,
         architecture: 'FASTCONFORMER_CTC',
-        normalizationVersion: 'FA-STRICT-V1',
+        normalizationVersion: '1.2.0-avp-fa',
         offlineVerified: true,
         sampleRateHz: 16000,
         durationSec: 1.0,

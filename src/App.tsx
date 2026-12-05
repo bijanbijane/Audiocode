@@ -4941,7 +4941,7 @@ export default function App() {
             : 'Uploaded audio failed validation/decode; previous session preserved.',
       });
       const isExpectedAudioValidationFailure =
-        activePersistedProjectId !== null &&
+        (activePersistedProjectId !== null || workflowState.projectId !== null) &&
         (classified.code === 'AUDIO_DECODE_FAILED' || msg.startsWith('SECURITY_'));
       if (isExpectedAudioValidationFailure) {
         // Invalid/corrupt input is a user validation outcome, not an unexpected runtime incident.
@@ -4960,7 +4960,11 @@ export default function App() {
           'خطا در ذخیره‌سازی پایدار یا راستی‌آزمایی فایل صوتی؛ پروژه فعلی دست‌نخورده حفظ شد.',
         );
       } else if (msg.startsWith('SECURITY_')) {
-        setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
+        if (isExpectedAudioValidationFailure) {
+          setActiveFailure(null);
+        } else {
+          setActiveFailure(buildUserFacingFailure(classified, workflowState.locale));
+        }
         setStatusNotice(msg.replace(/^SECURITY_[A-Z_]+:\s*/, 'سپر امنیتی: '));
       } else {
         AudioSecurityGuard.sanitizeErrorForTelemetry(msg);

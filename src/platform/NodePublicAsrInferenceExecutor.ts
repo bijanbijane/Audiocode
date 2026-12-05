@@ -202,14 +202,40 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
         });
       }
       const totalSamples = artifact.pcm16kMono.length;
-      const out = await registered.transcribeWindow({
-        pcm16kMono: artifact.pcm16kMono,
-        windowStartSample: 0,
-        windowEndSample: totalSamples,
-        language: request.language,
-        abortSignal: request.abortSignal,
-      });
-      const rawText = out.rawText.trim();
+      const windowSamples = 25 * 16000;
+      const stepSamples = 22 * 16000;
+      const rawTexts: string[] = [];
+      const mergedSegments: PublicInferenceSegment[] = [];
+      for (let windowStart = 0; windowStart < totalSamples; windowStart += stepSamples) {
+        if (request.abortSignal?.aborted) {
+          throw new PublicInferenceExecutionError({
+            code: 'INFERENCE_FAILED',
+            message: 'Transcription cancelled during window execution.',
+            httpStatus: 499,
+          });
+        }
+        const windowEnd = Math.min(totalSamples, windowStart + windowSamples);
+        const out = await registered.transcribeWindow({
+          pcm16kMono: artifact.pcm16kMono.subarray(windowStart, windowEnd),
+          windowStartSample: windowStart,
+          windowEndSample: windowEnd,
+          language: request.language,
+          abortSignal: request.abortSignal,
+        });
+        if (request.abortSignal?.aborted) {
+          throw new PublicInferenceExecutionError({
+            code: 'INFERENCE_FAILED',
+            message: 'Transcription cancelled during window execution.',
+            httpStatus: 499,
+          });
+        }
+        if (out.rawText.trim()) rawTexts.push(out.rawText.trim());
+        for (const segment of out.segments ?? []) {
+          mergedSegments.push(segment);
+        }
+        if (windowEnd >= totalSamples) break;
+      }
+      const rawText = rawTexts.join(' ').trim();
       const normalizedText = normalizePersianTranscript(rawText, 'normalized');
       return {
         provenance: 'MODEL_INFERENCE',
@@ -219,7 +245,7 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
         backendEngine: registered.backendEngine,
         rawText,
         normalizedText,
-        segments: out.segments ? [...out.segments] : undefined,
+        segments: mergedSegments.length > 0 ? mergedSegments : undefined,
         processedSamples16k: totalSamples,
         timestampsAvailable: Boolean(request.timestamps && registered.timestampsSupported),
         diarizationAvailable: Boolean(request.diarization && registered.diarizationSupported),

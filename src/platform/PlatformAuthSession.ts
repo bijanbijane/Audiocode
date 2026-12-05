@@ -3,7 +3,13 @@
  */
 
 import { PlatformApiClient, PlatformApiHttpError, type PlatformApiUserSession } from './PlatformApiClient';
-import { getPlatformSessionExpiryMs, PlatformSessionStore } from './PlatformSessionStore';
+import {
+  getPlatformSessionExpiryMs,
+  PlatformSessionStore,
+  type SessionStorageLike,
+} from './PlatformSessionStore';
+
+export type { SessionStorageLike } from './PlatformSessionStore';
 
 export interface PlatformAuthSnapshot {
   readonly status: 'initializing' | 'authenticated' | 'anonymous';
@@ -12,7 +18,7 @@ export interface PlatformAuthSnapshot {
 }
 
 export class PlatformAuthSessionManager {
-  private readonly store = new PlatformSessionStore();
+  private readonly store: PlatformSessionStore;
   private readonly listeners = new Set<(snapshot: PlatformAuthSnapshot) => void>();
   private readonly client: PlatformApiClient;
   private snapshot: PlatformAuthSnapshot = {
@@ -21,12 +27,18 @@ export class PlatformAuthSessionManager {
     errorCode: null,
   };
 
-  constructor(client?: PlatformApiClient) {
-    this.client =
-      client ??
-      new PlatformApiClient({
-        onUnauthorized: () => this.logout(),
-      });
+  constructor(options?: PlatformApiClient | { readonly storage?: SessionStorageLike | null; readonly api?: PlatformApiClient }) {
+    if (options instanceof PlatformApiClient) {
+      this.client = options;
+      this.store = new PlatformSessionStore();
+    } else {
+      this.store = new PlatformSessionStore(options?.storage);
+      this.client =
+        options?.api ??
+        new PlatformApiClient({
+          onUnauthorized: () => this.logout(),
+        });
+    }
   }
 
   public subscribe(listener: (snapshot: PlatformAuthSnapshot) => void): () => void {
@@ -44,29 +56,44 @@ export class PlatformAuthSessionManager {
     }
   }
 
-  public initialize(): void {
+  public initialize(): PlatformAuthSnapshot {
     const existing = this.store.load();
     if (!existing) {
-      this.emit({ status: 'anonymous', session: null, errorCode: null });
-      return;
+      const snapshot: PlatformAuthSnapshot = { status: 'anonymous', session: null, errorCode: null };
+      this.emit(snapshot);
+      return snapshot;
     }
     const exp = getPlatformSessionExpiryMs(existing.accessToken);
     if (exp !== null && exp <= Date.now()) {
       this.store.clear();
-      this.emit({ status: 'anonymous', session: null, errorCode: null });
-      return;
+      const snapshot: PlatformAuthSnapshot = { status: 'anonymous', session: null, errorCode: null };
+      this.emit(snapshot);
+      return snapshot;
     }
-    this.emit({ status: 'authenticated', session: existing, errorCode: null });
+    const snapshot: PlatformAuthSnapshot = { status: 'authenticated', session: existing, errorCode: null };
+    this.emit(snapshot);
+    return snapshot;
+  }
+
+  public getSnapshot(): PlatformAuthSnapshot {
+    return this.snapshot;
   }
 
   public async login(email: string, password: string): Promise<PlatformApiUserSession> {
     try {
       const session = await this.client.login(email, password);
-      this.store.save(session);
+      if (!this.store.save(session)) {
+        throw new Error('SESSION_STORAGE_UNAVAILABLE');
+      }
       this.emit({ status: 'authenticated', session, errorCode: null });
       return session;
     } catch (err) {
-      const code = err instanceof PlatformApiHttpError ? err.code : 'PLATFORM_AUTH_FAILED';
+      const code =
+        err instanceof PlatformApiHttpError
+          ? err.code
+          : err instanceof Error && err.message === 'SESSION_STORAGE_UNAVAILABLE'
+            ? 'SESSION_STORAGE_UNAVAILABLE'
+            : 'PLATFORM_AUTH_FAILED';
       this.emit({ status: 'anonymous', session: null, errorCode: code });
       throw err;
     }
@@ -75,11 +102,18 @@ export class PlatformAuthSessionManager {
   public async register(email: string, password: string): Promise<PlatformApiUserSession> {
     try {
       const session = await this.client.register(email, password);
-      this.store.save(session);
+      if (!this.store.save(session)) {
+        throw new Error('SESSION_STORAGE_UNAVAILABLE');
+      }
       this.emit({ status: 'authenticated', session, errorCode: null });
       return session;
     } catch (err) {
-      const code = err instanceof PlatformApiHttpError ? err.code : 'PLATFORM_AUTH_FAILED';
+      const code =
+        err instanceof PlatformApiHttpError
+          ? err.code
+          : err instanceof Error && err.message === 'SESSION_STORAGE_UNAVAILABLE'
+            ? 'SESSION_STORAGE_UNAVAILABLE'
+            : 'PLATFORM_AUTH_FAILED';
       this.emit({ status: 'anonymous', session: null, errorCode: code });
       throw err;
     }

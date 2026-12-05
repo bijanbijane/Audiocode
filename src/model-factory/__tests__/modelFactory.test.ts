@@ -231,9 +231,10 @@ test('Phase 13.3–13.7: Eval slices + Bootstrap CI, Immutable Registry + Tamper
     tenantId,
     deploymentId: prodDep!.deploymentId,
     actorId: 'usr_owner',
+    actorRole: 'OWNER',
     reason: 'Canary regression test drill',
   });
-  assert.equal(rb.restoredModelVersion.version, '0.9.0');
+  assert.equal(rb.restoredModelVersion?.version, '0.9.0');
   assert.equal(rb.preservedPinnedSessions, 3);
   // Evaluation history remains attached!
   assert.ok(mf.getModelVersion(tenantId, prodModel!.modelVersionId).evaluationIds.length >= 1);

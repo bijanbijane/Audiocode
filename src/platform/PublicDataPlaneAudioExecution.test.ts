@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import ffmpegStaticPath from 'ffmpeg-static';
+import ffprobeStaticPath from 'ffprobe-static';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -35,6 +36,9 @@ import { ASRClient } from '../../sdk/typescript/src/index';
 // Test-only FFmpeg binary: production deployments must provide a separately licensed system FFmpeg.
 if (ffmpegStaticPath && !process.env.FFMPEG_BINARY_PATH) {
   process.env.FFMPEG_BINARY_PATH = ffmpegStaticPath;
+}
+if (ffprobeStaticPath?.path && !process.env.FFPROBE_BINARY_PATH) {
+  process.env.FFPROBE_BINARY_PATH = ffprobeStaticPath.path;
 }
 
 function buildPcm16WavBuffer(durationSec: number, freqHz = 440, sampleRate = 16000): Buffer {

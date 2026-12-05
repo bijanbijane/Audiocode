@@ -25,6 +25,8 @@ import {
 } from './ModelRepositoryContracts';
 import { OpfsModelChunkStorage } from './OpfsModelChunkStorage';
 
+export { OpfsModelChunkStorage } from './OpfsModelChunkStorage';
+
 export type ModelLifecycleState =
   | 'MODEL_NOT_INSTALLED'
   | 'MODEL_AVAILABLE'
@@ -98,6 +100,7 @@ export class InMemoryModelChunkStorage implements StreamingModelChunkStorage {
   private activePointer: PersistedModelRegistryPointer | null = null;
   private previousPointer: PersistedModelRegistryPointer | null = null;
   private initialized = false;
+  private readonly textFiles = new Map<string, string>();
 
   public simulatedAvailableQuotaBytes: number | null = null;
   public simulatedStorageUnavailable = false;
@@ -124,6 +127,16 @@ export class InMemoryModelChunkStorage implements StreamingModelChunkStorage {
       );
     }
     this.initialized = true;
+  }
+
+  public async writeTextFile(directory: string, filename: string, text: string): Promise<void> {
+    await this.initialize();
+    this.textFiles.set(`${directory}/${filename}`, text);
+  }
+
+  public async readTextFile(directory: string, filename: string): Promise<string | null> {
+    await this.initialize();
+    return this.textFiles.get(`${directory}/${filename}`) ?? null;
   }
 
   public async getAvailableQuotaBytes(): Promise<number | null> {

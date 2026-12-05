@@ -75,9 +75,25 @@ export class AudioIngestionAndUrlGuard {
     readonly declaredSampleRateHz: number;
     readonly declaredChannels: number;
     readonly declaredDurationSeconds: number;
+    readonly limits?: { readonly maxUploadBytes?: number };
   }): AudioIngestionInspectionResult {
     const sanitizedFilename = sanitizeUploadFilename(params.filename);
     const sha256 = crypto.createHash('sha256').update(params.bytes).digest('hex');
+    if (!Number.isFinite(params.declaredDurationSeconds)) {
+      return {
+        accepted: false,
+        detectedContainer: null,
+        sanitizedFilename,
+        sampleRateHz: params.declaredSampleRateHz,
+        channels: params.declaredChannels,
+        durationSeconds: params.declaredDurationSeconds,
+        decodedSampleCount: 0,
+        byteSize: params.bytes.byteLength,
+        sha256,
+        rejectionCode: 'INVALID_DURATION_OR_DURATION_CAP',
+        rejectionReason: 'Declared audio duration must be finite.',
+      };
+    }
 
     if (params.bytes.byteLength < 12) {
       return {

@@ -4,7 +4,13 @@
 
 import type { PlatformApiUserSession } from './PlatformApiClient';
 
-const SESSION_KEY = 'avapardaz.platform_session.v1';
+export const PLATFORM_SESSION_STORAGE_KEY = 'audiocode.platform.session.v1';
+
+export interface SessionStorageLike {
+  readonly getItem: (key: string) => string | null;
+  readonly setItem: (key: string, value: string) => void;
+  readonly removeItem: (key: string) => void;
+}
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
   try {
@@ -34,10 +40,13 @@ export function getPlatformSessionExpiryMs(accessToken: string): number | null {
 }
 
 export class PlatformSessionStore {
-  public load(): PlatformApiUserSession | null {
+  constructor(private readonly storage: SessionStorageLike | null =
+    typeof sessionStorage === 'undefined' ? null : sessionStorage) {}
+
+  public load(nowMs = Date.now()): PlatformApiUserSession | null {
     try {
-      if (typeof sessionStorage === 'undefined') return null;
-      const raw = sessionStorage.getItem(SESSION_KEY);
+      if (!this.storage) return null;
+      const raw = this.storage.getItem(PLATFORM_SESSION_STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as Partial<PlatformApiUserSession>;
       if (
@@ -46,11 +55,17 @@ export class PlatformSessionStore {
         typeof parsed?.accessToken !== 'string' ||
         parsed.accessToken.length === 0
       ) {
+        this.storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
         return null;
       }
       const expMs = getPlatformSessionExpiryMs(parsed.accessToken);
-      if (expMs !== null && expMs <= Date.now()) {
-        sessionStorage.removeItem(SESSION_KEY);
+      if (expMs !== null && expMs <= nowMs) {
+        this.storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
+        return null;
+      }
+      const subject = decodeJwtPayload(parsed.accessToken)?.sub;
+      if (typeof subject === 'string' && subject !== parsed.userId) {
+        this.storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
         return null;
       }
       return { userId: parsed.userId, accessToken: parsed.accessToken };
@@ -59,10 +74,23 @@ export class PlatformSessionStore {
     }
   }
 
-  public save(session: PlatformApiUserSession): boolean {
+  public save(session: PlatformApiUserSession, nowMs = Date.now()): boolean {
     try {
-      if (typeof sessionStorage === 'undefined') return false;
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      if (!this.storage) return false;
+      if (
+        typeof session.userId !== 'string' ||
+        session.userId.length === 0 ||
+        typeof session.accessToken !== 'string' ||
+        session.accessToken.length === 0
+      ) {
+        return false;
+      }
+      const payload = decodeJwtPayload(session.accessToken);
+      if (payload) {
+        if (typeof payload.sub === 'string' && payload.sub !== session.userId) return false;
+        if (typeof payload.exp === 'number' && payload.exp * 1000 <= nowMs) return false;
+      }
+      this.storage.setItem(PLATFORM_SESSION_STORAGE_KEY, JSON.stringify(session));
       return true;
     } catch {
       return false;
@@ -71,11 +99,7 @@ export class PlatformSessionStore {
 
   public clear(): void {
     try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.removeItem(SESSION_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
+      this.storage?.removeItem(PLATFORM_SESSION_STORAGE_KEY);
+    } catch {}
   }
 }

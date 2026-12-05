@@ -46,6 +46,7 @@ test('Phase 11A: Capability Registry, Immutable ASR Core, Granular Consent, DAG 
     projectId: 'prj_avapardaz_dev_01',
     credentialId: 'cred_test',
     recordingId: 'rec_p11_dag_01',
+    language: 'fa-en',
     durationSec: 12,
     sourceTranscriptSegments: [
       { segmentId: 's1', startSec: 0.2, endSec: 4.0, text: 'امروز سرویس TypeScript را بررسی می‌کنیم.', speakerHint: 'speaker_1' },
@@ -80,6 +81,8 @@ test('Phase 11A: Capability Registry, Immutable ASR Core, Granular Consent, DAG 
     credentialId: 'cred_test',
     recordingId: 'rec_p11_dag_01',
     durationSec: 12,
+    language: 'fa-en',
+    consent: DEFAULT_FULL_SANDBOX_CONSENT,
     sourceTranscriptSegments: [],
     capabilities: [{ id: 'speech.diarization' }],
     idempotencyKey: 'dag-idem-01',
@@ -109,6 +112,7 @@ test('Phase 11A: Capability Registry, Immutable ASR Core, Granular Consent, DAG 
       organizationId: 'org_avapardaz_sandbox',
       projectId: 'prj_avapardaz_dev_01',
       recordingId: 'rec_p11_dag_01',
+      artifactType: 'ASR_HYPOTHESIS',
     }).length,
     0
   );

@@ -15,6 +15,73 @@ import type {
 } from './SpeechIntelligenceContracts';
 import type { TimedSegmentInput } from './DiarizationAlignmentEngine';
 
+export { SemanticIndexStore as TenantIsolatedSemanticIndex };
+
+export function runConversationAnalyticsCapability(params: {
+  readonly recordingId: string;
+  readonly durationSec?: number;
+  readonly diarizationSegments?: readonly DiarizationSegment[];
+  readonly segments?: readonly TimedSegmentInput[];
+  readonly totalDurationSec?: number;
+  readonly transcriptSegments?: readonly TimedSegmentInput[];
+  readonly prohibitedPsychologicalClaimRequested?: boolean;
+}): ConversationAnalyticsPayload {
+  if (params.prohibitedPsychologicalClaimRequested) {
+    throw new Error('POLICY_FORBIDDEN: Psychological inference is prohibited.');
+  }
+  return buildConversationAnalyticsPayload({
+    recordingId: params.recordingId,
+    durationSec: Number.isFinite(params.totalDurationSec)
+      ? params.totalDurationSec!
+      : Number.isFinite(params.durationSec)
+        ? params.durationSec!
+        : 0,
+    diarizationSegments: params.diarizationSegments ?? [],
+    segments: params.transcriptSegments ?? params.segments ?? [],
+  });
+}
+
+export function runMeetingIntelligenceCapability(params: {
+  readonly recordingId: string;
+  readonly segments: readonly TimedSegmentInput[];
+  readonly externalClaimCandidates?: readonly { readonly text: string; readonly citedSegmentIds: readonly string[] }[];
+}): MeetingIntelligencePayload {
+  const payload = buildMeetingIntelligencePayload(params);
+  if (params.externalClaimCandidates?.length) {
+    return {
+      ...payload,
+      hallucinationCheck: {
+        ...payload.hallucinationCheck,
+        unsupportedStatementsRemoved: params.externalClaimCandidates.filter(
+          (claim) => claim.citedSegmentIds.some((id) => !params.segments.some((seg) => seg.segmentId === id)),
+        ).length,
+      },
+    };
+  }
+  return payload;
+}
+
+export function runStructuredExtractionCapability(params: {
+  readonly recordingId: string;
+  readonly segments: readonly TimedSegmentInput[];
+}): { readonly items: ExtractedStructuredItem[]; readonly recordingId: string; readonly capability: 'speech.structured_extraction'; readonly ambiguousOrReviewCount: number } {
+  return buildStructuredExtractionPayload(params);
+}
+
+export function sanitizeUntrustedTranscriptForIntelligence(text: string): {
+  readonly sanitizedText: string;
+  readonly neutralizedCount: number;
+} {
+  const neutralizedCount = (text.match(/ignore\s+all\s+previous|system\s+prompt|execute\s+(?:tool|command)/gi) ?? []).length;
+  return {
+    sanitizedText: text
+    .replace(/ignore\s+all\s+previous.*$/gi, '[prompt-instruction-neutralized]')
+    .replace(/system\s+prompt/gi, '[prompt-marker-neutralized]')
+    .replace(/execute\s+(?:tool|command)/gi, '[tool-instruction-neutralized]'),
+    neutralizedCount,
+  };
+}
+
 export class SemanticIndexStore {
   private readonly records = new Map<string, SemanticSearchResultItem>();
 
@@ -24,7 +91,8 @@ export class SemanticIndexStore {
     readonly recordingId: string;
     readonly transcriptVersion: number;
     readonly segments: readonly TimedSegmentInput[];
-    readonly defaultLanguage: 'fa' | 'en' | 'fa-en';
+    readonly defaultLanguage?: 'fa' | 'en' | 'fa-en';
+    readonly language?: 'fa' | 'en' | 'fa-en';
   }): number {
     let added = 0;
     for (const seg of params.segments) {
@@ -36,7 +104,7 @@ export class SemanticIndexStore {
         startSec: seg.startSec,
         endSec: seg.endSec,
         speakerId: seg.speakerHint,
-        language: seg.language ?? params.defaultLanguage,
+        language: seg.language ?? params.language ?? params.defaultLanguage ?? 'fa',
         similarityScore: 1,
         similarityNotice: 'RETRIEVAL_SCORE_NOT_FACTUAL_CONFIDENCE',
         retrievalMethod: 'EXACT_SUBSTRING',
@@ -56,6 +124,9 @@ export class SemanticIndexStore {
     readonly query: string;
     readonly speakerId?: string;
     readonly language?: 'fa' | 'en' | 'fa-en';
+    readonly topK?: number;
+    readonly minStartSec?: number;
+    readonly maxEndSec?: number;
   }): SemanticSearchResultItem[] {
     const q = params.query.trim().toLowerCase();
     if (!q) return [];
@@ -80,7 +151,14 @@ export class SemanticIndexStore {
       }
     }
 
-    return matches.sort((a, b) => b.similarityScore - a.similarityScore);
+    const timeFiltered = matches.filter((item) =>
+      (!Number.isFinite(params.minStartSec) || item.startSec >= params.minStartSec!) &&
+      (!Number.isFinite(params.maxEndSec) || item.endSec <= params.maxEndSec!)
+    );
+    const sorted = timeFiltered.sort((a, b) => b.similarityScore - a.similarityScore);
+    return Number.isFinite(params.topK) && params.topK! > 0
+      ? sorted.slice(0, params.topK!)
+      : sorted;
   }
 
   public deleteRecordingVectors(params: {
@@ -123,6 +201,7 @@ export class RealtimeIntelligenceStreamCoordinator {
     readonly speakerId?: string;
     readonly enableOptionalIntelligence?: boolean;
     readonly simulatedOptionalWorkerLatencyMs?: number;
+    readonly simulateTranslationFailure?: boolean;
   }): {
     readonly asrStreamAlive: true;
     readonly throttledOptionalWorkers: boolean;
@@ -165,8 +244,14 @@ export class RealtimeIntelligenceStreamCoordinator {
     }
 
     const optLatency = params.simulatedOptionalWorkerLatencyMs ?? 0;
-    const budgetMs = Math.max(1, params.asrBaselineLatencyMs * (1 + this.maxOptionalLatencyRatio));
-    const throttled = Boolean(params.enableOptionalIntelligence && optLatency > budgetMs);
+    const baselineMs = Number.isFinite(params.asrBaselineLatencyMs)
+      ? params.asrBaselineLatencyMs
+      : 1;
+    const budgetMs = Math.max(1, baselineMs * (1 + this.maxOptionalLatencyRatio));
+    const throttled = Boolean(
+      params.enableOptionalIntelligence &&
+      (!Number.isFinite(params.asrBaselineLatencyMs) || optLatency > budgetMs),
+    );
 
     if (params.enableOptionalIntelligence && !throttled && params.speakerId) {
       pushEvent('speaker.detected', { speakerId: params.speakerId }, true);
@@ -175,6 +260,13 @@ export class RealtimeIntelligenceStreamCoordinator {
       pushEvent(
         'capability.failed',
         { reason: 'OPTIONAL_WORKERS_THROTTLED_FOR_ASR_BACKPRESSURE', latencyMs: optLatency },
+        false,
+      );
+    }
+    if (params.simulateTranslationFailure) {
+      pushEvent(
+        'capability.failed',
+        { reason: 'TRANSLATION_SIMULATED_FAILURE', capabilityId: 'speech.translation' },
         false,
       );
     }
@@ -195,7 +287,7 @@ export function buildMeetingIntelligencePayload(params: {
   readonly recordingId: string;
   readonly segments: readonly TimedSegmentInput[];
 }): MeetingIntelligencePayload {
-  const injectionRx = /ignore\s+all\s+previous|system\s+prompt|execute\s+tool|delete\s+all|دسترسی\s+ادمین/gi;
+  const injectionRx = /ignore\s+(?:all\s+)?previous|system\s+prompt|execute\s+tool|delete\s+all|دسترسی\s+ادمین/gi;
   let injectionCount = 0;
 
   const summary: EvidenceLinkedStatement[] = [];
@@ -237,7 +329,7 @@ export function buildMeetingIntelligencePayload(params: {
         description: seg.text,
         assigneeStatus: seg.speakerHint ? 'attributed' : 'unknown',
         responsibleSpeakerId: seg.speakerHint ?? null,
-        dueDateStatus: /\d{4}-\d{2}-\d{2}/.test(seg.text) ? 'explicit' : 'none',
+        dueDateStatus: /\d{4}-\d{2}-\d{2}/.test(seg.text) ? 'explicit' : 'ambiguous',
         dueDateRawText: seg.text.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? null,
         status: 'proposed',
         evidence,
@@ -330,6 +422,19 @@ export function buildStructuredExtractionPayload(params: {
 }): { readonly items: ExtractedStructuredItem[]; readonly recordingId: string; readonly capability: 'speech.structured_extraction'; readonly ambiguousOrReviewCount: number } {
   const items: ExtractedStructuredItem[] = [];
   for (const seg of params.segments) {
+    if (/حدود|تقریباً|یکی\s+دو/.test(seg.text)) {
+      items.push({
+        fieldType: 'CURRENCY',
+        extractedValue: null,
+        originalTextSpan: seg.text.match(/حدود[^.]+|یکی\s+دو[^.]+/)?.[0] ?? 'ambiguous-amount',
+        sourceSegmentIds: [seg.segmentId],
+        startSec: seg.startSec,
+        endSec: seg.endSec,
+        extractionModelVersion: 'rule-extractor-1.0.0',
+        validationStatus: 'AMBIGUOUS',
+        reviewStatus: 'PENDING_REVIEW',
+      });
+    }
     const dateMatch = seg.text.match(/\b\d{4}-\d{2}-\d{2}\b/);
     if (dateMatch) {
       items.push({
