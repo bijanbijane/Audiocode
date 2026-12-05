@@ -183,6 +183,7 @@ const PORT =
 
 async function startServer() {
   const app = express();
+  let viteDevServer: import('vite').ViteDevServer | null = null;
 
   // Fail-closed startup guard: production with ENABLE_INTELLIGENCE_SANDBOX_ROUTES=true throws immediately
   const sandboxPolicy = resolveSandboxRuntimePolicy({
@@ -1979,14 +1980,14 @@ async function startServer() {
       // Load Vite only for the legacy combined dev server. API-only mode must
       // not resolve or initialize any frontend development-server dependency.
       const { createServer: createViteServer } = await import('vite');
-      const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
-      },
-      appType: 'spa',
-    });
-      app.use(vite.middlewares);
+      viteDevServer = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: process.env.DISABLE_HMR !== 'true',
+        },
+        appType: 'spa',
+      });
+      app.use(viteDevServer.middlewares);
     }
   } else if (process.env.DISABLE_WEB_HOST !== 'true') {
     // Production API-only deployments leave static asset hosting to the web tier.
@@ -2049,6 +2050,11 @@ async function startServer() {
       await shahabZipformerRuntime.dispose();
     } catch (error) {
       shutdownError = error;
+    }
+    try {
+      await viteDevServer?.close();
+    } catch (error) {
+      shutdownError ??= error;
     }
     localCompanionService.neuralEngine.unloadActiveModel();
     await new Promise<void>((resolve) => {

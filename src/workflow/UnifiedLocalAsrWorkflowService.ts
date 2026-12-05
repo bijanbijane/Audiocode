@@ -139,7 +139,8 @@ export class UnifiedLocalAsrWorkflowService {
       };
     }
 
-    const installedActive = this.modelManager?.getSnapshot().activeModel ?? null;
+    const modelManager = this.modelManager;
+    const installedActive = modelManager?.getSnapshot().activeModel ?? null;
     const hasBrowserInstalledModel = Boolean(request.explicitModelDescriptor || installedActive);
 
     const resolution = await this.resolver.resolve({
@@ -167,7 +168,7 @@ export class UnifiedLocalAsrWorkflowService {
     let modelDescriptor = request.explicitModelDescriptor;
 
     if (!modelDescriptor && adapter.runtimeTarget !== 'NATIVE_COMPANION_CPU') {
-      if (!installedActive) {
+      if (!installedActive || !modelManager) {
         return {
           ok: false,
           runtimeTarget: adapter.runtimeTarget,
@@ -181,27 +182,25 @@ export class UnifiedLocalAsrWorkflowService {
         };
       }
 
-      if (this.modelManager) {
-        const integrity = await this.modelManager.verifyInstalledActiveModelOffline();
-        if (!integrity.ok) {
-          return {
-            ok: false,
-            runtimeTarget: adapter.runtimeTarget,
-            result: null,
-            tokens: [],
-            errorCode: 'MODEL_INTEGRITY_FAILURE',
-            errorTitleFa: 'اصالت فایل مدل محلی تأیید نشد',
-            errorMessageFa:
-              integrity.error ??
-              'تطابق SHA-256 فایل وزن محلی (.onnx) شکست خورد؛ لطفاً فایل مدل را مجدداً نصب کنید.',
-            errorMessageEn: integrity.error ?? 'Installed ONNX model failed offline SHA-256 verification.',
-          };
-        }
+      const integrity = await modelManager.verifyInstalledActiveModelOffline();
+      if (!integrity.ok) {
+        return {
+          ok: false,
+          runtimeTarget: adapter.runtimeTarget,
+          result: null,
+          tokens: [],
+          errorCode: 'MODEL_INTEGRITY_FAILURE',
+          errorTitleFa: 'اصالت فایل مدل محلی تأیید نشد',
+          errorMessageFa:
+            integrity.error ??
+            'تطابق SHA-256 فایل وزن محلی (.onnx) شکست خورد؛ لطفاً فایل مدل را مجدداً نصب کنید.',
+          errorMessageEn: integrity.error ?? 'Installed ONNX model failed offline SHA-256 verification.',
+        };
       }
 
       let ctcVocabulary = loadModelCtcVocabulary(installedActive.modelId, installedActive.version) ?? [];
       if (ctcVocabulary.length === 0) {
-        const persistedTokens = await this.modelManager.readActiveModelTokensTxt();
+        const persistedTokens = await modelManager.readActiveModelTokensTxt();
         if (persistedTokens) {
           ctcVocabulary = parseCtcTokensTxt(persistedTokens);
           if (ctcVocabulary.length > 0) {
@@ -223,7 +222,16 @@ export class UnifiedLocalAsrWorkflowService {
     this.activeJobId = request.jobId;
 
     try {
-      await adapter.loadModel(modelDescriptor);
+      if (modelDescriptor) {
+        await adapter.loadModel(modelDescriptor);
+      } else if (adapter.runtimeTarget !== 'NATIVE_COMPANION_CPU') {
+        throw new AsrRuntimeError({
+          code: 'MODEL_NOT_INSTALLED',
+          message: 'No verified ASR model descriptor is available for the selected runtime.',
+          runtimeTarget: adapter.runtimeTarget,
+          jobId: request.jobId,
+        });
+      }
       const result = await adapter.transcribe({
         jobId: request.jobId,
         projectId: request.projectId,

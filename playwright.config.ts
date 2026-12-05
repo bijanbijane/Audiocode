@@ -60,6 +60,10 @@ export default defineConfig({
     url: `http://127.0.0.1:${testPort}/api/v1/asr-core/health`,
     reuseExistingServer: true,
     timeout: 60_000,
+    gracefulShutdown: {
+      signal: 'SIGTERM',
+      timeout: 10_000,
+    },
     stdout: 'pipe',
     stderr: 'pipe',
   },

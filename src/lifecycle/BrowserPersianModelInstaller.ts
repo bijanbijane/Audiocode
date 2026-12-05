@@ -282,6 +282,29 @@ export async function installShenavaRizehInBrowser(
     };
   }
 
+  let tokensPersisted: boolean;
+  try {
+    tokensPersisted = await options.modelManager.saveActiveModelTokensTxt(tokensText);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      snapshot: options.modelManager.getSnapshot(),
+      errorCode: 'TOKENS_PERSISTENCE_FAILED',
+      errorMessageFa: `ذخیره فایل واژگان راستی‌آزمایی‌شده در کنار مدل نصب‌شده ناموفق بود: ${message}`,
+      errorMessageEn: `Failed to persist the verified tokens.txt alongside the installed model: ${message}`,
+    };
+  }
+  if (!tokensPersisted) {
+    return {
+      ok: false,
+      snapshot: options.modelManager.getSnapshot(),
+      errorCode: 'TOKENS_PERSISTENCE_FAILED',
+      errorMessageFa: 'ذخیره فایل واژگان راستی‌آزمایی‌شده در کنار مدل نصب‌شده ناموفق بود.',
+      errorMessageEn: 'Failed to persist the verified tokens.txt alongside the installed model.',
+    };
+  }
+
   const vocabRes = saveVocabulary(prepared.modelId, prepared.modelVersion, tokensText);
   if (!vocabRes.ok) {
     return {

@@ -97,6 +97,26 @@ function buildMockFetch(params: {
   }) as typeof fetch;
 }
 
+class TokenTextStorage extends InMemoryModelChunkStorage {
+  public corruptTokenReads = false;
+  public failTokenWrites = false;
+
+  public override async writeTextFile(directory: string, filename: string, text: string): Promise<void> {
+    if (filename === 'tokens.txt' && this.failTokenWrites) {
+      throw new Error('simulated tokenizer write failure');
+    }
+    await super.writeTextFile(directory, filename, text);
+  }
+
+  public override async readTextFile(directory: string, filename: string): Promise<string | null> {
+    const text = await super.readTextFile(directory, filename);
+    if (filename === 'tokens.txt' && this.corruptTokenReads && text !== null) {
+      return `${text}corrupt`;
+    }
+    return text;
+  }
+}
+
 test('BrowserPersianModelInstaller: streams verified Range chunks into OPFS and persists tokens.txt CTC vocab', async () => {
   const storage = new InMemoryModelChunkStorage();
   const manager = new LocalModelLifecycleManager(storage);
@@ -129,6 +149,7 @@ test('BrowserPersianModelInstaller: streams verified Range chunks into OPFS and 
   assert.equal(result.snapshot.state, 'MODEL_AVAILABLE');
   assert.equal(result.snapshot.activeModel?.modelId, 'shenava-rizen-fa-fastconformer-int8');
   assert.equal(result.snapshot.activeModel?.verifiedSha256Hex, sha256Bytes(fakeOnnx));
+  assert.equal(await manager.readActiveModelTokensTxt(), new TextDecoder().decode(fakeTokens));
   assert.ok(savedVocab);
   assert.equal(progressEvents[progressEvents.length - 1], 100);
 
@@ -167,7 +188,7 @@ test('BrowserPersianModelInstaller: rejects tokens.txt SHA-256 mismatch atomical
   assert.equal(manager.getSnapshot().activeModel, null);
 });
 
-test('BrowserPersianModelInstaller: repeated install of the same verified model performs zero ONNX Range downloads', async () => {
+test('BrowserPersianModelInstaller: reloaded manager reuses the verified model without artifact downloads', async () => {
   const storage = new InMemoryModelChunkStorage();
   const manager = new LocalModelLifecycleManager(storage);
   await manager.initialize();
@@ -176,9 +197,13 @@ test('BrowserPersianModelInstaller: repeated install of the same verified model 
   for (let i = 0; i < fakeOnnx.length; i++) fakeOnnx[i] = (i * 19) & 0xff;
   const fakeTokens = new TextEncoder().encode('<unk> 0\n▁تکرار 1\n<blk> 2\n');
   let onnxRangeRequests = 0;
+  let artifactRequests = 0;
   const mockFetch = buildMockFetch({ onnxBytes: fakeOnnx, tokensBytes: fakeTokens });
   const countingFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : String(input);
+    if (url.startsWith('/api/v1/local-models/shenava-rizen/artifacts/')) {
+      artifactRequests += 1;
+    }
     if (
       url === '/api/v1/local-models/shenava-rizen/artifacts/model.int8.onnx' &&
       new Headers(init?.headers).has('Range')
@@ -199,17 +224,90 @@ test('BrowserPersianModelInstaller: repeated install of the same verified model 
   });
   assert.equal(first.ok, true);
   assert.equal(onnxRangeRequests, Math.ceil(fakeOnnx.byteLength / 4096));
+  assert.ok(artifactRequests > 0);
 
-  const rangeRequestsBeforeRepeat = onnxRangeRequests;
+  const artifactRequestsBeforeRepeat = artifactRequests;
+  const reloadedManager = new LocalModelLifecycleManager(storage);
+  await reloadedManager.initialize();
   const second = await installShenavaRizehInBrowser({
-    modelManager: manager,
+    modelManager: reloadedManager,
     chunkSizeBytes: 4096,
     fetchFn: countingFetch,
   });
 
   assert.equal(second.ok, true);
-  assert.equal(onnxRangeRequests, rangeRequestsBeforeRepeat);
+  assert.equal(artifactRequests, artifactRequestsBeforeRepeat);
   assert.equal(second.snapshot.state, 'MODEL_AVAILABLE');
+  assert.equal(await reloadedManager.readActiveModelTokensTxt(), new TextDecoder().decode(fakeTokens));
+  assert.equal((await reloadedManager.verifyInstalledActiveModelOffline()).ok, true);
+});
+
+test('BrowserPersianModelInstaller: repairs corrupt persisted tokens without downloading the verified model again', async () => {
+  const storage = new TokenTextStorage();
+  const manager = new LocalModelLifecycleManager(storage);
+  await manager.initialize();
+
+  const fakeOnnx = new Uint8Array(4096).fill(13);
+  const fakeTokens = new TextEncoder().encode('<unk> 0\n▁درست 1\n<blk> 2\n');
+  let tokenDownloads = 0;
+  let onnxRangeRequests = 0;
+  const mockFetch = buildMockFetch({ onnxBytes: fakeOnnx, tokensBytes: fakeTokens });
+  const countingFetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : String(input);
+    if (url.endsWith('/artifacts/tokens.txt')) tokenDownloads += 1;
+    if (url.endsWith('/artifacts/model.int8.onnx') && new Headers(init?.headers).has('Range')) {
+      onnxRangeRequests += 1;
+    }
+    return mockFetch(input, init);
+  }) as typeof fetch;
+
+  const first = await installShenavaRizehInBrowser({
+    modelManager: manager,
+    fetchFn: countingFetch,
+    saveVocabularyFn: (_modelId, _version, tokensText) => ({
+      ok: true,
+      tokenCount: tokensText.split('\n').filter((line) => line.trim().length > 0).length,
+    }),
+  });
+  assert.equal(first.ok, true);
+  const initialOnnxRangeRequests = onnxRangeRequests;
+  assert.ok(initialOnnxRangeRequests > 0);
+
+  storage.corruptTokenReads = true;
+  const reloadedManager = new LocalModelLifecycleManager(storage);
+  await reloadedManager.initialize();
+  assert.equal((await reloadedManager.verifyInstalledActiveModelOffline()).ok, true);
+
+  const repaired = await installShenavaRizehInBrowser({
+    modelManager: reloadedManager,
+    fetchFn: countingFetch,
+  });
+  assert.equal(repaired.ok, true);
+  assert.equal(tokenDownloads, 2);
+  assert.equal(onnxRangeRequests, initialOnnxRangeRequests);
+  storage.corruptTokenReads = false;
+  assert.equal(await reloadedManager.readActiveModelTokensTxt(), new TextDecoder().decode(fakeTokens));
+});
+
+test('BrowserPersianModelInstaller: reports tokenizer persistence failure instead of successful partial installation', async () => {
+  const storage = new TokenTextStorage();
+  storage.failTokenWrites = true;
+  const manager = new LocalModelLifecycleManager(storage);
+  await manager.initialize();
+
+  const fakeOnnx = new Uint8Array(2048).fill(23);
+  const fakeTokens = new TextEncoder().encode('<unk> 0\n<blk> 1\n');
+  const result = await installShenavaRizehInBrowser({
+    modelManager: manager,
+    chunkSizeBytes: 1024,
+    fetchFn: buildMockFetch({ onnxBytes: fakeOnnx, tokensBytes: fakeTokens }),
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, 'TOKENS_PERSISTENCE_FAILED');
+  assert.match(result.errorMessageEn ?? '', /simulated tokenizer write failure/);
+  assert.equal(result.snapshot.activeModel?.modelId, 'shenava-rizen-fa-fastconformer-int8');
+  assert.equal((await manager.verifyInstalledActiveModelOffline()).ok, true);
 });
 
 test('BrowserPersianModelInstaller: rejects ONNX SHA-256 mismatch without activating model', async () => {

@@ -89,7 +89,8 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
 
     // 4. Malformed WAV header -> controlled error, previous valid project stays intact
     await fileInput.setInputFiles(fixtures.malformedWavPath);
-    await expect(page.getByTestId('reliability-failure-banner')).toBeVisible();
+    await expect(page.getByTestId('studio-status-notice')).toContainText(/سپر امنیتی:.*فرمت صوتی/);
+    await expect(page.getByTestId('reliability-failure-banner')).toBeHidden();
     await expect(page.getByTestId('project-title')).toHaveText(titleAfterValidImport ?? '');
   });
 
@@ -182,19 +183,23 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
   }) => {
     test.setTimeout(300_000);
     await waitForAuditionStudioReady(page);
+    expect(new URL(page.url()).pathname).toBe('/');
 
     let phase: 'first-install' | 'after-refresh' = 'first-install';
     const artifactResponses: Record<'first-install' | 'after-refresh', Array<{ url: string; bytes: number }>> = {
       'first-install': [],
       'after-refresh': [],
     };
+    const pendingArtifactBodies: Promise<void>[] = [];
 
     page.on('response', (response) => {
       const url = response.url();
       if (!url.includes('/api/v1/local-models/shenava-rizen/artifacts/')) return;
-      void response.body().then((body) => {
-        artifactResponses[phase].push({ url, bytes: body.byteLength });
-      }).catch(() => {});
+      pendingArtifactBodies.push(
+        response.body().then((body) => {
+          artifactResponses[phase].push({ url, bytes: body.byteLength });
+        }),
+      );
     });
 
     const firstInstall = await page.evaluate(async () => {
@@ -207,23 +212,37 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
       const result = await installer.installShenavaRizehInBrowser({
         modelManager: manager,
       });
+      const persistedTokens = await manager.readActiveModelTokensTxt();
+      const integrity = await manager.verifyInstalledActiveModelOffline();
       return {
         ok: result.ok,
         modelId: result.modelId,
         state: result.snapshot.state,
+        storageBackend: result.snapshot.storageBackend,
+        persistedTokens,
+        modelIntegrityVerified: integrity.ok,
+        errorCode: result.ok ? null : result.errorCode,
+        errorMessageEn: result.ok ? null : result.errorMessageEn,
       };
     });
-    expect(firstInstall.ok).toBe(true);
+    await Promise.all(pendingArtifactBodies);
+    expect(
+      firstInstall.ok,
+      `${firstInstall.errorCode ?? 'MODEL_INSTALL_FAILED'}: ${firstInstall.errorMessageEn ?? ''}`,
+    ).toBe(true);
+    expect(firstInstall.storageBackend).toBe('OPFS');
+    expect(firstInstall.persistedTokens).toBeTruthy();
+    expect(firstInstall.modelIntegrityVerified).toBe(true);
 
-    await expect.poll(
-      () => artifactResponses['first-install'].reduce((sum, item) => sum + item.bytes, 0),
-      { timeout: 240_000 },
-    ).toBeGreaterThan(0);
+    pendingArtifactBodies.length = 0;
     const firstInstallBytes = artifactResponses['first-install'].reduce((sum, item) => sum + item.bytes, 0);
 
     phase = 'after-refresh';
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await waitForAuditionStudioReady(page);
+    const reloadedResponse = await page.reload({ waitUntil: 'domcontentloaded' });
+    expect(reloadedResponse?.ok()).toBe(true);
+    expect(new URL(page.url()).pathname).toBe('/');
+    await expect(page.getByTestId('project-title')).toBeVisible();
+    await expect(page.getByTestId('audition-transport-deck')).toBeVisible();
     const repeatInstall = await page.evaluate(async () => {
       const installerUrl = new URL('/src/lifecycle/BrowserPersianModelInstaller.ts', window.location.origin).href;
       const lifecycleUrl = new URL('/src/lifecycle/LocalModelLifecycleManager.ts', window.location.origin).href;
@@ -231,6 +250,9 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
       const lifecycle = await import(lifecycleUrl);
       const manager = new lifecycle.LocalModelLifecycleManager();
       await manager.initialize();
+      const recoveredModelId = manager.getSnapshot().activeModel?.modelId ?? null;
+      const recoveredTokens = await manager.readActiveModelTokensTxt();
+      const integrity = await manager.verifyInstalledActiveModelOffline();
       const result = await installer.installShenavaRizehInBrowser({
         modelManager: manager,
       });
@@ -238,11 +260,24 @@ test.describe('Avapardaz CORE-08 + Phases 01–15 Studio End-to-End Verification
         ok: result.ok,
         modelId: result.modelId,
         state: result.snapshot.state,
+        storageBackend: result.snapshot.storageBackend,
+        recoveredModelId,
+        recoveredTokens,
+        modelIntegrityVerified: integrity.ok,
+        errorCode: result.ok ? null : result.errorCode,
+        errorMessageEn: result.ok ? null : result.errorMessageEn,
       };
     });
-    expect(repeatInstall.ok).toBe(true);
+    expect(
+      repeatInstall.ok,
+      `${repeatInstall.errorCode ?? 'MODEL_INSTALL_FAILED'}: ${repeatInstall.errorMessageEn ?? ''}`,
+    ).toBe(true);
+    expect(repeatInstall.storageBackend).toBe('OPFS');
+    expect(repeatInstall.recoveredModelId).toBe(firstInstall.modelId);
+    expect(repeatInstall.recoveredTokens).toBe(firstInstall.persistedTokens);
+    expect(repeatInstall.modelIntegrityVerified).toBe(true);
 
-    await page.waitForTimeout(1_500);
+    await Promise.all(pendingArtifactBodies);
     const repeatBytes = artifactResponses['after-refresh'].reduce((sum, item) => sum + item.bytes, 0);
     console.log(JSON.stringify({
       test: 'browser-model-persistence',
