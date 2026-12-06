@@ -745,6 +745,19 @@ This addendum supersedes only earlier statements in this document that describe 
 - **Runtime:** Sherpa-ONNX v2.0.2. Linux x64 legacy runtime archive is now pinned to 27,230,798 bytes and SHA-256 `c6725b8994a5e559678f72ddffbf1c14b41fc3f6f650618b98eeb61581b63da2`; the macOS and Windows release targets retain their existing pinned archive manifests.
 - **Readiness behavior:** first-run readiness requires the integrity-verified Rizeh artifacts. A valid Koochik-only installation does not satisfy the lightweight v1 readiness check. The Persian automatic selector fails closed when Rizeh is unavailable; larger models require explicit selection.
 - **Timestamp honesty:** word-level tokens are emitted only when the runtime returns valid native token durations. Segment-only or untimed inference must not be converted into synthetic word boundaries.
-- **Verification boundary:** a real-inference CI smoke test has been added to provision the pinned Rizeh model/runtime and exercise `ShahabLocalAsrRuntime`. Its result remains pending until the latest CI run completes. No production deployment or release publication is authorized by this addendum.
+- **Verification boundary:** the real-inference CI smoke test provisioned the pinned Rizeh model/runtime and exercised `ShahabLocalAsrRuntime` successfully in AVAPARDAZ Quality & Release Gates run `47627191591` on commit `d15ad357a3c80d923f237a7850fe89c4b721db4e`. This is an inference smoke result, not a public-release or physical-host acceptance. No production deployment or release publication is authorized by this addendum.
 
 The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB_PRODUCT_ROADMAP.md`.
+
+
+---
+
+## 24. Streaming timestamp integrity correction (2026-12-06)
+
+- **Cause:** the native streaming result currently carries token text and token onset timestamps without a matching native token-duration array. The previous streaming helper estimated word ends from subsequent token onsets and fixed padding, then labelled those estimates as `WORD`.
+- **Correction:** streaming word spans now require complete, finite, positive native token durations paired with the token onsets. Missing, malformed, out-of-window, non-monotonic, or overlapping intervals fail closed to an empty word list; the segment remains `SEGMENT`.
+- **Diagnostics:** raw BPE tokens and token onset metadata remain available. No transcript text is removed and no audio is altered by this timestamp correction.
+- **Regression coverage:** `src/asr-core/__tests__/shahabWordTiming.test.ts` covers onset-only input, valid native durations, missing/mismatched/non-finite durations, non-monotonic starts, out-of-window spans, and overlapping word intervals. `src/asr-core/__tests__/Phase1CB_1CC_StreamingAndTimeline.test.ts` now expects segment-level timing for Rizeh when native durations are absent.
+- **CI evidence on implementation head `d15ad357a3c80d923f237a7850fe89c4b721db4e`:** the SHAHAB timestamp regression step, TypeScript compilation, production build, browser E2E, real Rizeh inference, Browser-to-Companion inference, Vitest, reliability/fault-injection, E2E quality gates, and Level-5 CEP/supply-chain checks passed in runs `47627191591` and `47627191584`.
+- **Remaining verification:** the dedicated `Phase1CB_1CC_StreamingAndTimeline.test.ts` real native-streaming test is not currently invoked by the workflows, so the real native streaming path remains unverified. No human-gold Persian alignment corpus exists; no word-boundary accuracy claim is made.
+- **Release boundary:** this change does not authorize deployment, signing, or release publication. The formal physical-host, signing, and public-release gates remain separate.
