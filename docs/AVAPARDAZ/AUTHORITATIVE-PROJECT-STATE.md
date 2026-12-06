@@ -808,25 +808,27 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 
 ## 27. CTC evidence handoff audit — production integration gap (2026-12-06)
 
-### ۲۷.۱. ردیابی واقعی داده و قرارداد upstream
+### ۲۷.۱. ردیابی داده و قرارداد upstream
 
-- `companion/shahab_sherpa_worker.py` مقدار `result.ys_log_probs` را می‌خواند و هر عضو را به scalar عددی در `ysLogProbs` تبدیل می‌کند.
-- قرارداد دقیق tag **Sherpa-ONNX v2.0.2** در `sherpa-onnx/c-api/c-api.h` تصریح می‌کند: `ys_log_probs` «Optional token log probabilities, parallel to tokens_arr» است. مسیر C API نیز به تعداد tokenهای خروجی (`count`) مقدار کپی می‌کند. بنابراین این فیلد confidence/log-probability توکن‌های decodeشده است، نه ماتریس CTC فریم×واژگان.
-- `src/asr-core/LocalSherpaNeuralEngine.ts` این داده را به‌صورت `number[]` تعریف، finite بودن اعداد را بررسی و در پاسخ نگه‌داری می‌کند؛ اما ماتریس فریم×واژگان، ابعاد، ترتیب vocabulary، blank ID یا `CtcLogProbEvidence` نمی‌سازد.
-- `src/shahab/ShahabAlignmentEngine.ts` فقط در صورت دریافت `ctcEvidence` شامل `logProbsPerFrame: Float32Array[]`، frame stride، blank ID، نگاشت نویسه به شناسهٔ واژگان و هویت مدل، Viterbi را اجرا می‌کند.
-- ساخت production برای `ctcEvidence` در مسیر Rizeh پیدا نشد؛ نمونه‌های موجود در `ShahabSpeechPrepArtifacts.ts` و تست‌های متناظر fixture کنترل‌شده هستند.
-- comment سربرگ که به `ShahabCtcLogProbProvider` اشاره می‌کرد اصلاح شد؛ این ماژول قرارداد evidence را تعریف و evidence ورودی را مصرف می‌کند، اما provider production ندارد.
+- قرارداد دقیق tag **Sherpa-ONNX v2.0.2** در `sherpa-onnx/c-api/c-api.h` می‌گوید `ys_log_probs` احتمال لگاریتمی توکن‌های خروجی و موازی با `tokens_arr` است؛ C API نیز به تعداد tokenهای خروجی (`count`) مقدار کپی می‌کند. این داده frame×vocabulary نیست.
+- `companion/shahab_sherpa_worker.py` مقدار `result.ys_log_probs` را به scalarهای `ysLogProbs` تبدیل می‌کند و `LocalSherpaNeuralEngine.ts` آن را به‌صورت `number[]` نگه می‌دارد؛ هیچ ماتریس فریم‌محوری از این مسیر ساخته نمی‌شود.
+- `ShahabAlignmentEngine.ts` فقط evidence ورودی با `logProbsPerFrame`، frame stride، blank ID، نگاشت vocabulary و هویت مدل را مصرف می‌کند. تولید این evidence در مسیر production مربوط به Rizeh پیدا نشد.
+- یک مسیر آزمایشی مستقل در `benchmarks/phase02/persian_ctc_aligner.py` وجود دارد که مدل ONNX ریزه را مستقیماً با ONNX Runtime اجرا و خروجی نخست را به‌صورت `[T_out, V]` مصرف می‌کند؛ واژگان BPE از `tokens.txt` برای CTC Viterbi استفاده می‌شود. این ابزار benchmark/annotation است، نه اتصال جاری محصول.
+- `DynamicLengthBatchedCtcRunner.ts` نیز tensor خروجی `logprobs` را مصرف می‌کند؛ جست‌وجوی call-site فقط نمونه‌سازی تستی را نشان داد و اتصال production آن به `ShahabAlignmentEngine` مشاهده نشد.
+- قرارداد فعلی `CtcLogProbEvidence.charToVocabId` نویسه‌محور است، اما مدل Rizeh از BPE token ID استفاده می‌کند. اتصال مستقیم این دو قرارداد بدون آداپتور token-aware معتبر نیست.
+- اختلاف timing باقی است: `CanonicalModelProvenance.ts` ضریب subsampling را ۴× (۴۰ms) ثبت کرده، اما benchmark و سند Phase-02 مقدار ۸× (۸۰ms) را به‌کار می‌برند؛ `DynamicLengthBatchedCtcRunner` نیز پیش‌فرض ۴× دارد. این اختلاف باید با metadata و خروجی واقعی مدل pinned حل شود.
+- comment قدیمی `ShahabCtcLogProbProvider` اصلاح شد. در benchmark aligner، fallbackهای تقسیم متناسب و interpolation برای مسیر Viterbi ناممکن حذف و تست‌های regression اضافه شدند؛ اما workflowهای CI فعلی فایل unittest پایتون را اجرا نمی‌کنند، بنابراین این تست‌ها هنوز اجرا نشده‌اند.
 
 ### ۲۷.۲. تصمیم ایمنی و صحت
 
-`ysLogProbs` برای CTC Viterbi frame alignment نامناسب است و نباید با حدس ابعاد به ماتریس تبدیل یا به‌عنوان frame score تفسیر شود. برای evidence واقعی باید خروجی آکوستیک frame×vocabulary مدل در اختیار باشد؛ مثلاً از طریق آداپتور ONNX مستقل که خروجی‌های گراف مدل را با قرارداد دقیق بررسی می‌کند یا توسعهٔ binding Sherpa. شکل tensor، ترتیب vocabulary، blank ID، semantics امتیاز، frame stride و provenance باید برای مدل/runtime دقیق pinned اثبات شود. اگر این داده قابل استخراج معتبر نباشد، زمان‌بندی SEGMENT حفظ می‌شود یا aligner اختصاصی سازگار تهیه خواهد شد.
+`ysLogProbs` هرگز نباید به‌عنوان frame score استفاده شود. مسیر مستقیم ONNX برای تولید evidence فریم‌محور امیدوارکننده است، اما قرارداد خروجی، timing ۴×/۸×، معنای BPE در alignment و اتصال محصول باید پیش از استفاده اثبات شوند. تا آن زمان رفتار صادقانهٔ SEGMENT حفظ می‌شود.
 
 ### ۲۷.۳. معیار ورود به پیاده‌سازی
 
-1. بررسی گراف ONNX و artifactهای tokenizer/vocabulary مدل pinned Rizeh و اثبات اینکه کدام خروجی، در صورت وجود، امتیازهای فریم×واژگان را نگه می‌دارد.
-2. تعریف DTO نسخه‌دار CTC evidence پس از مشخص‌شدن قرارداد واقعی: frame count، vocabulary size/order یا hash ثابت vocabulary، blank ID، frame stride، model ID/revision و score semantics.
-3. اعتبارسنجی rectangular بودن ماتریس، finite بودن مقادیر، ابعاد، نگاشت blank/token، پوشش زمانی صوت و provenance مدل.
-4. تست integration با runtime واقعی و مدل pinned برای اثبات ابعاد و نگاشت؛ fixture مصنوعی فقط unit test باقی بماند.
-5. اتصال evidence معتبر به درخواست SHAHAB بدون وابسته‌کردن Transcript Editor به جزئیات داخلی Sherpa؛ در غیر این صورت حفظ زمان‌بندی SEGMENT.
+1. بررسی گراف ONNX و session واقعی مدل pinned Rizeh: نام/رتبه/شکل/dtype ورودی و خروجی، metadata، اندازه و ترتیب vocabulary، blank ID و تعداد واقعی فریم روی fixture معلوم.
+2. حل اختلاف subsampling چهاربرابر و هشت‌برابر با شواهد مدل و حذف ثابت زمانی تأییدنشده.
+3. تعریف DTO نسخه‌دار token-aware برای CTC با BPE token ID، frame stride، blank ID، hash/ترتیب vocabulary، provenance مدل و پوشش صوت.
+4. fail-closed برای alignment ناممکن؛ تست کوتاهی صوت، توکن‌های تکراری مجاور، token ID نامعتبر، امتیاز غیرمتناهی و ناسازگاری transcript/vocabulary.
+5. تست integration با runtime واقعی و مدل pinned و اتصال فقط evidence تأییدشده به SDK شهاب؛ در غیر این صورت حفظ زمان‌بندی SEGMENT.
 
-قرارداد `ys_log_probs` در نسخهٔ pinned اکنون با منبع upstream اثبات شده است؛ قرارداد خروجی آکوستیک frame-level گراف ONNX مدل Rizeh هنوز نامشخص است. قابلیت Word Timestamp فعال نشده است.
+قرارداد `ys_log_probs` در نسخهٔ pinned اثبات شده است؛ مسیر آزمایشی ONNX از روی source بررسی شده ولی به محصول متصل نیست و قرارداد زمانی واقعی مدل هنوز نیازمند تأیید است. قابلیت Word Timestamp فعال نشده است.
