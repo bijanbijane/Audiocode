@@ -75,6 +75,15 @@ test(
         }
       }
 
+      // Emit privacy-safe timing metadata so CI proves which granularity the real model returned.
+      console.log('[SHAHAB_RIZEH_TIMING]', JSON.stringify({
+        timestampGranularity: result.transcript.timestampGranularity,
+        timedTokenCount: result.transcript.tokens.length,
+        sampleRate: result.transcript.sampleRate,
+        totalSourceSamples: result.transcript.totalSourceSamples,
+        audioDurationSec: result.metrics.durationSec,
+      }));
+
       assert.equal(runtime.getRuntimeStatus().shahabLoaded, true);
     } finally {
       runtime.unload();
