@@ -266,3 +266,31 @@ The previous verification row above has been superseded by the completed CI evid
 - The adjacent real offline Rizeh inference test also passed (1 passed, 0 failed, 0 skipped).
 
 The native streaming acceptance gap is therefore closed for the tested Linux CI runtime and pinned Persian fixtures. Physical-host acceptance on Windows/macOS remains a separate validation scope; this does not establish human-gold word-boundary accuracy.
+
+
+## 10.8 Real Rizeh timing granularity — verified runtime result (2026-12-06)
+
+**Verified code commit:** `fc49a1771ff60938f14d0ab2985db6b966d31e53`.
+
+The privacy-safe diagnostic emitted by the real offline inference test reports:
+
+```json
+{"timestampGranularity":"SEGMENT","timedTokenCount":0,"sampleRate":16000,"totalSourceSamples":231456,"audioDurationSec":14.466}
+```
+
+This is direct evidence that the pinned Shenava-Rizeh CPU inference route currently returns segment-level timing and zero independently timed tokens for the provisioned 14.466-second fixture. The real inference test passed, but it does **not** validate word-level timestamps. The native streaming test also explicitly passed its segment-only behavior when native token durations are unavailable.
+
+### CI evidence on `fc49a1771ff60938f14d0ab2985db6b966d31e53`
+
+- AVAPARDAZ Quality & Release Gates: [run 47632608069](https://github.com/bijanbijane/Audiocode/actions/runs/47632608069) — all three jobs passed, including Level 1, Level 2–4 real ORT/inference suites, and Level 5 CEP/supply-chain checks.
+- Real inference job `146029154343`: model/runtime provisioning, real Shenava-Rizeh inference, native streaming/timeline tests, Browser-to-Companion Rizeh inference, real VAD/WeSpeaker/Zipformer checks, and 30-test P0 verification all passed. The Rizeh timing diagnostic above was emitted in this job.
+- Architecture Governance: [run 47632608057](https://github.com/bijanbijane/Audiocode/actions/runs/47632608057) — all nine jobs passed, including TypeScript, Vitest, reliability/fault injection, production build/release manifest, native runtime provisioning, binary format checks, and cross-target unsigned package build.
+- The Apple Silicon runtime job skipped only its Intel-specific parser fixture; the dedicated macOS Intel job passed that parser fixture. This is a platform-specific conditional skip, not a failed runtime provisioning.
+
+### Product and engineering decision
+
+- Keep Shenava-Rizeh v1 timestamp capability at **SEGMENT**. Do not set or advertise `supportsNativeWordTimestamps` based on this evidence.
+- Do not synthesize per-word boundaries from segment endpoints, token onsets, or fixed padding.
+- Next technical path: trace whether the selected Sherpa runtime can expose compatible frame-level CTC log probabilities; if so, adapt them to the forced aligner's actual T×V contract and verify on real audio. The current flat `ysLogProbs` output is not itself proof of a compatible frame-by-vocabulary matrix.
+- Before claiming Persian word-boundary accuracy, build a human-annotated gold set and report boundary error metrics (at minimum MAE and P95) against it.
+- No production deployment, release publication, model capability upgrade, or physical Windows/macOS acceptance is implied by these CI passes.
