@@ -99,6 +99,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install pinned Python dependencies for CTC aligner tests
+        run: python -m pip install --disable-pip-version-check numpy==2.1.3 onnxruntime==1.20.1
+      - name: Run Persian CTC Viterbi aligner unit and TextGrid validation tests
+        run: python -m unittest benchmarks.phase02.test_persian_ctc_aligner -v
       - name: Provision pinned Shenava-Rizeh model and native Sherpa runtime
         run: bun run tsx scripts/provision-shahab-rizeh-runtime.ts
       - name: Run real Shenava-Rizeh inference through SHAHAB runtime adapter
