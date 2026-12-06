@@ -23,7 +23,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { assertNativeBinaryArchitecture } from './NativeBinaryArchitecture.mjs';
-import { SHENAVA_RIZEH_MODEL_PROVENANCE } from './ShenavaRizehModelProvenance.mjs';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE } from './ShenavaRizehModelMetadata.mjs';
 import { resolveAvapardazReleaseTarget } from './NativeReleaseTargets.mjs';
 import {
   ALLOWED_MODEL_DOWNLOAD_HOSTS,
