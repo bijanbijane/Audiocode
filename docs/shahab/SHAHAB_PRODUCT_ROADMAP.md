@@ -186,7 +186,7 @@ Reproduce and diagnose the frozen Bun lockfile installation failure in an actual
 | Real Shenava-Rizeh inference through the default product route | UNVERIFIED | Model artifacts are pinned, but no real inference run has yet been recorded in this execution |
 | Human-gold word-boundary accuracy | UNAVAILABLE | No approved human-annotated Persian alignment corpus established |
 
-**Current repository HEAD at this checkpoint:** `9fae9fe4439f6e6a713a2043209d569737230911`.
+**Repository code baseline before this execution addendum:** `d1525aa26ab745443ea19d80f1bed411bd4a1033` (the documentation update itself will advance `main`).
 
 ### 10.4 Next engineering actions
 
@@ -195,3 +195,31 @@ Reproduce and diagnose the frozen Bun lockfile installation failure in an actual
 3. Trace native Sherpa token durations through the worker and transcript builder. Do not enable word-level timing merely because a duration field exists; verify the values on real audio.
 4. Connect frame-level CTC evidence to forced alignment only if the selected runtime exposes compatible frame-level log-probabilities. Otherwise keep the honest segment-level state.
 5. Establish a human-annotated Persian alignment set before publishing boundary accuracy claims.
+
+
+## 10.5 Execution update — real Rizeh runtime and installer alignment
+
+**Code baseline reviewed:** `d1525aa26ab745443ea19d80f1bed411bd4a1033`
+
+- The v1 Persian selector is fail-closed: a Persian request selects only the SHA-256-verified `Reza2kn/Shenava-Rizeh` artifact. Koochik remains a separate explicit quality profile and cannot silently satisfy a missing Rizeh selection.
+- First-run readiness now requires the Rizeh model files and their pinned integrity checks. A Koochik-only installation is correctly reported as `MODEL_MISSING` for the lightweight v1 profile.
+- The release installer selects Rizeh when both profiles exist, and its installation manifest keeps the selected Rizeh model identity. The optional Koochik profile is not the v1 default.
+- Added a CI provisioner that installs the pinned Sherpa-ONNX runtime and Rizeh artifacts, verifies the runtime/model identities, and requires a real bundled WAV fixture.
+- Added a real CPU inference integration test through `ShahabLocalAsrRuntime`. It asserts the selected model ID, offline Sherpa runtime identity, positive duration/processing measurements, non-empty recognized text, and truthful timestamp granularity. Segment-only or untimed results must not fabricate word tokens.
+- Pinned the Linux x64 Sherpa-ONNX v2.0.2 runtime archive to 27,230,798 bytes and SHA-256 `c6725b8994a5e559678f72ddffbf1c14b41fc3f6f650618b98eeb61581b63da2`.
+- Corrected the installer integration-test fixture to use the same Linux runtime root as the provisioner (`~/.avapardaz/runtime`); the previous `runtime/sherpa-venv` default did not match the extracted archive layout.
+
+### Verification status at this checkpoint
+
+| Check | Status | Evidence / limitation |
+|---|---|---|
+| Rizeh artifact size/hash metadata | VERIFIED | Shared data-only provenance module and native verifier use the pinned values |
+| Linux Sherpa runtime archive pin | VERIFIED | Download path now supplies expected archive bytes and SHA-256 |
+| Persian model selection fail-closed | IMPLEMENTED; CI PENDING | Code and registry regression cover unavailable Rizeh with Koochik present |
+| First-run Rizeh-only readiness | IMPLEMENTED; CI PENDING | Installer readiness and negative Koochik-only regression updated |
+| Real model provisioning and CPU inference | CI PENDING | Dedicated provisioner and integration test are wired into the quality workflow |
+| Installer clean-environment fixture path | IMPLEMENTED; CI PENDING | Runtime fixture root aligned to the actual Linux extraction target |
+| Latest GitHub Actions | QUEUED | Runs for the current code baseline have not started; no pass is claimed |
+| Human-gold word-boundary accuracy | UNAVAILABLE | No approved human-annotated Persian alignment corpus established |
+
+**Next action:** wait for the current `main` quality and architecture runs to execute; investigate any first failure before making further changes. Do not publish production-readiness or word-level timestamp claims until real inference and alignment evidence support them.
