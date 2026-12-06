@@ -1,0 +1,123 @@
+# SHAHAB Product Roadmap & Execution Baseline
+
+**Date:** 2026-12-06  
+**Repository:** `bijanbijane/Audiocode`  
+**Target branch:** `main`  
+**Baseline HEAD:** `ed50b692f439f46f87e6377fc6b997001ed5a309`  
+**Status:** Phase 0 investigation — partially verified  
+**Scope:** SHAHAB / شهاب, Persian-first local ASR and acoustic synchronization
+
+## 1. Product decisions
+
+- Product and engine name: **SHAHAB / شهاب**.
+- Current v1 product direction: Persian-first local speech recognition.
+- User-selected base model for the current lightweight phase: **Reza2kn/Shenava-Rizeh v1.0, FastConformer CTC INT8**, approximately 36.43 MiB (38,183,269-byte ONNX weights), Apache-2.0.
+- The model's reported benchmark result is 5.71% normalized Persian CER and RTF 0.036 on the documented 25-clip FLEURS dev evaluation. These are dataset- and environment-specific measurements, not a general accuracy guarantee.
+- Multilingual models, higher-capacity quality models, and additional language routing are future-phase work. They must not silently replace the lightweight Persian baseline.
+- Audio-to-text synchronization is a core product capability, but exact word boundaries must be supported by acoustic evidence. No proportional or fabricated timestamps are acceptable.
+
+## 2. Verified repository baseline
+
+- GitHub repository access is available with push permission.
+- Default branch is `main`; branch protection was reported disabled by the GitHub branch endpoint.
+- Baseline HEAD: `ed50b692f439f46f87e6377fc6b997001ed5a309`.
+- No root `AGENTS.md` was found in the repository tree.
+- The repository contains React 19, Vite 8, TypeScript 6, Node.js >=22, Vitest, Node test runner, and Playwright scripts.
+- `onnxruntime-web@^1.31.1` is present in the current `package.json`. Older audit text claiming it is absent is stale and must not be used as current evidence.
+- Model weights are intentionally not committed to Git; model installation and integrity verification are handled outside source control.
+
+## 3. Phase 0 — current-state findings
+
+### 3.1 Model selection and runtime divergence
+
+**Observed in source:**
+
+- Browser installation is implemented in `src/lifecycle/BrowserPersianModelInstaller.ts` and provisions Shenava-Rizeh INT8 into OPFS through the local model artifact API.
+- Native model discovery in `src/asr-core/LocalSherpaNeuralEngine.ts` recognizes Shenava-Rizeh as `AVP_MODEL_LITE` and has pinned size/hash provenance:
+  - `model.int8.onnx`: 38,183,269 bytes, SHA-256 `6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d`
+  - `tokens.txt`: 12,236 bytes, SHA-256 `8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954`
+- The default server smart-edit route in `src/workflow/SmartAudioEditHttpRouter.ts` constructs `ShahabLocalAsrRuntime` with `SHAHAB_FA_LITE_MANIFEST`.
+- The current `SHAHAB_FA_LITE_MANIFEST` in `src/asr-core/ShahabModelManifest.ts` points to Shenava-Koochik FP32, not Shenava-Rizeh INT8: `model.onnx`, 458,819,249 bytes, with a different SHA-256.
+- Therefore, the browser path and default server path do not currently share the same model identity or artifact contract.
+
+**Required remediation:**
+
+- Unify model selection policy around the approved lightweight Persian baseline without breaking explicit quality/experimental profiles.
+- Update model identity, version, quantization, artifact manifest, installer/provisioning, runtime selection, diagnostics, and tests as one coherent change.
+- Preserve the existing Koochik quality candidate only if it remains an explicitly separate profile; do not silently make it the v1 lightweight default.
+- Verify actual inference through the intended product route before claiming the model is active.
+
+### 3.2 Alignment capability
+
+**Observed in source and reports:**
+
+- `src/ai-engine/PersianCtcForcedAligner.ts` contains a CTC Viterbi aligner that accepts frame-level log-probabilities.
+- `src/shahab/ShahabAlignmentEngine.ts` exposes a pluggable CTC log-probability provider and explicitly reports partial support when genuine acoustic evidence is unavailable.
+- The active RNN-T Zipformer path is not a source of exact CTC frame-level log-probabilities.
+- Existing controlled synthetic tests verify algorithm behavior, but the repository reports no human-annotated Persian gold corpus for real-world boundary accuracy.
+- Existing Rizeh reports describe native token timing evidence, but that is not equivalent to a verified acoustic start/end boundary for every word.
+
+**Required remediation:**
+
+- Establish whether the selected Rizeh + Sherpa runtime exposes usable token durations or frame-level CTC evidence in the actual production inference path.
+- If token spans are available, preserve their native granularity and quantify uncertainty; otherwise use a dedicated compatible aligner or report timing as unavailable.
+- Connect the alignment service to the actual transcript workflow and invalidate alignment when source audio or transcript revisions change.
+- Evaluate against human-annotated Persian audio before claiming word-boundary accuracy.
+
+### 3.3 Stale or conflicting documentation
+
+- `docs/AVAPARDAZ/ASR-REALITY-AUDIT.md` contains claims contradicted by the current package manifest and newer source paths; it requires a dated superseding audit rather than silent reliance.
+- `docs/engineering/shahab/*` records an older repository HEAD and must be treated as historical evidence until reconciled.
+- Model benchmark reports are not directly comparable when datasets, hardware, runtime versions, and normalization protocols differ.
+
+## 4. Execution roadmap
+
+| Phase | Objective | Main deliverables | Exit criteria |
+|---|---|---|---|
+| 0 | Establish trustworthy baseline | Current-path audit, model provenance reconciliation, runtime inventory, test map | No unresolved contradiction about the default model path; each capability labeled observed, inferred, or unknown |
+| 1 | Unify lightweight Persian ASR | Shenava-Rizeh model contract, native/browser provisioning alignment, runtime routing, cancellation and chunking regressions | Real inference through the product's intended default route; checksum and license verified; no mock/fallback presented as real inference |
+| 2 | Acoustic forced alignment | Evidence-provider contract, CTC/token timing adapter, Persian normalization mapping, mismatch and uncertainty states | Audio-backed alignment integrated into transcript workflow; no fabricated timestamps; real corpus evaluation |
+| 3 | Boundary refinement | VAD/silence/phonetic evidence, confidence and ambiguity, manual correction | Improved boundary metrics against human annotations; uncertain boundaries remain visibly uncertain |
+| 4 | Timeline integration | Word selection, seek/highlight, edit synchronization, undo/redo and invalidation | End-to-end editing tests prove transcript/audio synchronization and revision safety |
+| 5 | Editorial and export capabilities | Punctuation, disfluency annotations, SRT/VTT/text timestamp exports, quality diagnostics | Round-trip export tests and no loss of raw transcript provenance |
+| 6 | Future model expansion | Multilingual routing, code-switching, larger quality models, model adapters | Separate model profiles with independent benchmarks, memory budgets and compatibility tests |
+
+## 5. Cross-cutting acceptance criteria
+
+- **Model integrity:** pinned source revision, license, byte length, SHA-256, safe installation, atomic activation and rollback.
+- **Inference truthfulness:** distinguish manifest present, weights installed, runtime available, model loaded, inference executed and transcript verified.
+- **Privacy:** local inference remains local; no cloud fallback or audio upload without explicit user authorization.
+- **Timing integrity:** preserve sample-rate and source-offset lineage; monotonic and sample-bounded intervals; no proportional word timing.
+- **Quality:** report WER/CER for ASR and MAE/median/P95 plus coverage for alignment. Coverage is not accuracy.
+- **Performance:** measure cold start, RTF, peak RSS, long-file stability and browser/native behavior on declared hardware.
+- **Compatibility:** test native and browser routes independently and as integrated product workflows.
+- **Regression:** preserve cancellation, retry, model integrity, storage atomicity, user edits and transcript provenance.
+
+## 6. Immediate implementation order
+
+1. Reconcile the current default server manifest with the approved lightweight Rizeh model and existing model discovery/provisioning contracts.
+2. Add regression tests for model identity, artifact selection, profile routing and fail-closed behavior when the expected model is missing or corrupt.
+3. Verify the default server route and browser route against real model artifacts; do not use mocks as runtime evidence.
+4. Trace real token timing output from the Sherpa worker through transcript construction and determine whether it provides usable durations.
+5. Connect only verified acoustic evidence to `ShahabAlignmentEngine`; otherwise expose honest segment-level or unavailable timing.
+6. Add human-annotated evaluation fixtures and report measured alignment quality.
+
+## 7. Current verification status
+
+| Check | Status | Evidence / limitation |
+|---|---|---|
+| Repository identity and push permission | VERIFIED | GitHub repository metadata |
+| Main branch and baseline HEAD | VERIFIED | GitHub branch endpoint |
+| Branch protection disabled | VERIFIED | GitHub branch endpoint |
+| Current source/package inspection | VERIFIED | Files fetched from baseline HEAD |
+| Local working-tree status | UNAVAILABLE | Remote GitHub inspection cannot establish local uncommitted changes |
+| Typecheck, unit tests, build, E2E | NOT RUN | No repository execution environment was used in this inspection |
+| Shenava-Rizeh live inference through current default server route | UNVERIFIED | Source shows manifest/profile divergence; no runtime execution in this inspection |
+| Real human-gold alignment accuracy | UNAVAILABLE | No approved human-annotated Persian alignment corpus established by this inspection |
+
+## 8. Safety and change policy
+
+- This roadmap does not authorize production deployment, destructive migration, live-data mutation, or release publication.
+- Changes must remain limited to SHAHAB and directly affected integration/tests/docs.
+- Preserve all existing model profiles until the lightweight default path is migrated and verified.
+- Recheck branch HEAD and repository state before each write; never force-push or rewrite history.
