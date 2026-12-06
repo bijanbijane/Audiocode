@@ -34,7 +34,6 @@ import {
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
 import type { NativeCompanionTransport } from './NativeCompanionTransport';
 import type {
-  InstalledLocalNeuralModel,
   LocalNeuralTranscriptionResult,
   LocalSherpaNeuralEngine,
 } from './LocalSherpaNeuralEngine';
@@ -53,9 +52,13 @@ export interface NativeCompanionAsrRuntimeAdapterOptions {
 
 const SHAHAB_PERSIAN_V1_MODEL_ID = 'Reza2kn/Shenava-Rizeh';
 
-function hasVerifiedShahabPersianV1Model(models: readonly InstalledLocalNeuralModel[]): boolean {
-  return models.some(
-    (model) => model.modelId === SHAHAB_PERSIAN_V1_MODEL_ID && model.integrityVerified,
+function hasVerifiedShahabPersianV1Model(
+  models: readonly { readonly modelId: string; readonly integrityVerified: boolean }[] | undefined,
+): boolean {
+  return Boolean(
+    models?.some(
+      (model) => model.modelId === SHAHAB_PERSIAN_V1_MODEL_ID && model.integrityVerified,
+    ),
   );
 }
 
@@ -114,7 +117,6 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
     const runtime = health?.runtime;
     const available = Boolean(
       runtime?.available &&
-      runtime.binaryPath &&
       hasVerifiedShahabPersianV1Model(runtime.installedModels),
     );
     return {
