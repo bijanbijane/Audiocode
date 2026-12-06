@@ -6,7 +6,7 @@
  *   - Real Persian WAV files (test_wavs/0.wav, test_wavs/1.wav)
  *   - PCM16 & PCM32 Float32, Mono & Stereo, 16k / 44.1k / 48k streaming ingestion
  *   - Odd-byte chunks, tiny chunks (128 samples), large chunks (16384 samples)
- *   - Monotonic PARTIAL and FINAL events with real BPE token/word timestamps
+ *   - Monotonic PARTIAL and FINAL events with raw BPE token metadata and honest segment timing
  *   - Backpressure (WAIT_DRAIN & REJECT_OVERLOAD)
  *   - Mid-stream cancellation and clean native resource release
  * - Phase 1C-C: StreamingTranscriptAssembler & Canonical Timeline (TC-01..TC-20)
@@ -121,7 +121,7 @@ describe(
   'Phase 1C-B: NativeSherpaStreamingRecognizer Real End-to-End Verification',
   { skip: HAS_NATIVE_SHERPA_FIXTURES ? false : 'Native Sherpa model and pinned Persian WAVs are provisioned only in the model-smoke workflow' },
   () => {
-  it('1C-B-01: Recognizes real Persian speech (test_wavs/0.wav & 1.wav) via streaming chunks with PARTIAL and FINAL events and word timestamps', async () => {
+  it('1C-B-01: Recognizes real Persian speech (test_wavs/0.wav & 1.wav) via streaming chunks with PARTIAL and FINAL events and segment-only timing when native durations are unavailable', async () => {
     assert.ok(fs.existsSync(WAV_0), 'WAV_0 must exist');
     assert.ok(fs.existsSync(WAV_1), 'WAV_1 must exist');
 
@@ -142,18 +142,15 @@ describe(
     const fullText = res.finalSegments.map((s) => s.rawText).join(' ');
     assert.ok(fullText.length > 20, `Expected non-empty Persian transcript, got: ${fullText}`);
 
-    // Verify monotonic event sequence numbers and word timestamps
+    // Verify monotonic event sequence numbers and honest segment-level timing
     for (let i = 1; i < events.length; i++) {
       assert.ok(events[i].seq > events[i - 1].seq);
     }
     const allWords = res.finalSegments.flatMap((s) => s.words);
-    assert.ok(allWords.length > 5, 'Expected real BPE word timestamps from Sherpa-ONNX');
-    for (let i = 0; i < allWords.length; i++) {
-      const w = allWords[i];
-      assert.ok(w.endSec >= w.startSec);
-      if (i > 0) {
-        assert.ok(w.startSec >= allWords[i - 1].startSec - 0.001);
-      }
+    assert.equal(allWords.length, 0, 'Token onsets without native durations must not become fabricated word spans');
+    for (const segment of res.finalSegments) {
+      assert.equal(segment.timestampGranularity, 'SEGMENT');
+      assert.deepEqual(segment.words, []);
     }
   });
 
