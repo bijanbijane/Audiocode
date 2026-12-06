@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildWordTimingsFromTokens, type LocalNeuralTranscriptionResult } from '../LocalSherpaNeuralEngine';
 import { buildTranscriptDocumentFromNeuralResult, SHAHAB_FA_LITE_MANIFEST } from '../ShahabModelManifest';
+import { buildStreamingWordsFromSherpaTokens } from '../NativeSherpaStreamingRecognizer';
 
 test('SHAHAB uses native CTC token durations for word ends instead of stretching the final word to the chunk boundary', () => {
   const words = buildWordTimingsFromTokens(
@@ -106,4 +107,47 @@ test('SHAHAB never invents per-word timestamps from a segment-only transcript', 
   assert.equal(transcript.rawText, 'سلام دنیا');
   assert.equal(transcript.timestampGranularity, 'SEGMENT');
   assert.deepEqual(transcript.tokens, []);
+});
+
+
+test('native streaming SHERPA does not infer word ends from token onsets alone', () => {
+  const base = {
+    segmentId: 'stream-segment',
+    tokens: ['▁سلام', '▁دنیا'],
+    timestamps: [0.1, 0.6],
+    windowStartSample16k: 16_000,
+    windowEndSample16k: 160_000,
+    sourceSampleRateHz: 16_000,
+  };
+
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens(base), []);
+  assert.deepEqual(
+    buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32, 0.28] }).map((word) => ({
+      word: word.word,
+      startSec: word.startSec,
+      endSec: word.endSec,
+    })),
+    [
+      { word: 'سلام', startSec: 1.1, endSec: 1.42 },
+      { word: 'دنیا', startSec: 1.6, endSec: 1.88 },
+    ],
+  );
+});
+
+test('native streaming SHERPA rejects incomplete, non-finite, non-monotonic, and out-of-window token spans', () => {
+  const base = {
+    segmentId: 'stream-segment',
+    tokens: ['▁سلام', '▁دنیا'],
+    timestamps: [0.1, 0.6],
+    durations: [0.32, 0.28],
+    windowStartSample16k: 16_000,
+    windowEndSample16k: 160_000,
+    sourceSampleRateHz: 16_000,
+  };
+
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: undefined }), []);
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32] }), []);
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32, Number.NaN] }), []);
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, timestamps: [0.6, 0.1] }), []);
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32, 9] }), []);
 });
