@@ -786,7 +786,7 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 {"timestampGranularity":"SEGMENT","timedTokenCount":0,"sampleRate":16000,"totalSourceSamples":231456,"audioDurationSec":14.466}
 ```
 
-نتیجهٔ معتبر: مسیر واقعی آفلاین Rizeh برای fixture شانزده‌کیلوهرتز با طول ۱۴٫۴۶۶ ثانیه، زمان‌بندی سطح قطعه تولید کرده و هیچ توکن مستقلِ زمان‌دار تحویل نداده است. بنابراین موفقیت inference به معنی پشتیبانی Word Timestamp نیست.
+نتیجهٔ معتبر: مسیر واقعی Native Sherpa ریزه برای fixture شانزده‌کیلوهرتز با طول ۱۴٫۴۶۶ ثانیه، زمان‌بندی سطح قطعه و صفر word span کامل با ابتدا/انتها تولید کرده است. این به معنی نبودن raw BPE token onset نیست؛ شواهد Phase-02 وجود onsetها را نشان می‌دهد، اما این مسیر duration متناظر و مرز پایان کلمه را تحویل نمی‌دهد. بنابراین موفقیت inference به معنی پشتیبانی Word Timestamp نیست.
 
 ### ۲۶.۲. شواهد CI روی commit فوق
 
