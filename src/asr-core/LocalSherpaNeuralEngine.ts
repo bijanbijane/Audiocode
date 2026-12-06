@@ -691,6 +691,7 @@ export function buildWordTimingsFromTokens(
   let currentWord = '';
   let currentStart = -1;
   let currentEnd = -1;
+  let previousTokenStart = -1;
 
   const flushCurrentWord = () => {
     if (!currentWord || currentStart < 0 || currentEnd <= currentStart) return;
@@ -720,11 +721,14 @@ export function buildWordTimingsFromTokens(
     if (
       !Number.isFinite(tokenStart) ||
       !Number.isFinite(tokenEnd) ||
+      tokenStart < previousTokenStart ||
       tokenStart >= chunkEndSec ||
-      tokenEnd <= chunkOffsetSec
+      tokenEnd <= tokenStart ||
+      tokenEnd > chunkEndSec
     ) {
       return [];
     }
+    previousTokenStart = tokenStart;
 
     const startsNewWord = rawToken.startsWith(' ') || rawToken.startsWith('▁');
     const cleanPiece = rawToken.replace(/^[\s▁]+/, '');
@@ -751,7 +755,11 @@ export function buildWordTimingsFromTokens(
 
   // Guard against malformed decoder output that would move backwards in the source timeline.
   for (let i = 1; i < words.length; i++) {
-    if (words[i].startSec < words[i - 1].startSec || words[i].endSec <= words[i].startSec) {
+    if (
+      words[i].startSec < words[i - 1].startSec ||
+      words[i].startSec < words[i - 1].endSec ||
+      words[i].endSec <= words[i].startSec
+    ) {
       return [];
     }
   }
