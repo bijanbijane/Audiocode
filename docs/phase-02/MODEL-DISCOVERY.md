@@ -44,7 +44,7 @@
 
 ## 3. Runtime Stack Discovery Summary (`faster-whisper` vs `whisper.cpp` vs `sherpa-onnx` vs `onnxruntime-web`)
 
-| Runtime | Language / Binary | License | Native Word Timestamps | Supported Model Families | Audition Native Companion Fit | Browser Web App Fit | Key Trade-off |
+| Runtime | Language / Binary | License | Native Timing Granularity (model-dependent) | Supported Model Families | Audition Native Companion Fit | Browser Web App Fit | Key Trade-off |
 | :--- | :--- | :---: | :--- | :--- | :---: | :---: | :--- |
 | **`sherpa-onnx` (`v2.0.2`)** | C++ / ONNX Runtime (`1.28.2`), zero Python | `Apache-2.0` | **Native token/word for NeMo CTC & TDT**; segment-only for Whisper | **NeMo FastConformer CTC/TDT, Whisper, Qwen3-ASR, SenseVoice, Moonshine, Silero VAD** | **BEST** (1 single ~26 MB native binary runs all architectures!) | WASM builds exist, or pair with `onnxruntime-web` | Whisper in `sherpa-onnx` lacks DTW word timestamps (must use CTC/TDT or external aligner). |
 | **`whisper.cpp`** | Pure C/C++ (GGML), AVX2/NEON/Metal | `MIT` | DTW (`-ml 1`) with ±100–300ms jitter | Whisper family ONLY | Strong for Whisper-only, **cannot run NeMo FastConformer** | `whisper.wasm` exists (large models exceed mobile RAM) | Cannot run `Shenava-Rizeh` / NeMo CTC; requires VAD to stop silence hallucinations. |
