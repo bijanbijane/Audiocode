@@ -54,7 +54,7 @@
 **Observed in source and reports:**
 
 - `src/ai-engine/PersianCtcForcedAligner.ts` contains a CTC Viterbi aligner that accepts frame-level log-probabilities.
-- `src/shahab/ShahabAlignmentEngine.ts` exposes a pluggable CTC log-probability provider and explicitly reports partial support when genuine acoustic evidence is unavailable.
+- `src/shahab/ShahabAlignmentEngine.ts` defines the `CtcLogProbEvidence` input contract and consumes genuine frame-level evidence when a caller supplies it; it does not implement a production evidence provider. The pinned Sherpa `ys_log_probs` field is token-level confidence data, not frame-level CTC evidence.
 - The active RNN-T Zipformer path is not a source of exact CTC frame-level log-probabilities.
 - Existing controlled synthetic tests verify algorithm behavior, but the repository reports no human-annotated Persian gold corpus for real-world boundary accuracy.
 - Existing Rizeh reports describe native token timing evidence, but that is not equivalent to a verified acoustic start/end boundary for every word.
