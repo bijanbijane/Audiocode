@@ -27,7 +27,7 @@
 ## 2. Verified Technical Reality Snapshot (`[OBSERVED]` / `[TESTED]` — 2026-11-20)
 
 - **5-Model Real CPU ASR Benchmark (`25 / 25` real `CC-BY-4.0` Google FLEURS `dev` WAVs, `277.33s` total, `rc=0`, strict offline proxy-blackhole):**
-  - **`Reza2kn/Shenava-Rizeh v1.0`** (`Apache-2.0`, `36.43 MiB`, INT8): **FA Norm CER `5.71%`** (`Raw 7.58%`), **`RTF 0.0360`** (`27.8×` RT), `Cold 2,128 ms`, `RSS 165.81 MiB`, native `WORD` timestamps. Selected for **`AVP_MODEL_LITE`** (Persian Fast).
+  - **`Reza2kn/Shenava-Rizeh v1.0`** (`Apache-2.0`, `36.43 MiB`, INT8): **FA Norm CER `5.71%`** (`Raw 7.58%`), **`RTF 0.0360`** (`27.8×` RT), `Cold 2,128 ms`, `RSS 165.81 MiB`, Native Sherpa token onsets only (no token durations/word ends; canonical result remains `SEGMENT`). Browser ONNX fallback can emit recognition-driven `WORD` spans, but real Rizeh Browser-WASM timing is unverified. Selected for **`AVP_MODEL_LITE`** (Persian Fast).
   - **`openai/whisper-large-v3-turbo-int8`** (`MIT`, `988.59 MiB`): **FA Norm CER `7.71%`** (`Raw 8.71%`), **EN Norm WER `5.83%`**, **`RTF 0.6121`** (`1.63×` RT), `Cold 7,519 ms`, `RSS 1,382.88 MiB`. Selected for **`AVP_MODEL_QUALITY`** (EN / Multilingual).
   - **`openai/whisper-base-fp32`** (`MIT`, `278.90 MiB`): FA CER `29.57%`, EN WER `12.56%`, `RTF 0.2372`, `RSS 526.31 MiB`.
   - **`openai/whisper-base-int8`** (`MIT`, `153.17 MiB`): FA CER **`44.57%`** (**`+15.00 pp` statistically significant Persian regression, `95% CI [+0.74, +34.22]`!**) — **REJECTED (`ADR-024`)**.
