@@ -17,8 +17,9 @@
  *    frames are NOT exact phoneme-level word onsets/offsets. Without a dedicated CTC/phoneme
  *    forced-aligner checkpoint on disk, exact word-level phoneme alignment is honestly reported
  *    as `ALIGNMENT_PARTIALLY_SUPPORTED` / `SEPARATE_ALIGNER_REQUIRED`.
- * 6. Real CTC Viterbi alignment (`runCtcViterbiBackend`) IS supported whenever true frame-level
- *    CTC log-probabilities are supplied via the pluggable `ShahabCtcLogProbProvider` interface.
+ * 6. Real CTC Viterbi alignment (`runCtcViterbiBackend`) can execute when callers supply true
+ *    frame-level CTC log-probabilities. This module defines the evidence contract but does not
+ *    implement a production evidence provider or adapt Sherpa token scores into frame scores.
  */
 
 import crypto from 'node:crypto';
