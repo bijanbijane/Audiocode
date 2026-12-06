@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildWordTimingsFromTokens } from '../LocalSherpaNeuralEngine';
+import { buildWordTimingsFromTokens, type LocalNeuralTranscriptionResult } from '../LocalSherpaNeuralEngine';
+import { buildTranscriptDocumentFromNeuralResult, SHAHAB_FA_LITE_MANIFEST } from '../ShahabModelManifest';
 
 test('SHAHAB uses native CTC token durations for word ends instead of stretching the final word to the chunk boundary', () => {
   const words = buildWordTimingsFromTokens(
@@ -40,10 +41,6 @@ test('SHAHAB refuses fabricated word timing when native CTC durations are absent
   assert.deepEqual(buildWordTimingsFromTokens(['▁سلام'], [Number.NaN], [0.2], 0, 10), []);
   assert.deepEqual(buildWordTimingsFromTokens(['▁سلام'], [0.1, 0.2], [0.2], 0, 10), []);
 });
-
-
-import { buildTranscriptDocumentFromNeuralResult, SHAHAB_FA_LITE_MANIFEST } from '../ShahabModelManifest';
-import type { LocalNeuralTranscriptionResult } from '../LocalSherpaNeuralEngine';
 
 test('SHAHAB lightweight server manifest selects the pinned Shenava-Rizeh INT8 artifacts', () => {
   assert.equal(SHAHAB_FA_LITE_MANIFEST.provenance.upstreamModelId, 'Reza2kn/Shenava-Rizeh');
