@@ -106,6 +106,8 @@ jobs:
           AVAPARDAZ_REQUIRE_REAL_SHAHAB_RIZEH: '1'
         run: bun run tsx --test src/asr-core/ShenavaRizehRealInference.test.ts
       - name: Run real native Sherpa streaming and canonical timeline verification
+        env:
+          AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING: '1'
         run: bun run tsx --test src/asr-core/__tests__/Phase1CB_1CC_StreamingAndTimeline.test.ts
       - name: Run real Browser-to-Companion inference using the default Rizeh profile
         run: bun run tsx --test src/host-bridge/companion/__tests__/CompanionStreamingAudioSource.test.ts
