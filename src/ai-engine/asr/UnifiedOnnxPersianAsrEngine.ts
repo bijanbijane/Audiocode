@@ -50,6 +50,7 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
   private encoderSession: OrtSessionLike | null = null;
   private decoderSession: OrtSessionLike | null = null;
   private ctcDecoder: PersianCtcPrefixBeamSearchDecoder | null = null;
+  private readonly ctcVocabularySize: number;
 
   // نگاشت معکوس Byte-Level BPE ویسپر برای دیکد صحیح بایت‌های UTF-8 فارسی
   private readonly whisperByteDecoderMap: Map<string, number>;
@@ -74,6 +75,7 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
     this.architecture = architecture;
     this.modelId = config.modelId;
     this.modelVersion = config.modelVersion;
+    this.ctcVocabularySize = config.ctcVocabulary?.length ?? 0;
     this.featureExtractor = new OnnxPersianAsrAndVadAdapter(
       config.modelId,
       config.modelVersion,
@@ -247,9 +249,33 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
       length: lengthTensor,
     });
 
-    const logProbsOutput = outputs['logprobs'] ?? Object.values(outputs)[0];
-    const [, outFrames, vocabSize] = logProbsOutput.dims;
-    const flatData = logProbsOutput.data as Float32Array;
+    const logProbsOutput = outputs['logprobs'];
+    if (!logProbsOutput) {
+      throw new Error('FASTCONFORMER_LOGPROBS_OUTPUT_MISSING');
+    }
+    if (logProbsOutput.type !== 'float32' || !(logProbsOutput.data instanceof Float32Array)) {
+      throw new Error('FASTCONFORMER_LOGPROBS_OUTPUT_INVALID_TYPE');
+    }
+    if (logProbsOutput.dims.length !== 3) {
+      throw new Error('FASTCONFORMER_LOGPROBS_OUTPUT_INVALID_SHAPE');
+    }
+    const [batchSize, outFrames, vocabSize] = logProbsOutput.dims;
+    if (
+      batchSize !== 1 ||
+      !Number.isSafeInteger(outFrames) ||
+      outFrames <= 0 ||
+      !Number.isSafeInteger(vocabSize) ||
+      vocabSize <= 0
+    ) {
+      throw new Error('FASTCONFORMER_LOGPROBS_OUTPUT_INVALID_SHAPE');
+    }
+    if (vocabSize !== this.ctcVocabularySize) {
+      throw new Error('FASTCONFORMER_LOGPROBS_VOCABULARY_SIZE_MISMATCH');
+    }
+    const flatData = logProbsOutput.data;
+    if (flatData.length !== batchSize * outFrames * vocabSize) {
+      throw new Error('FASTCONFORMER_LOGPROBS_OUTPUT_DATA_LENGTH_MISMATCH');
+    }
 
     const framesArray: Float32Array[] = new Array(outFrames);
     for (let t = 0; t < outFrames; t++) {
