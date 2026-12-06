@@ -45,8 +45,7 @@ const WAV_1 = path.join(process.cwd(), 'e2e', 'fixtures', 'shahab-fleurs-fa-ir-t
 const HAS_NATIVE_RELEASE_FIXTURES =
   fs.existsSync(path.join(SHERPA_RUNTIME_ROOT, 'bin', 'sherpa-onnx-offline')) &&
   fs.existsSync(path.join(SHERPA_RUNTIME_ROOT, 'lib')) &&
-  (fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.int8.onnx')) ||
-    fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.onnx'))) &&
+  fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.int8.onnx')) &&
   fs.existsSync(path.join(SHERPA_MODEL_DIR, 'tokens.txt')) &&
   fs.existsSync(WAV_1) &&
   fs.existsSync(path.join(process.cwd(), 'dist', 'index.html'));
