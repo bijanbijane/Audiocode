@@ -951,7 +951,10 @@ export class AvapardazProductionInstaller {
           fs.rmSync(selectedSourceModelDir, { recursive: true, force: true });
           fs.renameSync(stageModelDir, selectedSourceModelDir);
         }
-        selectedInstalledModelId = selectedSourceModelId;
+        selectedInstalledModelId =
+          existingRizehHealthy || candidateRizehValid
+            ? 'Reza2kn/Shenava-Rizeh'
+            : selectedSourceModelId;
 
         wizardSteps.push({
           stepNumber: 6,
@@ -962,7 +965,7 @@ export class AvapardazProductionInstaller {
             ? `مدل سالم ${selectedSourceModelId} شناسایی و بدون کپی مجدد حفظ شد.`
             : candidateRizehValid
               ? 'مدل پایه فارسی Shenava-Rizeh INT8 با بررسی SHA-256 نصب شد.'
-              : 'مدل جایگزین کیفیتی Shenava Koochik FP32 با بررسی SHA-256 نصب شد؛ Rizeh در صورت نیاز اولویت دارد.',
+              : 'مدل کیفیتی Shenava Koochik FP32 به‌صورت جداگانه نصب شد؛ برای آماده‌بودن پروفایل سبک، Shenava-Rizeh همچنان لازم است.',
         });
       } else {
         wizardSteps.push({
