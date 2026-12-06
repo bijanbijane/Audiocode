@@ -121,3 +121,29 @@
 - Changes must remain limited to SHAHAB and directly affected integration/tests/docs.
 - Preserve all existing model profiles until the lightweight default path is migrated and verified.
 - Recheck branch HEAD and repository state before each write; never force-push or rewrite history.
+
+
+## 9. Execution update — 2026-12-06
+
+**Implementation status:** Phase 0 findings recorded; first Phase 1 consistency fixes committed directly to `main`.
+
+### Changes committed
+
+- Added this roadmap and baseline record.
+- Changed `SHAHAB_FA_LITE_MANIFEST` from the 458,819,249-byte Koochik FP32 artifact to the approved Shenava-Rizeh INT8 artifact (38,183,269 bytes), using the pinned SHA-256 values already present in repository provenance.
+- Changed default Persian model routing to prefer Shenava-Rizeh; larger Koochik remains separately discoverable/selectable.
+- Corrected the public inference readiness fallback and server runtime status checks to identify the installed model by its upstream model ID, not the internal `shahab-fa-lite` alias.
+- Removed proportional splitting of segment-only transcript text into fabricated word-level timestamps. If acoustic word spans are absent, raw transcript text is preserved and the transcript remains segment-level with no invented word tokens.
+- Added regression coverage for the lightweight manifest identity/artifact hashes and segment-only timing behavior.
+
+### Verification after implementation
+
+- GitHub branch `main` advanced from `ed50b692f439f46f87e6377fc6b997001ed5a309` to `dbfd3d8a2563540bb457f070df9bd3b678f5bbf6`.
+- GitHub compare reports 8 commits ahead, 0 behind, across 5 changed files (the roadmap plus four source/test files).
+- GitHub Actions was triggered for the new HEAD, but the workflow stopped before executing tests: dependency installation failed at `bun install --frozen-lockfile`. Typecheck, build, and dependent test stages were skipped.
+- The same frozen-lockfile installation failure is present on the pre-change baseline commit `ed50b692f439f46f87e6377fc6b997001ed5a309`; therefore this is a pre-existing CI blocker, not evidence that the new changes pass or fail typechecking.
+- Real Shenava-Rizeh inference through the server route remains **UNVERIFIED**. Human-gold word-boundary accuracy remains **UNAVAILABLE**.
+
+### Next action
+
+Reproduce and diagnose the frozen Bun lockfile installation failure in an actual repository checkout, without changing dependency versions unnecessarily. Then run focused Shahab tests, typecheck, production build, and real-model inference. Only after these pass should the browser/native runtime integration be considered verified.
