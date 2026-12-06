@@ -49,6 +49,30 @@ test(
           'timestamp granularity must be explicit',
         );
         assert.ok(result.transcript.tokens.length > 0, 'word/token timing must include real timed tokens');
+
+        const { sampleRate, totalSourceSamples, tokens } = result.transcript;
+        assert.ok(Number.isInteger(sampleRate) && sampleRate > 0, 'timed transcript must declare a valid sample rate');
+        assert.ok(Number.isInteger(totalSourceSamples) && totalSourceSamples > 0, 'timed transcript must declare its source sample count');
+
+        let previousEndSample = 0;
+        for (const [index, token] of tokens.entries()) {
+          assert.equal(token.timestampGranularity, 'WORD', `token ${index} must carry native word granularity`);
+          assert.ok(Number.isInteger(token.startSample), `token ${index} start must be an integer sample index`);
+          assert.ok(Number.isInteger(token.endSample), `token ${index} end must be an integer sample index`);
+          assert.ok(token.startSample >= previousEndSample, `token ${index} must not overlap or move backwards`);
+          assert.ok(token.endSample > token.startSample, `token ${index} must have a positive acoustic span`);
+          assert.ok(token.endSample <= totalSourceSamples, `token ${index} must remain inside the source audio`);
+          assert.ok(Number.isFinite(token.startSec) && Number.isFinite(token.endSec), `token ${index} seconds must be finite`);
+          assert.ok(
+            Math.abs(token.startSec - token.startSample / sampleRate) <= 0.0001,
+            `token ${index} start seconds must match its canonical sample index`,
+          );
+          assert.ok(
+            Math.abs(token.endSec - token.endSample / sampleRate) <= 0.0001,
+            `token ${index} end seconds must match its canonical sample index`,
+          );
+          previousEndSample = token.endSample;
+        }
       }
 
       assert.equal(runtime.getRuntimeStatus().shahabLoaded, true);
