@@ -39,5 +39,5 @@ Every native inference invocation injects:
 Guaranteeing zero outbound DNS/HTTP egress during inference.
 
 ### D. Honest Timestamp Policy (Zero Fabrication)
-- `Reza2kn/Shenava-Rizeh` (NeMo FastConformer CTC): emits genuine token/word timestamps -> tagged `timestampGranularity: "WORD"`.
+- `Reza2kn/Shenava-Rizeh` through Native Sherpa (NeMo FastConformer CTC): emits token peak/onset timestamps only; it does not provide token durations or word end boundaries on this path, so the canonical result remains `timestampGranularity: "SEGMENT"` with `words: []`. The separate Browser ONNX fallback can derive recognition-driven `WORD` spans from frame logits, but real Rizeh Browser-WASM timing and human-gold accuracy remain unverified.
 - `Whisper` (`base` / `large-v3-turbo` via `sherpa-onnx-offline`): emits segment-level text without reliable native word timestamps -> tagged `timestampGranularity: "SEGMENT"` and `words: []` (never linearly interpolated or fabricated).
