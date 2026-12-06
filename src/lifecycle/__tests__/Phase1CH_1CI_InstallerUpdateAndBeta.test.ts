@@ -34,7 +34,7 @@ import {
 } from '../ProductionReleaseAndBetaEngine';
 
 const SHERPA_RUNTIME_ROOT = process.env.AVAPARDAZ_TEST_SHERPA_RUNTIME_DIR?.trim() ||
-  path.join(os.homedir(), '.avapardaz', 'runtime', 'sherpa-venv');
+  path.join(os.homedir(), '.avapardaz', 'runtime');
 const KOOCHIK_MODEL_DIR = process.env.AVAPARDAZ_TEST_SHERPA_MODEL_DIR?.trim() ||
   path.join(os.homedir(), '.avapardaz', 'models', 'shahab-koochik-v1.0-sherpa-onnx');
 const RIZEH_MODEL_DIR = path.join(os.homedir(), '.avapardaz', 'models', 'sherpa-onnx-nemo-ctc-fa-shenava-rizeh-v1.0-non-streaming-int8-2026-06-26');
