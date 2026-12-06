@@ -164,6 +164,71 @@ test('Browser Companion client streams a 48 kHz source through file-backed trans
   }
 });
 
+test('default SHAHAB Persian Companion route selects verified Shenava-Rizeh for streamed Browser audio', {
+  skip: (() => {
+    const probe = new RealLocalSherpaNeuralEngine();
+    const status = probe.getStatus();
+    return !status.available || !status.installedModels.some((model: InstalledLocalNeuralModel) =>
+      model.modelId === 'Reza2kn/Shenava-Rizeh' && model.integrityVerified,
+    );
+  })(),
+}, async () => {
+  const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-shahab-rizeh-e2e-streaming-'));
+  const fixturePath = path.join(process.cwd(), 'e2e', 'fixtures', 'shahab-fleurs-fa-ir-test.wav');
+  const fixture = await fs.promises.readFile(fixturePath);
+  assert.equal(fixture.toString('ascii', 0, 4), 'RIFF');
+  const channels = fixture.readUInt16LE(22);
+  const sampleRate = fixture.readUInt32LE(24);
+  const bitsPerSample = fixture.readUInt16LE(34);
+  const dataOffset = fixture.indexOf(Buffer.from('data')) + 8;
+  assert.equal(channels, 1);
+  assert.equal(sampleRate, 16_000);
+  assert.equal(bitsPerSample, 16);
+  const sampleCount = Math.floor((fixture.length - dataOffset) / 2);
+  const pcm = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) pcm[i] = fixture.readInt16LE(dataOffset + i * 2) / 32768;
+
+  const service = new LocalCompanionService({
+    neuralEngine: new RealLocalSherpaNeuralEngine(),
+    transferStagingDir: stagingDir,
+    maxTransferBytes: 512 * 1024 * 1024,
+    maxTotalStagingBytes: 1024 * 1024 * 1024,
+  });
+  const app = express();
+  app.use('/api/v2/companion', service.createExpressRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+
+  try {
+    const client = new CompanionWebClient(`http://127.0.0.1:${port}/api/v2/companion`);
+    let largestRead = 0;
+    const result = await client.transcribeAudioSource({
+      sampleRate,
+      totalSamples: pcm.length,
+      filename: 'shahab-fleurs-fa-ir-test.wav',
+      languageHint: 'fa',
+      readSourceRange: async (start, count) => {
+        largestRead = Math.max(largestRead, count);
+        return pcm.subarray(start, start + count);
+      },
+    });
+
+    assert.equal(result.modelId, 'Reza2kn/Shenava-Rizeh', 'default Persian routing must select the approved lightweight model');
+    assert.equal(result.offlineVerified, true);
+    assert.ok(result.rawText.trim().length > 0, 'real Rizeh inference must return transcript text');
+    assert.ok(result.durationSec > 0);
+    assert.ok(result.processingTimeMs > 0);
+    assert.ok(result.realTimeFactor > 0);
+    assert.equal(service.audioTransfers.getActiveSessionCount(), 0);
+    assert.ok(largestRead <= 16_384);
+    assert.ok(largestRead < pcm.length);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+});
+
 test('explicit SHAHAB Koochik quality-profile inference completes through streamed Browser-to-Companion upload', {
   skip: (() => {
     const probe = new RealLocalSherpaNeuralEngine();
