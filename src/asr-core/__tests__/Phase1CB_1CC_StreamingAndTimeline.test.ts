@@ -45,6 +45,10 @@ const MODEL_DIR = process.env.AVAPARDAZ_SHERPA_MODEL_DIR?.trim() || path.join(
 const WAV_0 = path.join(MODEL_DIR, 'test_wavs', '0.wav');
 const WAV_1 = path.join(MODEL_DIR, 'test_wavs', '1.wav');
 const HAS_NATIVE_SHERPA_FIXTURES = fs.existsSync(WAV_0) && fs.existsSync(WAV_1);
+const SKIP_NATIVE_SHERPA_TESTS = HAS_NATIVE_SHERPA_FIXTURES ||
+  process.env.AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING === '1'
+    ? false
+    : 'Native Sherpa model and pinned Persian WAVs are provisioned by the model setup workflow';
 
 function writeTempWavFile(options: {
   filePath: string;
@@ -122,7 +126,7 @@ function writeTempWavFile(options: {
 
 describe(
   'Phase 1C-B: NativeSherpaStreamingRecognizer Real End-to-End Verification',
-  { skip: HAS_NATIVE_SHERPA_FIXTURES ? false : 'Native Sherpa model and pinned Persian WAVs are provisioned by the model setup workflow' },
+  { skip: SKIP_NATIVE_SHERPA_TESTS },
   () => {
   it('1C-B-01: Recognizes real Persian speech (test_wavs/0.wav & 1.wav) via streaming chunks with PARTIAL and FINAL events and segment-only timing when native durations are unavailable', async () => {
     assert.ok(fs.existsSync(WAV_0), 'WAV_0 must exist');
@@ -236,7 +240,7 @@ describe(
 describe('Phase 1C-C: StreamingTranscriptAssembler & Canonical Timeline (TC-01..TC-20)', () => {
   it(
     'TC-01..TC-10: Integrates live NativeSherpaStreamingRecognizer events into CanonicalTranscriptSnapshot with provisional isolation, final immutability, and zero overlap duplication',
-    { skip: HAS_NATIVE_SHERPA_FIXTURES ? false : 'Native Sherpa model and pinned Persian WAVs are provisioned by the model setup workflow' },
+    { skip: SKIP_NATIVE_SHERPA_TESTS },
     async () => {
     const assembler = new StreamingTranscriptAssembler({
       sessionId: 'tc-live-01',
