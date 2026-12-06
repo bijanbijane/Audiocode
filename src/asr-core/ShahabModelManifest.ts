@@ -22,7 +22,7 @@ import {
   type LocalNeuralRuntimeStatus,
   type LocalNeuralTranscriptionResult,
 } from './LocalSherpaNeuralEngine';
-import { SHENAVA_RIZEH_MODEL_PROVENANCE } from './ShenavaRizehModelProvenance.mjs';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE } from './ShenavaRizehModelMetadata.mjs';
 import type {
   ShahabAsrEngine,
   ShahabAsrRuntimeMetrics,
