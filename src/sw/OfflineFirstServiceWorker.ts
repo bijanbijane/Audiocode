@@ -8,7 +8,7 @@
  * - Protects existing working caches against storage quota failures during update installation.
  */
 
-export const APP_SHELL_CACHE_VERSION = 'paudio-shell-v1.3.0';
+export const APP_SHELL_CACHE_VERSION = 'paudio-shell-v1.3.2';
 
 export const APP_SHELL_CRITICAL_ASSETS: readonly string[] = [
   '/',
@@ -16,6 +16,18 @@ export const APP_SHELL_CRITICAL_ASSETS: readonly string[] = [
   '/manifest.webmanifest',
   '/icon.svg',
   '/asr-stream-worklet.js',
+  '/fonts/vazirmatn-arabic-400-normal.woff2',
+  '/fonts/vazirmatn-arabic-500-normal.woff2',
+  '/fonts/vazirmatn-arabic-600-normal.woff2',
+  '/fonts/vazirmatn-arabic-700-normal.woff2',
+  '/fonts/vazirmatn-latin-400-normal.woff2',
+  '/fonts/vazirmatn-latin-500-normal.woff2',
+  '/fonts/vazirmatn-latin-600-normal.woff2',
+  '/fonts/vazirmatn-latin-700-normal.woff2',
+  '/fonts/jetbrains-mono-latin-400-normal.woff2',
+  '/fonts/jetbrains-mono-latin-500-normal.woff2',
+  '/fonts/jetbrains-mono-latin-600-normal.woff2',
+  '/fonts/jetbrains-mono-latin-700-normal.woff2',
 ];
 
 export interface LockSnapshotEntryLike {
@@ -72,9 +84,16 @@ export function shouldBypassShellInterception(
   requestHeaders?: Headers,
 ): boolean {
   if (
+    url.pathname.startsWith('/ort/') ||
     url.pathname.startsWith('/models/') ||
     url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/v1/')
+    url.pathname.startsWith('/v1/') ||
+    url.pathname.startsWith('/platform-api/') ||
+    url.pathname.startsWith('/@vite/') ||
+    url.pathname.startsWith('/@fs/') ||
+    url.pathname.startsWith('/@id/') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/')
   ) {
     return true;
   }
@@ -195,8 +214,14 @@ export function registerOfflineFirstServiceWorkerListeners(scope: SwGlobalScopeL
 
         try {
           const networkResponse = await fetch(request);
-          if (
+          const cacheControl = (networkResponse.headers.get('Cache-Control') ?? '').toLowerCase();
+          const isCacheableResponse =
             networkResponse.ok &&
+            networkResponse.status !== 206 &&
+            networkResponse.type !== 'opaque' &&
+            !cacheControl.includes('no-store');
+          if (
+            isCacheableResponse &&
             (url.origin === scope.location.origin || url.pathname.endsWith('.wasm'))
           ) {
             try {

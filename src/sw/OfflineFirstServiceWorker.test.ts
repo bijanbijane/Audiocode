@@ -104,3 +104,77 @@ test('ServiceWorker install/activate lifecycle caches critical shell assets and 
   assert.deepEqual(deletedCaches, ['paudio-shell-v1.0.0']);
   assert.equal(claimed, true);
 });
+
+test('shouldBypassShellInterception bypasses /ort/, /platform-api/, and Vite dev asset paths', () => {
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/ort/ort-wasm.wasm')), true);
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/platform-api/health')), true);
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/@vite/client')), true);
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/src/App.tsx')), true);
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/node_modules/vite/dist/client.mjs')), true);
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/fonts/vazirmatn-arabic-400-normal.woff2')), false);
+});
+
+test('ServiceWorker fetch handler skips caching responses with Cache-Control: no-store or HTTP 206', async () => {
+  const putKeys: string[] = [];
+  const listeners = new Map<string, (ev: unknown) => void>();
+
+  const fakeScope: SwGlobalScopeLike = {
+    location: { origin: 'https://studio.local' },
+    caches: {
+      open: async () => ({
+        addAll: async () => {},
+        match: async () => undefined,
+        put: async (req) => {
+          putKeys.push(typeof req === 'string' ? req : req.url);
+        },
+      }),
+      keys: async () => [],
+      delete: async () => true,
+    },
+    clients: { claim: async () => {} },
+    skipWaiting: async () => {},
+    addEventListener: ((type: string, fn: (ev: unknown) => void) => {
+      listeners.set(type, fn);
+    }) as SwGlobalScopeLike['addEventListener'],
+  };
+
+  registerOfflineFirstServiceWorkerListeners(fakeScope);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('no-store-asset')) {
+        return new Response('secret', {
+          status: 200,
+          headers: { 'Cache-Control': 'no-store' },
+        });
+      }
+      if (url.includes('partial-asset')) {
+        return new Response('partial', { status: 206 });
+      }
+      return new Response('public', { status: 200, headers: { 'Cache-Control': 'public, max-age=3600' } });
+    };
+
+    const invokeFetch = async (url: string) => {
+      let responded: Promise<Response> | null = null;
+      const ev: SwFetchEventLike = {
+        request: new Request(url),
+        respondWith: (p) => {
+          responded = p;
+        },
+      };
+      listeners.get('fetch')?.(ev);
+      assert.ok(responded);
+      return await responded;
+    };
+
+    await invokeFetch('https://studio.local/no-store-asset.js');
+    await invokeFetch('https://studio.local/partial-asset.js');
+    await invokeFetch('https://studio.local/cacheable-asset.js');
+
+    assert.deepEqual(putKeys, ['https://studio.local/cacheable-asset.js']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

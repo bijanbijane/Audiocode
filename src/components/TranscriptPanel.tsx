@@ -54,6 +54,8 @@ import {
 import type { WaveformSelectionState } from './AuditionTransportBar';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
 import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters';
+import type { AlignmentResult } from '../hamta/HamtaAlignmentEngine';
+import { AlignmentDiagnosticsPanel } from './shahab/AlignmentDiagnosticsPanel';
 
 type TranscriptLayer = 'display' | 'normalized' | 'original';
 
@@ -138,6 +140,7 @@ interface TranscriptPanelProps {
   onPunchInSpectralMatchSelectedWords?: (selectedTokenIds: string[]) => boolean | void;
   onOptimizeTrilingualAsr?: (mode: EnglishScriptRenderMode) => void;
   englishRenderMode?: EnglishScriptRenderMode;
+  hamtaAlignmentResult?: AlignmentResult | null;
   onOpenLinguisticsInspector?: () => void;
   onOpenExportModal?: () => void;
   focusPulseNonce?: number;
@@ -445,6 +448,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onRunForcedAlignment,
   prosodyAndChaptersReport,
   onApplyCustomLexicon,
+  hamtaAlignmentResult = null,
   onOpenLinguisticsInspector,
   onOpenExportModal,
   focusPulseNonce = 0,
@@ -1441,7 +1445,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-text)] cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-[var(--avp-warning)]" />
-              <span>{isFa ? 'هم‌ترازی با متن (Forced Align)' : 'Forced Align'}</span>
+              <span>{isFa ? 'هم‌ترازی همتا (HAMTA)' : 'HAMTA Forced Align'}</span>
             </button>
 
             <button
@@ -1514,7 +1518,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   htmlFor="input-forced-align-script"
                   className="font-semibold text-[var(--avp-text)]"
                 >
-                  {isFa ? 'هم‌ترازی متن دلخواه با صوت (Forced Align)' : 'Forced Text-to-Audio Alignment'}
+                  {isFa
+                    ? 'هم‌ترازی متن با صوت — موتور دوم همتا (HAMTA)'
+                    : 'HAMTA (Engine 2) — Forced Text-to-Audio Alignment'}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <label htmlFor="forced-align-track-select" className="sr-only">
@@ -1545,6 +1551,11 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 className="w-full rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] p-2.5 text-xs"
               />
               {forcedAlignError && <p className="text-[var(--avp-danger)]">{forcedAlignError}</p>}
+              <AlignmentDiagnosticsPanel
+                result={hamtaAlignmentResult}
+                locale={locale}
+                onSeekSec={onSeekSec}
+              />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -1558,7 +1569,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   data-testid="btn-apply-forced-align"
                   className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[28px]"
                 >
-                  {isFa ? 'اجرای هم‌ترازی' : 'Run Forced Align'}
+                  {isFa ? 'اجرای هم‌ترازی همتا (HAMTA)' : 'Run HAMTA Alignment'}
                 </button>
               </div>
             </form>
@@ -1756,7 +1767,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   onClick={openForcedAlignDrawer}
                   className="px-2.5 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text)] text-xs cursor-pointer"
                 >
-                  {isFa ? 'هم‌ترازی با متن دلخواه' : 'Forced Align'}
+                  {isFa ? 'هم‌ترازی همتا (HAMTA)' : 'HAMTA Forced Align'}
                 </button>
               )}
 
@@ -1795,6 +1806,15 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               )}
 
             </div>
+          )}
+
+          {hamtaAlignmentResult && (
+            <AlignmentDiagnosticsPanel
+              result={hamtaAlignmentResult}
+              locale={locale}
+              compact
+              onSeekSec={onSeekSec}
+            />
           )}
         </div>
       )}
@@ -1885,7 +1905,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 className="avp-btn avp-btn-outline min-h-[44px] sm:min-h-[32px]"
               >
                 <Sparkles className="w-3.5 h-3.5 text-[var(--avp-warning)]" strokeWidth={1.75} />
-                <span>{isFa ? 'هم‌ترازی متن دلخواه' : 'Forced Align'}</span>
+                <span>{isFa ? 'هم‌ترازی همتا (HAMTA)' : 'HAMTA Forced Align'}</span>
               </button>
 
               {onLoadAndTranscribeSamplePersianAudio && (

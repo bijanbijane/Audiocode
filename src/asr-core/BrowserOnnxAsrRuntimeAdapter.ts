@@ -239,6 +239,7 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
     const validation = await this.validateModel(descriptor);
     if (!validation.valid) {
       this.lastErrorCode = 'MODEL_INCOMPATIBLE';
+      this.modelManager?.markRuntimeReady(false);
       throw new AsrRuntimeError({
         code: 'MODEL_INCOMPATIBLE',
         message: `Model validation failed: ${validation.errors.join(' | ')}`,
@@ -283,6 +284,7 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
 
     if (!chunkedManifest) {
       this.lastErrorCode = 'MODEL_NOT_INSTALLED';
+      this.modelManager?.markRuntimeReady(false);
       throw new AsrRuntimeError({
         code: 'MODEL_NOT_INSTALLED',
         message: `No OPFS chunked installation or verified artifact found for ${descriptor.modelId}@${descriptor.modelVersion}.`,
@@ -295,6 +297,7 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
       descriptor.architecture !== 'WHISPER_SEQ2SEQ'
     ) {
       this.lastErrorCode = 'MODEL_INCOMPATIBLE';
+      this.modelManager?.markRuntimeReady(false);
       throw new AsrRuntimeError({
         code: 'MODEL_INCOMPATIBLE',
         message: `BrowserOnnxAsrRuntimeAdapter only supports FASTCONFORMER_CTC and WHISPER_SEQ2SEQ; received ${descriptor.architecture}.`,
@@ -330,7 +333,9 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
       this.inferenceVerified = false; // MUST pass real inference before claiming verified!
       this.lastErrorCode = null;
       this.recordStateMachineRuntimeInitialized(descriptor);
+      this.modelManager?.markRuntimeReady(true);
     } catch (err) {
+      this.modelManager?.markRuntimeReady(false);
       const mapped = this.mapError(err, loadJobId);
       this.lastErrorCode = mapped.code;
       throw mapped;
@@ -674,6 +679,7 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
     this.activeModelSha256 = null;
     this.inferenceVerified = false;
     this.runtimeInitialized = false;
+    this.modelManager?.markRuntimeReady(false);
   }
 
   private buildCanonicalWords(

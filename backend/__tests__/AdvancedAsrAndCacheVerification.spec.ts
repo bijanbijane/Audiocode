@@ -173,4 +173,59 @@ describe('Section 124: Advanced Persian ASR Core & Backend Cache Verification Su
     const removedCount = cache.invalidateByPrefix('manifest:whisper-fa:');
     expect(removedCount).toBe(1);
   });
+
+  it('5. WhisperPlusCtcTwoStageAligner preserves wordId correlation without shifting timestamps across OOV/unverbalized tokens', async () => {
+    const charVocab = new Map<string, number>([
+      ['<blk>', 0],
+      ['س', 1],
+      ['ل', 2],
+      ['ا', 3],
+      ['م', 4],
+    ]);
+
+    const mockOrt: OrtRuntimeProvider = {
+      createTensor: (type, data, dims) => ({ type, data, dims }) as OrtTensorLike,
+      createSession: async (): Promise<OrtSessionLike> => ({
+        run: async () => {
+          const T = 8;
+          const V = 5;
+          const logits = new Float32Array(T * V).fill(-10);
+          // Emit 'س ل ا م' cleanly over frames 2..5
+          const seq = [0, 0, 1, 2, 3, 4, 0, 0];
+          for (let t = 0; t < T; t++) {
+            logits[t * V + seq[t]] = 6.0;
+          }
+          return {
+            logits: { type: 'float32', dims: [1, T, V], data: logits },
+          };
+        },
+      }),
+    };
+
+    const aligner = new WhisperPlusCtcTwoStageAligner(mockOrt, charVocab, 0.02);
+    await aligner.loadCtcAlignerModel('ctc_mock', ['cpu']);
+
+    // Token 0 is pure punctuation/symbol, Token 1 is OOV latin word, Token 2 is 'سلام'
+    const alignedTokens = await aligner.reAlignWhisperSegments(new Float32Array(16000), [
+      {
+        segmentId: 'seg_mix',
+        startSec: 0,
+        endSec: 0.4,
+        rawTextFa: '— xyz سلام',
+        avgConfidence: 0.91,
+      },
+    ]);
+
+    expect(alignedTokens).toHaveLength(3);
+    expect(alignedTokens[0].alignmentPrecision).toBe('missing');
+    expect(alignedTokens[0].timingValid).toBe(false);
+    expect(alignedTokens[1].displayText).toBe('xyz');
+    expect(alignedTokens[1].alignmentPrecision).toBe('missing');
+    expect(alignedTokens[1].timingValid).toBe(false);
+    expect(alignedTokens[1].confidence).toBe(0);
+    expect(alignedTokens[2].displayText).toBe('سلام');
+    expect(alignedTokens[2].alignmentPrecision).toBe('ctc_frame_aligned');
+    expect(alignedTokens[2].timingValid).toBe(true);
+    expect(alignedTokens[2].range.end).toBeGreaterThan(alignedTokens[2].range.start);
+  });
 });

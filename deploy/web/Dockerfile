@@ -13,8 +13,9 @@ COPY public ./public
 RUN bun run build
 
 # The web tier serves only static assets. API paths are reverse-proxied by nginx.conf.
-FROM nginx:alpine AS web-runtime
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS web-runtime
 COPY deploy/web/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=web-build /workspace/dist /usr/share/nginx/html
+COPY --from=web-build --chown=nginx:nginx /workspace/dist /usr/share/nginx/html
+USER nginx
 
 EXPOSE 8080

@@ -61,24 +61,28 @@ export class SpeakerTurnBoundaryWordAligner {
       .sort((a, b) => a.range.start - b.range.start);
 
     const attributedTokens: SpeakerAttributedToken[] = tokens.map((tok) => {
-      const tokDur = Math.max(1, tok.range.end - tok.range.start);
+      const rawStart = Number.isFinite(tok.range.start) ? tok.range.start : 0;
+      const rawEnd = Number.isFinite(tok.range.end) ? Math.max(rawStart, tok.range.end) : rawStart;
+      const tokDur = Math.max(1, rawEnd - rawStart);
       const overlapBySpeaker = new Map<SpeakerId, number>();
       let explicitlyMarkedOverlap = false;
 
-      for (const seg of validSpeechSegments) {
-        if (seg.range.end <= tok.range.start) continue;
-        if (seg.range.start >= tok.range.end) break;
+      if (tok.timingValid !== false && rawEnd > rawStart) {
+        for (const seg of validSpeechSegments) {
+          if (seg.range.end <= rawStart) continue;
+          if (seg.range.start >= rawEnd) break;
 
-        const overlap =
-          Math.min(tok.range.end, seg.range.end) -
-          Math.max(tok.range.start, seg.range.start);
-        if (overlap > 0) {
-          overlapBySpeaker.set(
-            seg.speakerId,
-            (overlapBySpeaker.get(seg.speakerId) ?? 0) + overlap,
-          );
-          if (seg.classification === 'OVERLAPPING_SPEECH') {
-            explicitlyMarkedOverlap = true;
+          const overlap =
+            Math.min(rawEnd, seg.range.end) -
+            Math.max(rawStart, seg.range.start);
+          if (overlap > 0) {
+            overlapBySpeaker.set(
+              seg.speakerId,
+              (overlapBySpeaker.get(seg.speakerId) ?? 0) + overlap,
+            );
+            if (seg.classification === 'OVERLAPPING_SPEECH') {
+              explicitlyMarkedOverlap = true;
+            }
           }
         }
       }

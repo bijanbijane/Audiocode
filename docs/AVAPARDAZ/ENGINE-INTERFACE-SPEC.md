@@ -33,6 +33,7 @@ Existing modules to unify into this contract in `PHASE-02`:
 - `src/processing-engine/UnifiedProcessingContract.ts` (execution modes, capability states, cancellation, error taxonomy)
 - `src/lifecycle/ModelRepositoryContracts.ts` (OPFS/disk chunk manifest & SHA-256 verification)
 - `src/persian-linguistics/` (tokenization, ZWNJ/orthography, code-switching, punctuation/numbers)
+- `src/hamta/HamtaAlignmentEngine.ts` (Engine 2 — **HAMTA / همتا** word alignment & synchronization: `Audio → SHAHAB → Transcript → HAMTA → Word-level timestamps`)
 
 ---
 

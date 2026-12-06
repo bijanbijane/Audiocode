@@ -31,18 +31,28 @@ export class WhisperCrossAttentionDtwAligner {
     } = params;
 
     const N = tokens.length;
-    if (N === 0 || crossAttentionHeads.length === 0) return [];
+    if (
+      N === 0 ||
+      crossAttentionHeads.length === 0 ||
+      !Number.isFinite(totalEncoderFramesPerRow) ||
+      totalEncoderFramesPerRow <= 0 ||
+      !Number.isFinite(actualAudioSamples16k) ||
+      actualAudioSamples16k <= 0
+    ) {
+      return [];
+    }
 
     // 1. Compute valid encoder frames corresponding to actual audio (prevents DTW from stretching into 30s silence padding)
     const validFrames = Math.max(
       1,
-      Math.min(totalEncoderFramesPerRow, Math.ceil(actualAudioSamples16k / 320))
+      Math.min(totalEncoderFramesPerRow, Math.ceil(actualAudioSamples16k / 320)),
     );
+    const maxAudioSec = validFrames * this.ENCODER_FRAME_DURATION_SEC;
 
     // 2. Average across alignment heads and row-normalize (Z-Score)
     const meanWeights: Float32Array[] = Array.from(
       { length: N },
-      () => new Float32Array(validFrames)
+      () => new Float32Array(validFrames),
     );
     const numHeads = crossAttentionHeads.length;
 
@@ -53,10 +63,16 @@ export class WhisperCrossAttentionDtwAligner {
       let sum = 0;
       for (let j = 0; j < validFrames; j++) {
         let headAvg = 0;
+        let finiteHeads = 0;
         for (let h = 0; h < numHeads; h++) {
-          headAvg += crossAttentionHeads[h][srcOffset + j];
+          const headArr = crossAttentionHeads[h];
+          const raw = srcOffset + j < headArr.length ? headArr[srcOffset + j] : 0;
+          if (Number.isFinite(raw)) {
+            headAvg += raw;
+            finiteHeads++;
+          }
         }
-        const val = headAvg / numHeads;
+        const val = finiteHeads > 0 ? headAvg / finiteHeads : 0;
         row[j] = val;
         sum += val;
       }
@@ -76,18 +92,18 @@ export class WhisperCrossAttentionDtwAligner {
 
     // 3. Apply 1D Median Filter along time axis to suppress transient attention spikes
     const smoothedWeights = meanWeights.map((row) =>
-      this.apply1DMedianFilter(row, medianFilterWidth)
+      this.apply1DMedianFilter(row, Math.max(1, medianFilterWidth)),
     );
 
     // 4. Run Dynamic Time Warping (DTW) to find monotonic path from (0, 0) to (N-1, validFrames-1)
     const INF = 1e18;
     const dp: Float64Array[] = Array.from({ length: N + 1 }, () =>
-      new Float64Array(validFrames + 1).fill(INF)
+      new Float64Array(validFrames + 1).fill(INF),
     );
     // 1: diagonal (i-1, j-1), 2: up (i-1, j), 3: left (i, j-1)
     const trace: Uint8Array[] = Array.from(
       { length: N + 1 },
-      () => new Uint8Array(validFrames + 1)
+      () => new Uint8Array(validFrames + 1),
     );
 
     dp[0][0] = 0;
@@ -142,20 +158,27 @@ export class WhisperCrossAttentionDtwAligner {
     let wordEndFrame = 0;
     let probSum = 0;
     let pieceCount = 0;
+    let prevWordEndSec = 0;
 
     const flushWord = () => {
       const clean = currentWordStr.trim();
       if (clean.length > 0 && pieceCount > 0) {
-        const startSec = wordStartFrame * this.ENCODER_FRAME_DURATION_SEC;
-        const endSec = Math.max(
-          wordEndFrame * this.ENCODER_FRAME_DURATION_SEC,
-          startSec + 0.04
+        const rawStartSec = Math.min(maxAudioSec, wordStartFrame * this.ENCODER_FRAME_DURATION_SEC);
+        const startSec = Math.max(prevWordEndSec, rawStartSec);
+        const rawEndSec = Math.min(
+          maxAudioSec,
+          Math.max(wordEndFrame * this.ENCODER_FRAME_DURATION_SEC, startSec + this.ENCODER_FRAME_DURATION_SEC),
         );
+        const endSec = Math.max(startSec, rawEndSec);
+        prevWordEndSec = endSec;
+        const safeProb = probSum / pieceCount;
         words.push({
           word: clean,
           relativeStartSec: Number(startSec.toFixed(3)),
           relativeEndSec: Number(endSec.toFixed(3)),
-          probability: Number((probSum / pieceCount).toFixed(3)),
+          probability: Number(
+            (Number.isFinite(safeProb) ? Math.max(0, Math.min(1, safeProb)) : 0).toFixed(3),
+          ),
         });
       }
       currentWordStr = '';
@@ -171,13 +194,13 @@ export class WhisperCrossAttentionDtwAligner {
         flushWord();
       }
 
-      const sF = tokenStartFrame[i] < validFrames ? tokenStartFrame[i] : 0;
-      const eF = tokenEndFrame[i] > sF ? tokenEndFrame[i] : sF + 1;
+      const sF = tokenStartFrame[i] < validFrames ? tokenStartFrame[i] : Math.min(validFrames - 1, Math.round(prevWordEndSec / this.ENCODER_FRAME_DURATION_SEC));
+      const eF = tokenEndFrame[i] > sF ? tokenEndFrame[i] : Math.min(validFrames, sF + 1);
 
       currentWordStr += piece;
       if (sF < wordStartFrame) wordStartFrame = sF;
       if (eF > wordEndFrame) wordEndFrame = eF;
-      probSum += tokens[i].probability;
+      probSum += Number.isFinite(tokens[i].probability) ? tokens[i].probability : 0;
       pieceCount++;
     }
     flushWord();

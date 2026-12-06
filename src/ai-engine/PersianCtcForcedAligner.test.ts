@@ -110,3 +110,39 @@ test('PersianCtcForcedAligner handles empty audio frames or empty words cleanly'
     [],
   );
 });
+
+test('PersianCtcForcedAligner tolerates ZWNJ + Arabic Yeh/Kaf and never fabricates 0.5 confidence on OOV words', () => {
+  // Vocab only has Persian ی (1), ک (2), م (3), ن (4)
+  const vocab = new Map<string, number>([
+    ['ی', 1],
+    ['ک', 2],
+    ['م', 3],
+    ['ن', 4],
+  ]);
+  const emissionPlan = [0, 3, 1, 2, 4, 1, 3, 0, 0, 0];
+  const logProbs = emissionPlan.map((id) => makeFrameLogProbs(5, id));
+
+  // 'می‌كنيم' mixes ZWNJ + Arabic Kaf ('ك') + Arabic Yeh ('ي')
+  // 'OOV?' contains characters completely missing from vocab
+  const res = PersianCtcForcedAligner.alignPersianWordsAndCharacters(
+    logProbs,
+    vocab,
+    [
+      { id: 'w_zwnj', text: 'می‌كنيم' },
+      { id: 'w_oov', text: 'zzz' },
+    ],
+    0.02,
+  );
+
+  assert.equal(res.words.length, 2);
+  assert.equal(res.words[0].wordText, 'می‌كنيم');
+  assert.equal(res.words[0].aligned, true);
+  assert.ok(res.words[0].acousticConfidence > 0.8);
+
+  assert.equal(res.words[1].wordText, 'zzz');
+  assert.equal(res.words[1].aligned, false);
+  assert.equal(res.words[1].alignmentStatus, 'UNALIGNED');
+  assert.equal(res.words[1].acousticConfidence, 0);
+  assert.deepEqual(res.words[1].oovCharacters, ['z', 'z', 'z']);
+  assert.ok(res.unalignedWordIds.includes('w_oov'));
+});

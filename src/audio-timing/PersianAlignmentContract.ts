@@ -162,9 +162,12 @@ export function runPersianForcedAlignmentContract(params: {
       const matched = byId.get(word.id);
       if (
         matched &&
+        matched.aligned &&
+        matched.alignmentStatus !== 'UNALIGNED' &&
         !meta.ambiguousMapping &&
         Number.isFinite(matched.alignedRange?.start) &&
-        Number.isFinite(matched.alignedRange?.end)
+        Number.isFinite(matched.alignedRange?.end) &&
+        matched.alignedRange.end > matched.alignedRange.start
       ) {
         const relStart = flicksToSourceSampleExact(matched.alignedRange.start, sourceSampleRate);
         const relEnd = flicksToSourceSampleExact(matched.alignedRange.end, sourceSampleRate);

@@ -48,7 +48,14 @@ export const StudioRootBootstrapper: React.FC<StudioRootBootstrapperProps> = ({
   useEffect(() => {
     async function bootstrapEnvironment() {
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js').catch(() => {});
+        if (import.meta.env.DEV) {
+          navigator.serviceWorker
+            .getRegistrations()
+            .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+            .catch(() => {});
+        } else {
+          navigator.serviceWorker.register('/sw.js').catch(() => {});
+        }
       }
 
       if (navigator.storage && navigator.storage.persist) {

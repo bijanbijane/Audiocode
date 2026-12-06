@@ -13,8 +13,8 @@ export interface CoarseWhisperSegment {
 }
 
 /**
- * Section 119: Two-Stage Whisper + CTC Forced Re-Alignment Pipeline
- * Combines Whisper's conversational Persian transcription accuracy with 20ms CTC Viterbi phoneme-level alignment,
+ * HAMTA Two-Stage Whisper + CTC Forced Re-Alignment Pipeline (Section 119)
+ * Combines conversational Persian ASR transcript output with 20ms CTC Viterbi phoneme-level alignment,
  * including automatic number verbalization (e.g., ۱۴۰۵ -> هزار و چهارصد و پنج) prior to acoustic alignment.
  */
 export class WhisperPlusCtcTwoStageAligner {
@@ -42,7 +42,9 @@ export class WhisperPlusCtcTwoStageAligner {
   }
 
   /**
-   * Re-align coarse Whisper segments onto 16kHz audio using CTC Viterbi Forced Alignment
+   * Re-align coarse Whisper segments onto 16kHz audio using CTC Viterbi Forced Alignment.
+   * Uses explicit wordId correlation (never positional indexing) and refuses to fabricate
+   * segment-wide spans when sub-words fail alignment.
    */
   public async reAlignWhisperSegments(
     pcm16kMono: Float32Array,
@@ -128,14 +130,20 @@ export class WhisperPlusCtcTwoStageAligner {
         sliceOffsetFlicks,
       );
 
-      // 4. Aggregate expanded subword spans back onto the parent Whisper tokens
+      // 4. Aggregate expanded subword spans back onto the parent Whisper tokens using explicit wordId lookup
+      const subWordById = new Map(verbalizedWordsForViterbi.map((item) => [item.id, item]));
       const groupedByParent = new Map<
         number,
         { start: number; end: number; confSum: number; count: number }
       >();
 
-      alignedSubWords.forEach((aw, idx) => {
-        const pIdx = verbalizedWordsForViterbi[idx].parentWordIdx;
+      for (const aw of alignedSubWords) {
+        if (!aw.aligned || aw.alignmentStatus === 'UNALIGNED') {
+          continue;
+        }
+        const meta = subWordById.get(aw.wordId);
+        if (!meta) continue;
+        const pIdx = meta.parentWordIdx;
         const prev = groupedByParent.get(pIdx);
         if (!prev) {
           groupedByParent.set(pIdx, {
@@ -150,28 +158,46 @@ export class WhisperPlusCtcTwoStageAligner {
           prev.confSum += aw.acousticConfidence;
           prev.count++;
         }
-      });
+      }
 
-      const rawAlignedForNorm = originalDisplayWords.map((origText, wIdx) => {
+      // 5. Build chronological three-layer tokens without fabricating segment-wide timestamps for unaligned words
+      let lastCursorFlicks = TimeMath.secondsToFlicks(Math.max(0, seg.startSec));
+      for (let wIdx = 0; wIdx < originalDisplayWords.length; wIdx++) {
+        const origText = originalDisplayWords[wIdx];
         const grp = groupedByParent.get(wIdx);
-        return {
-          id: `${seg.segmentId}_aligned_${wIdx}`,
-          text: origText,
-          range: grp
-            ? { start: grp.start, end: grp.end }
-            : {
-                start: TimeMath.secondsToFlicks(seg.startSec),
-                end: TimeMath.secondsToFlicks(seg.endSec),
-              },
-          confidence: grp
-            ? Number((grp.confSum / grp.count).toFixed(2))
-            : seg.avgConfidence,
-        };
-      });
-
-      allAlignedTokens.push(
-        ...PersianTextNormalizer.buildThreeLayerTranscript(rawAlignedForNorm),
-      );
+        if (grp && grp.end > grp.start) {
+          const monotonicStart = Math.max(lastCursorFlicks, grp.start);
+          const monotonicEnd = Math.max(monotonicStart, grp.end);
+          lastCursorFlicks = monotonicEnd;
+          allAlignedTokens.push(
+            PersianTextNormalizer.createToken({
+              tokenId: `${seg.segmentId}_aligned_${wIdx}`,
+              trackId: 'track-1',
+              originalText: origText,
+              startFlicks: monotonicStart,
+              endFlicks: monotonicEnd,
+              confidence: Number((grp.confSum / grp.count).toFixed(2)),
+              alignmentPrecision: 'ctc_frame_aligned',
+              timingValid: monotonicEnd > monotonicStart,
+            }),
+          );
+        } else {
+          // Honest unaligned token: preserve verbatim order & mark timingValid = false instead of
+          // assigning seg.startSec..seg.endSec and seg.avgConfidence across unrelated words.
+          allAlignedTokens.push(
+            PersianTextNormalizer.createToken({
+              tokenId: `${seg.segmentId}_aligned_${wIdx}`,
+              trackId: 'track-1',
+              originalText: origText,
+              startFlicks: lastCursorFlicks,
+              endFlicks: lastCursorFlicks,
+              confidence: 0,
+              alignmentPrecision: 'missing',
+              timingValid: false,
+            }),
+          );
+        }
+      }
     }
 
     return allAlignedTokens;
@@ -189,8 +215,17 @@ export class WhisperPlusCtcTwoStageAligner {
 
     const outputs = await this.ctcAcousticSession.run({ input_values: inputTensor });
     const logitsTensor = outputs['logits'] ?? Object.values(outputs)[0];
+    if (!logitsTensor || !logitsTensor.dims || logitsTensor.dims.length < 3) {
+      return [];
+    }
     const [, numFrames, vocabSize] = logitsTensor.dims;
+    if (!Number.isFinite(numFrames) || numFrames <= 0 || !Number.isFinite(vocabSize) || vocabSize <= 0) {
+      return [];
+    }
     const rawLogits = logitsTensor.data as Float32Array;
+    if (!rawLogits || rawLogits.length < numFrames * vocabSize) {
+      return [];
+    }
 
     const logProbs: Float32Array[] = new Array(numFrames);
     for (let t = 0; t < numFrames; t++) {
@@ -199,15 +234,23 @@ export class WhisperPlusCtcTwoStageAligner {
 
       let maxL = -Infinity;
       for (let v = 0; v < vocabSize; v++) {
-        if (rawLogits[offset + v] > maxL) maxL = rawLogits[offset + v];
+        const val = rawLogits[offset + v];
+        if (Number.isFinite(val) && val > maxL) maxL = val;
+      }
+      if (!Number.isFinite(maxL)) {
+        frame.fill(-20);
+        logProbs[t] = frame;
+        continue;
       }
       let sumExp = 0;
       for (let v = 0; v < vocabSize; v++) {
-        sumExp += Math.exp(rawLogits[offset + v] - maxL);
+        const val = rawLogits[offset + v];
+        sumExp += Number.isFinite(val) ? Math.exp(val - maxL) : 0;
       }
-      const logZ = maxL + Math.log(sumExp);
+      const logZ = maxL + Math.log(Math.max(sumExp, 1e-12));
       for (let v = 0; v < vocabSize; v++) {
-        frame[v] = rawLogits[offset + v] - logZ;
+        const val = rawLogits[offset + v];
+        frame[v] = Number.isFinite(val) ? Math.max(-30, Math.min(0, val - logZ)) : -30;
       }
       logProbs[t] = frame;
     }

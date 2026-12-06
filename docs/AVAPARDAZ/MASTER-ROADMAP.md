@@ -12,7 +12,7 @@
 
 Build one central speech recognition engine — **`AVAPARDAZ ASR CORE`** — serving two independent products across diverse user devices:
 
-- **Priority `P0` — Central ASR Engine (`AVAPARDAZ ASR CORE`):** Platform-independent contracts, bounded memory-safe audio pipeline, adaptive hardware/model selection, shared Persian/English linguistic processing, model lifecycle, and error/resource governance.
+- **Priority `P0` — Central Speech & Alignment Core (`AVAPARDAZ ASR CORE` + `HAMTA`):** Platform-independent contracts splitting **Engine 1 — SHAHAB (ASR)** and **Engine 2 — HAMTA (`همتا`, Word-Level Alignment & Synchronization: `Audio → SHAHAB → Transcript → HAMTA → Word-level timestamps`)**, bounded memory-safe audio pipeline, shared Persian/English linguistic processing, model lifecycle, and error/resource governance.
 - **Priority `P1` — Product A: Adobe Audition Plugin (Primary Commercial Product):** Integrated Adobe Audition CEP Panel (`HTML5/TS` + `ExtendScript`) backed by a standalone Local Companion running Native CPU inference over loopback HMAC IPC. Works independently without the Web App open.
 - **Priority `P2` — Product B: Web Application Client (Second Product):** React/TypeScript Studio UI consuming the exact same engine contracts and model catalog, running locally in a Browser Web Worker via `onnxruntime-web` (WASM CPU / SIMD) + OPFS offline storage — with **zero dependency on Native Companion**.
 

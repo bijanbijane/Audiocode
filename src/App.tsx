@@ -16,6 +16,10 @@ import {
   WorkspaceTab,
 } from './components/HeaderNav';
 import type { AsrInlineFeedbackState } from './components/TranscriptPanel';
+import {
+  HamtaAlignmentEngine,
+  type AlignmentResult,
+} from './hamta/HamtaAlignmentEngine';
 import type { EditorialInspectorFocus } from './components/UnifiedEditorialInspector';
 import type { AuditionDockTabId } from './components/AuditionSideDock';
 import { AuditionTransportBar, WaveformSelectionState } from './components/AuditionTransportBar';
@@ -491,6 +495,11 @@ export default function App() {
   );
   const cloudAsrConfigured = false;
   const [activeFailure, setActiveFailure] = useState<UserFacingFailureModel | null>(null);
+  const hamtaEngineRef = useRef<HamtaAlignmentEngine | null>(null);
+  if (!hamtaEngineRef.current) {
+    hamtaEngineRef.current = new HamtaAlignmentEngine();
+  }
+  const [hamtaAlignmentResult, setHamtaAlignmentResult] = useState<AlignmentResult | null>(null);
 
   const transportRef = useRef<StudioAudioTransport | null>(null);
   const projectResourceLeaseRef = useRef<ProjectResourceLeaseSlot>(new ProjectResourceLeaseSlot());
@@ -2729,6 +2738,31 @@ export default function App() {
     }
     const { asset, pcm } = resolved;
 
+    const hamtaResult = hamtaEngineRef.current!.submitAlignment({
+      audioId: asset.id,
+      audioSamples: pcm,
+      sampleRateHz: project.sampleRate,
+      originalSampleRateHz: asset.nativeSampleRate,
+      transcriptText: customPersianScript,
+      transcriptRevisionId: `ui_align_${Date.now()}`,
+      transcriptLayer: tokens.length > 0 ? 'USER_CORRECTED' : 'INDEPENDENT_SCRIPT',
+      transcriptOrigin: tokens.length > 0 ? 'USER_CORRECTED' : 'INDEPENDENT_SCRIPT',
+    });
+    setHamtaAlignmentResult(hamtaResult);
+
+    if (hamtaResult.mismatchSuspected || hamtaResult.coverage.alignedSegmentCount === 0) {
+      const reasonText =
+        hamtaResult.mismatchReasons[0] ??
+        'موتور همتا (HAMTA) فعالیت گفتاری مطابقی در فایل صوتی تشخیص نداد.';
+      setAsrInlineFeedback({
+        kind: 'NO_SPEECH',
+        titleFa: 'هم‌ترازی همتا (HAMTA): عدم تطابق صوت و متن',
+        messageFa: reasonText,
+      });
+      setStatusNotice(`همتا (HAMTA): ${reasonText}`);
+      return;
+    }
+
     const beforeTokensSnapshot = cloneTokens(tokens);
     const beforeRecsSnapshot = cloneRecommendations(recommendations);
 
@@ -2753,7 +2787,7 @@ export default function App() {
     historyRef.current.commitTransaction({
       coalescingKey: '',
       type: 'dsp-parameter-change',
-      description: `هم‌ترازی اجباری (${aligned.tokens.length} واژه فارسی)`,
+      description: `هم‌ترازی همتا HAMTA (${aligned.tokens.length} واژه)`,
       beforeTracks: tracks,
       afterTracks: tracks,
       beforeTokens: beforeTokensSnapshot,
@@ -2765,21 +2799,24 @@ export default function App() {
     setTokens(mergedTokens);
     syncWorkflowTranscript(
       mergedTokens,
-      `هم‌ترازی اجباری (${aligned.tokens.length} واژه فارسی)`,
+      `هم‌ترازی همتا HAMTA (${aligned.tokens.length} واژه)`,
       { establishRawIfEmpty: true },
     );
     setRecommendations(mergedRecs);
     setSelectedRecId(mergedRecs[0]?.id ?? null);
     setActiveFailure(null);
+    const hamtaSummaryNotice =
+      hamtaResult.confidenceSummary?.summaryNoticeFa ??
+      'لنگرگذاری قطعه گفتار توسط همتا (HAMTA) انجام شد.';
     setAsrInlineFeedback({
       kind: 'SUCCESS',
-      titleFa: 'هم‌ترازی آوایی متن با صوت انجام شد',
-      messageFa: `${aligned.tokens.length} واژه فارسی با دره‌های انرژی و نقاط عبور از صفر موج صوت هم‌تراز شدند.`,
+      titleFa: 'هم‌ترازی متن با صوت — همتا (HAMTA)',
+      messageFa: `${hamtaSummaryNotice} (${aligned.tokens.length} واژه برای ناوبری در ویرایشگر چیدمان شدند؛ دقت واجی واژگان نیازمند مدل CTC است).`,
     });
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((v) => v + 1);
     setStatusNotice(
-      `هم‌ترازی اجباری (Forced Alignment) انجام شد: ${aligned.tokens.length} واژه فارسی به مرزهای آوایی موج صوت اسنپ شد.`,
+      `همتا (HAMTA): ${hamtaResult.coverage.alignedSegmentCount} قطعه گفتاری لنگرگذاری شد و ${aligned.tokens.length} نشانگر ناوبری واژه (تقریبی) آماده است.`,
     );
   };
 
@@ -3470,11 +3507,24 @@ export default function App() {
 
         setTokens(nextTokens);
         syncWorkflowTranscript(nextTokens, `رونویسی شهاب روی نمونه صوتی فارسی (${response.transcript.modelId})`);
+        if (nextTokens.length > 0) {
+          const sampleHamta = hamtaEngineRef.current!.submitAlignment({
+            audioId: primaryAsset.id,
+            audioSamples: samplePcm,
+            sampleRateHz: loaded.sampleRate,
+            originalSampleRateHz: primaryAsset.nativeSampleRate,
+            transcriptText: nextTokens.map((t) => t.displayText).join(' '),
+            transcriptRevisionId: `shahab_sample_${Date.now()}`,
+            transcriptLayer: 'VERBATIM',
+            transcriptOrigin: 'SHAHAB_ASR',
+          });
+          setHamtaAlignmentResult(sampleHamta);
+        }
         workflowRef.current?.setAsrState({
           state: nextTokens.length > 0 ? 'TRANSCRIPTION_COMPLETED' : 'NO_SPEECH_DETECTED',
           modelId: response.transcript.modelId,
           modelVersion: response.transcript.modelVersion,
-          message: `رونویسی شهاب انجام شد (${nextTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`,
+          message: `رونویسی شهاب و بررسی هم‌ترازی همتا انجام شد (${nextTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`,
         });
         setStatusNotice(
           `رونویسی موتور شهاب کامل شد (${nextTokens.length} واژه | ${response.transcript.modelId} | RTF=${response.metrics.realTimeFactor})`,
@@ -3554,6 +3604,19 @@ export default function App() {
         const nextTokens = outcome.tokens;
         setTokens(nextTokens);
         syncWorkflowTranscript(nextTokens, `رونویسی محلی روی نمونه فارسی (${outcome.result.modelId})`);
+        if (nextTokens.length > 0) {
+          const sampleHamta = hamtaEngineRef.current!.submitAlignment({
+            audioId: primaryAsset.id,
+            audioSamples: samplePcm,
+            sampleRateHz: loaded.sampleRate,
+            originalSampleRateHz: primaryAsset.nativeSampleRate,
+            transcriptText: nextTokens.map((t) => t.displayText).join(' '),
+            transcriptRevisionId: `shahab_local_${Date.now()}`,
+            transcriptLayer: 'VERBATIM',
+            transcriptOrigin: 'SHAHAB_ASR',
+          });
+          setHamtaAlignmentResult(sampleHamta);
+        }
         workflowRef.current?.setAsrState({
           state: nextTokens.length > 0 ? 'TRANSCRIPTION_COMPLETED' : 'NO_SPEECH_DETECTED',
           modelId: outcome.result.modelId,
@@ -5921,6 +5984,7 @@ export default function App() {
                   onPunchInSpectralMatchSelectedWords: handlePunchInSpectralMatchSelectedWords,
                   onOptimizeTrilingualAsr: handleOptimizeTrilingualAsr,
                   englishRenderMode,
+                  hamtaAlignmentResult,
                   focusPulseNonce: transcriptFocusNonce,
                 }}
                 sideDockProps={{

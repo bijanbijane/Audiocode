@@ -17,37 +17,37 @@ AVAPARDAZ is designed for this workflow:
 ```text
 Audio source
     → audio ingestion and normalization
-    → local speech recognition
-    → timestamped transcript
-    → speech analysis and edit proposals
+    → Engine 01: SHAHAB (شهاب) local speech recognition (ASR)
+    → transcript (or user-corrected / independent script)
+    → Engine 02: HAMTA (همتا) word-level alignment & audio/text sync
+    → speech analysis and edit proposals (Smart Speech Editing / EDL)
     → human review / approval
-    → sample-accurate audio rendering
+    → sample-accurate audio rendering (Precision Audio Renderer)
     → transcript and audio export
 ```
 
-The project is more than an ASR wrapper. It combines three logical engines behind shared audio and workflow contracts:
+The project combines distinct specialized engines behind shared audio and workflow contracts:
 
-### Engine 01 — SHAHAB (ASR)
+### Engine 01 — SHAHAB (شهاب — ASR)
 
 - Recognizes Persian speech, with English support in the wider model/runtime plan.
-- Produces transcript text and timing information.
+- Processes audio, generates raw/verbatim transcript text, and provides recognition metadata.
 - Uses local CPU inference in the supported Native Companion path.
 - Must distinguish runtime availability, model files, integrity verification, model loading, real inference, and benchmark-verified transcription. A manifest alone is not proof that a model can run.
 - Must not fabricate words, timestamps, confidence values, or successful model readiness.
 
-### Engine 02 — Smart Speech Editing
+### Engine 02 — HAMTA (همتا — Word-Level Alignment & Synchronization)
 
-- Analyzes speech for candidate pauses, repetitions, disfluencies, and other editing opportunities.
-- Produces reviewable edit decisions (EDL) rather than silently applying destructive changes.
-- Keeps human approval between suggested edits and final rendering.
+- Aligns SHAHAB transcripts—as well as user-corrected or independently supplied scripts—against audio positions (`Audio → SHAHAB → Transcript → HAMTA → Word-level timestamps`).
+- Computes integer sample/flick word start & end timestamps when phoneme/CTC evidence is available, evaluates alignment confidence/uncertainty honestly, flags missing/OOV/mismatched spans, and supports Persian orthography (`ZWNJ` compounds, Yeh/Kaf, punctuation, numerals).
+- Remains strictly decoupled from SHAHAB ASR and never fabricates uniform/proportional word timestamps when acoustic word evidence is absent.
 
-### Engine 03 — Precision Audio Renderer
+### Downstream Editorial & DSP Engines
 
-- Applies approved edit decisions using integer sample positions.
-- Is designed to preserve channel behavior and produce deterministic audio output such as WAV.
-- Keeps edit analysis separate from the rendering step.
+- **Smart Speech Editing:** Analyzes speech for candidate pauses, repetitions, disfluencies, and other editing opportunities; produces reviewable edit decisions (EDL) requiring human approval.
+- **Precision Audio Renderer:** Applies approved edit decisions using integer sample positions, preserves channel behavior, and produces deterministic WAV output.
 
-The three-engine description is the product architecture. The degree of integration and acceptance differs by runtime and host; see [known limitations](#known-limitations) and the authoritative engineering records below.
+The engine descriptions represent the core product architecture. The degree of integration and acceptance differs by runtime and host; see [HAMTA Architecture](docs/HAMTA_ARCHITECTURE.md), [known limitations](#known-limitations), and the authoritative engineering records below.
 
 ## Architecture
 
@@ -274,6 +274,7 @@ Use the dated report appropriate to the question. The repository contains histor
 - [Decision log](docs/AVAPARDAZ/DECISION-LOG.md)
 - [Product integration status](docs/AVAPARDAZ/PRODUCT-INTEGRATION-STATUS.md)
 - [Phase-15 final product acceptance and release decision](docs/AVAPARDAZ/PHASE-15-FINAL-ACCEPTANCE-DECISION.md)
+- [Engine 02 — HAMTA (همتا) Alignment Architecture](docs/HAMTA_ARCHITECTURE.md)
 - [SHAHAB Engine 01 audit and FLEURS evaluation (2026-11-26)](docs/shahab/SHAHAB_ENGINE01_AUDIT_AND_FLEURS_EVALUATION_2026-11-26.md)
 
 ---
@@ -284,11 +285,11 @@ Use the dated report appropriate to the question. The repository contains histor
 
 هدف آواپرداز فقط تبدیل صدا به متن نیست. جریان کاری آن شامل دریافت و آماده‌سازی صوت، تشخیص گفتار، تولید متن زمان‌بندی‌شده، تحلیل مکث و تکرار و تپق، ساخت پیشنهادهای تدوین، بازبینی و تأیید انسانی و در نهایت رندر دقیق صوت است.
 
-### سه موتور اصلی
+### موتورهای اصلی هسته
 
-1. **شهاب (SHAHAB):** موتور تشخیص گفتار (ASR) با اجرای محلی و پردازش CPU.
-2. **تدوین هوشمند گفتار:** تحلیل گفتار و تولید فهرست تصمیم‌های تدوین (EDL) که باید پیش از اعمال نهایی توسط کاربر بازبینی و تأیید شوند.
-3. **رندر دقیق صوت:** اعمال تغییرات تأییدشده بر اساس موقعیت نمونه‌های صوتی و تولید خروجی مانند WAV.
+1. **شهاب (SHAHAB — موتور ۱):** موتور تشخیص گفتار محلی (ASR) با اجرای CPU برای تبدیل صوت به متن.
+2. **همتا (HAMTA — موتور ۲):** موتور هم‌ترازی واژگانی و همگام‌سازی صوت و متن (`صوت ← شهاب ← متن ← همتا ← زمان‌بندی واژه‌ها`) با پشتیبانی از متن شهاب یا متن ویرایش‌شده کاربر، ارزیابی صادقانهٔ اطمینان و گزارش دقیق کلمات نامطمئن یا هم‌ترازنشده.
+3. **تدوین هوشمند گفتار و رندر دقیق صوت:** تحلیل گفتار و تولید فهرست تصمیم‌های تدوین (EDL) با دروازهٔ تأیید انسانی و اعمال دقیق تغییرات بر اساس موقعیت نمونه‌های صوتی (WAV).
 
 ### معماری محصول
 

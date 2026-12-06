@@ -15,10 +15,11 @@
 ## ۱. هویت و محدودهٔ محصول
 
 - **نام و ماهیت محصول:** آواپرداز (**AVAPARDAZ**) یک سامانهٔ تدوین گفتار و صوت با پردازش محلی (Local-First / Offline-Verified) با تمرکز بر زبان فارسی و پشتیبانی از انگلیسی است (`[Observed Fact]` — `package.json`, `metadata.json`, `src/runtime/LocalExecutionPolicy.ts`).
-- **معماری سه‌موتورهٔ هسته:** جریان پردازش بر پایهٔ سه موتور تخصصی تفکیک‌شده تعریف شده است (`[Observed Fact]` — `docs/AVAPARDAZ/ENGINE-INTERFACE-SPEC.md`, `src/workflow/SmartAudioEditPipeline.ts`):
-  1. **Engine 01 — SHAHAB:** تشخیص گفتار محلی (ASR) و تولید Transcript با سیاست منع جعل متن یا Timestamp.
-  2. **Engine 02 — Smart Speech Editing:** تحلیل گفتار، تشخیص مکث/تپق/تکرار، تولید EDL و دروازهٔ تأیید انسانی (Human Approval Gate).
-  3. **Engine 03 — Precision Audio Renderer:** رندر صوتی با دقت نمونه‌ای (Integer Sample Index)، حفظ کانال‌ها و خروجی WAV.
+- **معماری موتورهای هسته (`[Observed Fact]` — `docs/AVAPARDAZ/ENGINE-INTERFACE-SPEC.md`, `docs/HAMTA_ARCHITECTURE.md`, `src/workflow/SmartAudioEditPipeline.ts`):**
+  1. **Engine 01 — SHAHAB (شهاب):** تشخیص گفتار محلی (ASR) و تولید Transcript خام با سیاست منع جعل متن یا Timestamp.
+  2. **Engine 02 — HAMTA (همتا):** هم‌ترازی واژگانی و همگام‌سازی صوت/متن (`Audio → SHAHAB → Transcript → HAMTA → Word-level timestamps`) در `src/hamta/HamtaAlignmentEngine.ts` (با پشتیبانی از متن شهاب، متن ویرایش‌شده کاربر یا اسکریپت مستقل و بدون جعل زمان‌بندی یکنواخت).
+  3. **Smart Speech Editing:** تحلیل گفتار، تشخیص مکث/تپق/تکرار، تولید EDL و دروازهٔ تأیید انسانی (Human Approval Gate).
+  4. **Precision Audio Renderer:** رندر صوتی با دقت نمونه‌ای (Integer Sample Index)، حفظ کانال‌ها و خروجی WAV.
 - **قفل محدودهٔ نسخهٔ ۱ (`v1 Product Scope Lock`):**
   - **محدودهٔ رسمی v1 (اولویت اول انتشار):**
     1. افزونهٔ **Adobe Audition CEP** (`packages/audition-cep-plugin/`).

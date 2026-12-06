@@ -1,11 +1,14 @@
 import { Flicks, TimeMath, TimeRange } from '../contracts/timebase.contract';
 
+export type CtcAlignmentItemStatus = 'ALIGNED' | 'DEGRADED' | 'UNALIGNED';
+
 export interface AlignedCharacterSpan {
   readonly char: string;
   readonly wordIndex: number;
   readonly startFrame: number;
   readonly endFrame: number;
   readonly acousticScore: number;
+  readonly aligned: boolean;
 }
 
 export interface ForcedAlignedWord {
@@ -13,15 +16,68 @@ export interface ForcedAlignedWord {
   readonly wordText: string;
   readonly alignedRange: TimeRange;
   readonly acousticConfidence: number;
+  readonly aligned: boolean;
+  readonly alignmentStatus: CtcAlignmentItemStatus;
+  readonly oovCharacters: readonly string[];
 }
 
 export interface ForcedAlignmentResult {
   readonly words: ForcedAlignedWord[];
   readonly characterSpans: AlignedCharacterSpan[];
+  readonly terminalReached: boolean;
+  readonly unalignedWordIds: readonly string[];
+}
+
+const IGNORED_ALIGNMENT_CHARS = new Set([
+  '\u200c', // ZWNJ (preserved in wordText, ignored for character acoustic state mapping)
+  '\u200d', // ZWJ
+  '\u0640', // Tatweel / Kashida
+  '\u200e',
+  '\u200f',
+  '\u202a',
+  '\u202b',
+  '\u202c',
+  '\u202d',
+  '\u202e',
+  '\u2066',
+  '\u2067',
+  '\u2068',
+  '\u2069',
+]);
+
+const DIACRITIC_RE = /[\u064B-\u065F\u0670]/;
+
+function lookupVocabIdForPersianChar(
+  ch: string,
+  charToVocabId: ReadonlyMap<string, number>,
+  blankTokenId: number,
+): number | undefined {
+  const direct = charToVocabId.get(ch);
+  if (direct !== undefined && direct !== blankTokenId) {
+    return direct;
+  }
+
+  // Reversible fallback mapping for Arabic variants -> Persian canonical letters
+  let fallback: string | null = null;
+  if (ch === '\u064A' || ch === '\u0649') fallback = '\u06CC'; // ي / ى -> ی
+  else if (ch === '\u0643') fallback = '\u06A9'; // ك -> ک
+  else if (ch === '\u0623' || ch === '\u0625') fallback = '\u0627'; // أ / إ -> ا
+  else if (ch === '\u0629') fallback = '\u0647'; // ة -> ه
+  else if (ch === '\u06CC') fallback = '\u064A'; // tolerate vocab keyed with Arabic Yeh
+  else if (ch === '\u06A9') fallback = '\u0643'; // tolerate vocab keyed with Arabic Kaf
+
+  if (fallback) {
+    const mapped = charToVocabId.get(fallback);
+    if (mapped !== undefined && mapped !== blankTokenId) {
+      return mapped;
+    }
+  }
+
+  return undefined;
 }
 
 /**
- * Persian Log-Domain CTC Viterbi Forced Aligner (Sections 7 Domain 4 & 26)
+ * Persian Log-Domain CTC Viterbi Forced Aligner (HAMTA Core Sub-module)
  * Keeps Forced Alignment strictly separate from open-vocabulary ASR so known Persian transcripts
  * (audiobooks, narration, scripted podcasts) snap to millisecond acoustic phoneme boundaries.
  * Enforces the CTC Blank Token (epsilon = 0) rule between identical adjacent characters (e.g. «تت» or «مم»).
@@ -49,7 +105,8 @@ export class PersianCtcForcedAligner {
   }
 
   /**
-   * Full CTC Viterbi alignment returning both word-level Flicks ranges and character-level frame spans.
+   * Full CTC Viterbi alignment returning both word-level Flicks ranges and character-level frame spans,
+   * including explicit detection of unaligned / OOV / unreachable alignments without fabricating confidence.
    */
   public static alignPersianWordsAndCharacters(
     logProbsPerFrame: readonly Float32Array[],
@@ -65,26 +122,54 @@ export class PersianCtcForcedAligner {
       !Number.isFinite(frameDurationSec) ||
       frameDurationSec <= 0
     ) {
-      return { words: [], characterSpans: [] };
+      return {
+        words: [],
+        characterSpans: [],
+        terminalReached: false,
+        unalignedWordIds: words.map((w) => w.id),
+      };
     }
     const safeOffsetFlicks: Flicks =
       Number.isFinite(chunkStartOffsetFlicks) ? Math.round(chunkStartOffsetFlicks) : 0;
 
-    // 1. Flatten characters while tracking owning wordIndex
+    // 1. Flatten characters while preserving original surface text & tracking OOV / ZWNJ handling
     const flatChars: { char: string; vocabId: number; wordIndex: number }[] = [];
+    const wordMappedCount = new Int32Array(words.length);
+    const wordOovChars: string[][] = words.map(() => []);
+
     words.forEach((w, wIdx) => {
       const clean = w.text.trim();
       for (const ch of clean) {
-        const vocabId = charToVocabId.get(ch);
-        if (vocabId !== undefined && vocabId !== this.BLANK_TOKEN_ID) {
+        if (IGNORED_ALIGNMENT_CHARS.has(ch) || DIACRITIC_RE.test(ch) || /\s/.test(ch)) {
+          continue;
+        }
+        const vocabId = lookupVocabIdForPersianChar(ch, charToVocabId, this.BLANK_TOKEN_ID);
+        if (vocabId !== undefined) {
           flatChars.push({ char: ch, vocabId, wordIndex: wIdx });
+          wordMappedCount[wIdx]++;
+        } else {
+          wordOovChars[wIdx].push(ch);
         }
       }
     });
 
     const L = flatChars.length;
     if (L === 0) {
-      return { words: [], characterSpans: [] };
+      const unalignedWords: ForcedAlignedWord[] = words.map((w, idx) => ({
+        wordId: w.id,
+        wordText: w.text,
+        alignedRange: { start: safeOffsetFlicks, end: safeOffsetFlicks },
+        acousticConfidence: 0,
+        aligned: false,
+        alignmentStatus: 'UNALIGNED',
+        oovCharacters: wordOovChars[idx],
+      }));
+      return {
+        words: unalignedWords,
+        characterSpans: [],
+        terminalReached: false,
+        unalignedWordIds: words.map((w) => w.id),
+      };
     }
 
     // 2. Expand target sequence with Blank Tokens (epsilon): S' = [ε, c_0, ε, c_1, ε, ..., c_{L-1}, ε]
@@ -99,7 +184,7 @@ export class PersianCtcForcedAligner {
     const readSafeLogProb = (frameProbs: Float32Array | undefined, vocabId: number): number => {
       if (!frameProbs || vocabId < 0 || vocabId >= frameProbs.length) return NEG_INF;
       const v = frameProbs[vocabId];
-      return Number.isFinite(v) ? Math.max(NEG_INF, v) : NEG_INF;
+      return Number.isFinite(v) ? Math.max(NEG_INF, Math.min(0, v)) : NEG_INF;
     };
 
     let prevScore = new Float64Array(numStates).fill(NEG_INF);
@@ -140,7 +225,10 @@ export class PersianCtcForcedAligner {
         }
 
         const emissionLogProb = readSafeLogProb(frameProbs, stateVocabIds[s]);
-        currScore[s] = bestPrevScore <= NEG_INF / 2 ? NEG_INF : bestPrevScore + emissionLogProb;
+        currScore[s] =
+          bestPrevScore <= NEG_INF / 2 || emissionLogProb <= NEG_INF / 2
+            ? NEG_INF
+            : bestPrevScore + emissionLogProb;
         backPointers[rowOffset + s] = bestPrevState;
       }
 
@@ -154,9 +242,12 @@ export class PersianCtcForcedAligner {
     if (numStates >= 2 && prevScore[numStates - 2] > prevScore[numStates - 1]) {
       bestEndState = numStates - 2;
     }
-    if (prevScore[bestEndState] <= NEG_INF / 2) {
-      // Fallback for overly short frame sequences: pick highest-scoring reachable state
+    const terminalReached = prevScore[bestEndState] > NEG_INF / 2;
+    if (!terminalReached) {
+      // Fallback for overly short / corrupted frame sequences: pick highest-scoring reachable state
+      // while recording terminalReached = false so callers know alignment is incomplete/unreliable.
       let bestScore = NEG_INF;
+      bestEndState = 0;
       for (let s = 0; s < numStates; s++) {
         if (prevScore[s] > bestScore) {
           bestScore = prevScore[s];
@@ -189,8 +280,8 @@ export class PersianCtcForcedAligner {
         const charIdx = (s - 1) >> 1;
         const wIdx = flatChars[charIdx].wordIndex;
         const rawLogP = logProbsPerFrame[t]?.[stateVocabIds[s]];
-        const logP = Number.isFinite(rawLogP) ? (rawLogP as number) : -20;
-        const prob = Math.exp(Math.max(-20, Math.min(0, logP)));
+        const hasFiniteLogP = Number.isFinite(rawLogP) && (rawLogP as number) > NEG_INF / 2;
+        const prob = hasFiniteLogP ? Math.exp(Math.max(-20, Math.min(0, rawLogP as number))) : 0;
 
         if (t < charStartFrame[charIdx]) charStartFrame[charIdx] = t;
         if (t + 1 > charEndFrame[charIdx]) charEndFrame[charIdx] = t + 1;
@@ -205,23 +296,35 @@ export class PersianCtcForcedAligner {
     }
 
     const characterSpans: AlignedCharacterSpan[] = flatChars.map((fc, idx) => {
-      const startF = charStartFrame[idx] < numFrames ? charStartFrame[idx] : 0;
-      const endF = charEndFrame[idx] > startF ? charEndFrame[idx] : startF + 1;
       const count = charFrameCount[idx];
-      const acousticScore = count > 0 ? Math.min(0.99, charProbSum[idx] / count) : 0.5;
+      const aligned = count > 0;
+      const startF = aligned ? charStartFrame[idx] : 0;
+      const endF = aligned && charEndFrame[idx] > startF ? charEndFrame[idx] : startF;
+      const acousticScore = aligned ? Math.min(0.99, charProbSum[idx] / count) : 0;
       return {
         char: fc.char,
         wordIndex: fc.wordIndex,
         startFrame: startF,
         endFrame: endF,
         acousticScore: Number(acousticScore.toFixed(3)),
+        aligned,
       };
     });
 
     let lastResolvedEndFrame = 0;
+    const unalignedWordIds: string[] = [];
     const alignedWords: ForcedAlignedWord[] = words.map((w, idx) => {
-      const sFrame = wordStartFrame[idx] < numFrames ? wordStartFrame[idx] : lastResolvedEndFrame;
-      const eFrame = wordEndFrame[idx] > sFrame ? wordEndFrame[idx] : sFrame + 1;
+      const count = wordFrameCounts[idx];
+      const hasMappedChars = wordMappedCount[idx] > 0;
+      const oov = wordOovChars[idx];
+      const wordHasFrames = count > 0 && hasMappedChars && wordStartFrame[idx] < numFrames;
+
+      const sFrame = wordHasFrames
+        ? Math.max(lastResolvedEndFrame, wordStartFrame[idx])
+        : lastResolvedEndFrame;
+      const eFrame = wordHasFrames
+        ? Math.max(sFrame + 1, wordEndFrame[idx])
+        : lastResolvedEndFrame;
       lastResolvedEndFrame = eFrame;
 
       const startFlicks =
@@ -229,17 +332,30 @@ export class PersianCtcForcedAligner {
       const endFlicks =
         safeOffsetFlicks + TimeMath.secondsToFlicks(eFrame * frameDurationSec);
 
-      const count = wordFrameCounts[idx];
-      const confidence = count > 0 ? Math.min(0.99, wordProbSum[idx] / count) : 0.5;
+      const confidence = wordHasFrames ? Math.min(0.99, wordProbSum[idx] / count) : 0;
+      let alignmentStatus: CtcAlignmentItemStatus = 'UNALIGNED';
+      if (wordHasFrames) {
+        alignmentStatus = terminalReached && oov.length === 0 ? 'ALIGNED' : 'DEGRADED';
+      } else {
+        unalignedWordIds.push(w.id);
+      }
 
       return {
         wordId: w.id,
         wordText: w.text,
-        alignedRange: { start: startFlicks, end: endFlicks },
+        alignedRange: { start: startFlicks, end: Math.max(startFlicks, endFlicks) },
         acousticConfidence: Number(confidence.toFixed(2)),
+        aligned: wordHasFrames,
+        alignmentStatus,
+        oovCharacters: oov,
       };
     });
 
-    return { words: alignedWords, characterSpans };
+    return {
+      words: alignedWords,
+      characterSpans,
+      terminalReached,
+      unalignedWordIds,
+    };
   }
 }

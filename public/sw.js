@@ -1,5 +1,5 @@
 // Avapardaz Offline-First Service Worker (classic script — no ES module export syntax)
-var APP_SHELL_CACHE_VERSION = "paudio-shell-v1.3.1";
+var APP_SHELL_CACHE_VERSION = "paudio-shell-v1.3.2";
 var APP_SHELL_CRITICAL_ASSETS = [
   "/",
   "/index.html",
@@ -25,7 +25,13 @@ function shouldBypassShellInterception(url, origin, requestHeaders) {
     url.pathname.startsWith("/ort/") ||
     url.pathname.startsWith("/models/") ||
     url.pathname.startsWith("/api/") ||
-    url.pathname.startsWith("/v1/")
+    url.pathname.startsWith("/v1/") ||
+    url.pathname.startsWith("/platform-api/") ||
+    url.pathname.startsWith("/@vite/") ||
+    url.pathname.startsWith("/@fs/") ||
+    url.pathname.startsWith("/@id/") ||
+    url.pathname.startsWith("/src/") ||
+    url.pathname.startsWith("/node_modules/")
   ) {
     return true;
   }
@@ -116,8 +122,14 @@ function registerOfflineFirstServiceWorkerListeners(scope) {
         var cache = await scope.caches.open(APP_SHELL_CACHE_VERSION);
         try {
           var networkResponse = await fetch(request);
-          if (
+          var cacheControl = (networkResponse.headers.get("Cache-Control") || "").toLowerCase();
+          var isCacheableResponse =
             networkResponse.ok &&
+            networkResponse.status !== 206 &&
+            networkResponse.type !== "opaque" &&
+            cacheControl.indexOf("no-store") === -1;
+          if (
+            isCacheableResponse &&
             (url.origin === scope.location.origin || url.pathname.endsWith(".wasm"))
           ) {
             try {
