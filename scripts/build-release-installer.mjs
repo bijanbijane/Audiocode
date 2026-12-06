@@ -6,7 +6,7 @@
  * 1. Production Web Application (`dist/` from Vite build)
  * 2. Standalone Local Companion Bundle (`avapardaz-companion.mjs` bundled with esbuild)
  * 3. Minimal standalone Sherpa-ONNX CPU Runtime (`sherpa-onnx-offline` + ONNX Runtime shared library)
- * 4. Primary Persian Koochik FastConformer CTC FP32 model, with optional Rizeh INT8 fallback
+ * 4. Primary Persian Shenava-Rizeh FastConformer CTC INT8 model (38.18 MB)
  * 5. Adobe Audition CEP Extension (`ir.avapardaz.audition.cep`)
  * 6. Target-specific macOS / Windows 11 Installer (`install.mjs`, `install-macos.sh`, `install-windows.ps1`, `uninstall.mjs`)
  * 7. Release & Update Tarballs (`avapardaz-installer-v2.0.0-beta.1.tar.gz`, `avapardaz-update-v2.0.0-beta.2.tar.gz`)
@@ -20,7 +20,7 @@ import * as os from 'node:os';
 import { execSync } from 'node:child_process';
 import { assertRuntimeTargetMatches, isNativeRuntimeSharedLibraryName, isVersionedOnnxRuntimeDylibName, resolveAvapardazReleaseTarget } from './release-targets.mjs';
 import { assertNativeBinaryArchitecture } from './verify-native-binary.mjs';
-import { SHAHAB_KOOCHIK_MODEL_PROVENANCE, verifyKoochikModelDirectory } from '../src/asr-core/KoochikModelProvenance.mjs';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE, verifyShenavaRizehModelDirectory } from '../src/asr-core/ShenavaRizehModelProvenance.mjs';
 
 const REPO_ROOT = process.cwd();
 const RELEASE_TARGET = resolveAvapardazReleaseTarget({
@@ -53,15 +53,10 @@ const TARGET_SHERPA_RUNTIME_ROOT = path.join(os.homedir(), '.avapardaz', 'runtim
 const LEGACY_SHERPA_RUNTIME_ROOT = path.join(os.homedir(), '.avapardaz', 'runtime', 'sherpa-venv');
 const SHERPA_RUNTIME_ROOT = process.env.AVAPARDAZ_SHERPA_RUNTIME_DIR?.trim() || (fs.existsSync(TARGET_SHERPA_RUNTIME_ROOT) ? TARGET_SHERPA_RUNTIME_ROOT : LEGACY_SHERPA_RUNTIME_ROOT);
 const SHERPA_RIZEH_MODEL_DIR = process.env.AVAPARDAZ_SHERPA_RIZEH_MODEL_DIR?.trim() || path.join(AVAPARDAZ_USER_MODEL_ROOT, 'sherpa-onnx-nemo-ctc-fa-shenava-rizeh-v1.0-non-streaming-int8-2026-06-26');
-const SHAHAB_KOOCHIK_MODEL_DIR = process.env.AVAPARDAZ_SHERPA_KOOCHIK_MODEL_DIR?.trim() || path.join(AVAPARDAZ_USER_MODEL_ROOT, 'shahab-koochik-v1.0-sherpa-onnx');
 const SHERPA_BINARY_SOURCE = path.join(SHERPA_RUNTIME_ROOT, 'bin', RELEASE_TARGET.sherpaBinaryName);
 const DIRECT_SHERPA_RUNTIME_LIB_DIR = path.join(SHERPA_RUNTIME_ROOT, 'lib');
 const DIRECT_SHERPA_RUNTIME_HAS_LIBRARIES = fs.existsSync(DIRECT_SHERPA_RUNTIME_LIB_DIR) && fs.readdirSync(DIRECT_SHERPA_RUNTIME_LIB_DIR).some(isNativeRuntimeSharedLibraryName);
 const SHERPA_ONNXRUNTIME_LIBRARY_SOURCE = process.env.AVAPARDAZ_SHERPA_RUNTIME_LIB_DIR?.trim() || (DIRECT_SHERPA_RUNTIME_HAS_LIBRARIES ? DIRECT_SHERPA_RUNTIME_LIB_DIR : path.join(SHERPA_RUNTIME_ROOT, 'lib', `python${SHERPA_PYTHON_VERSION}`, 'site-packages', 'sherpa_onnx', 'lib'));
-const SHAHAB_KOOCHIK_MODEL_BYTES = SHAHAB_KOOCHIK_MODEL_PROVENANCE.model.bytes;
-const SHAHAB_KOOCHIK_MODEL_SHA256 = SHAHAB_KOOCHIK_MODEL_PROVENANCE.model.sha256;
-const SHAHAB_KOOCHIK_TOKENS_BYTES = SHAHAB_KOOCHIK_MODEL_PROVENANCE.tokens.bytes;
-const SHAHAB_KOOCHIK_TOKENS_SHA256 = SHAHAB_KOOCHIK_MODEL_PROVENANCE.tokens.sha256;
 
 function computeSha256(filePath) {
   const hash = crypto.createHash('sha256');
@@ -118,7 +113,6 @@ fs.mkdirSync(path.join(payloadDir, 'runtime', 'lib'), { recursive: true });
 fs.mkdirSync(path.join(payloadDir, 'runtime', 'sherpa-venv', 'bin'), { recursive: true });
 fs.mkdirSync(path.join(payloadDir, 'runtime', 'sherpa-venv', 'lib', `python${SHERPA_PYTHON_VERSION}`, 'site-packages', 'sherpa_onnx', 'lib'), { recursive: true });
 fs.mkdirSync(path.join(payloadDir, 'models', 'shenava-rizeh-int8'), { recursive: true });
-fs.mkdirSync(path.join(payloadDir, 'models', 'shahab-koochik-v1.0-sherpa-onnx'), { recursive: true });
 fs.mkdirSync(path.join(payloadDir, 'cep-extension', 'ir.avapardaz.audition.cep'), { recursive: true });
 fs.mkdirSync(installerDir, { recursive: true });
 
@@ -277,32 +271,43 @@ for (const libraryName of availableRuntimeLibraries) {
   if (RELEASE_TARGET.platform !== 'win32') fs.chmodSync(destination, 0o755);
 }
 
-// 6. Copy the primary Persian Koochik model only from the pinned, Apache-licensed revision.
-const koochikProvenance = verifyKoochikModelDirectory(SHAHAB_KOOCHIK_MODEL_DIR);
-const koochikSourceModel = path.join(SHAHAB_KOOCHIK_MODEL_DIR, SHAHAB_KOOCHIK_MODEL_PROVENANCE.model.fileName);
-const koochikSourceTokens = path.join(SHAHAB_KOOCHIK_MODEL_DIR, SHAHAB_KOOCHIK_MODEL_PROVENANCE.tokens.fileName);
-const koochikSourceLicense = path.join(SHAHAB_KOOCHIK_MODEL_DIR, SHAHAB_KOOCHIK_MODEL_PROVENANCE.licenseFileName);
-const koochikSourceReadme = path.join(SHAHAB_KOOCHIK_MODEL_DIR, SHAHAB_KOOCHIK_MODEL_PROVENANCE.readmeFileName);
-const koochikSourceManifest = koochikProvenance.manifestPath;
-const koochikPayloadDir = path.join(payloadDir, 'models', 'shahab-koochik-v1.0-sherpa-onnx');
-fs.mkdirSync(koochikPayloadDir, { recursive: true });
-for (const source of [koochikSourceModel, koochikSourceTokens, koochikSourceLicense, koochikSourceReadme, koochikSourceManifest]) {
-  fs.copyFileSync(source, path.join(koochikPayloadDir, path.basename(source)));
-}
-
-// Optional smaller Shenava-Rizeh fallback model; never block a Koochik-only release.
-const modelArtifacts = ['model.int8.onnx', 'tokens.txt'];
-for (const file of modelArtifacts) {
-  const srcFile = path.join(SHERPA_RIZEH_MODEL_DIR, file);
-  if (fs.existsSync(srcFile)) {
-    fs.copyFileSync(srcFile, path.join(payloadDir, 'models', 'shenava-rizeh-int8', file));
+// 6. Bundle the single approved v1 Persian model. The build fails closed if either
+// the pinned weights, vocabulary, license, attribution notice, or model manifest is missing.
+const rizehVerification = verifyShenavaRizehModelDirectory(SHERPA_RIZEH_MODEL_DIR);
+const rizehSourceModel = path.join(SHERPA_RIZEH_MODEL_DIR, SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].filename);
+const rizehSourceTokens = path.join(SHERPA_RIZEH_MODEL_DIR, SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].filename);
+const rizehSourceLicense = path.join(SHERPA_RIZEH_MODEL_DIR, 'LICENSE');
+const rizehSourceNotice = path.join(SHERPA_RIZEH_MODEL_DIR, 'NOTICE');
+const rizehSourceManifest = path.join(SHERPA_RIZEH_MODEL_DIR, 'model-manifest.json');
+for (const requiredPath of [rizehSourceLicense, rizehSourceNotice, rizehSourceManifest]) {
+  if (!fs.existsSync(requiredPath) || !fs.statSync(requiredPath).isFile()) {
+    throw new Error('SHAHAB_RIZEH_PACKAGE_PROVENANCE_FILE_MISSING: ' + requiredPath);
   }
 }
-if (fs.existsSync(path.join(SHERPA_RIZEH_MODEL_DIR, 'test_wavs'))) {
-  copyDirRecursive(
-    path.join(SHERPA_RIZEH_MODEL_DIR, 'test_wavs'),
-    path.join(payloadDir, 'models', 'shenava-rizeh-int8', 'test_wavs')
-  );
+const rizehModelManifest = JSON.parse(fs.readFileSync(rizehSourceManifest, 'utf8'));
+if (
+  rizehModelManifest.modelId !== SHENAVA_RIZEH_MODEL_PROVENANCE.modelId
+  || rizehModelManifest.upstreamModelId !== SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamModelId
+  || rizehModelManifest.version !== SHENAVA_RIZEH_MODEL_PROVENANCE.version
+  || rizehModelManifest.licenseSpdx !== SHENAVA_RIZEH_MODEL_PROVENANCE.licenseSpdx
+  || rizehModelManifest.artifacts?.length !== rizehVerification.files.length
+) {
+  throw new Error('SHAHAB_RIZEH_MODEL_MANIFEST_MISMATCH');
+}
+const rizehLicenseHash = computeSha256(rizehSourceLicense);
+const rizehNoticeHash = computeSha256(rizehSourceNotice);
+if (
+  fs.statSync(rizehSourceLicense).size !== rizehModelManifest.licenseFile?.byteLength
+  || rizehLicenseHash !== rizehModelManifest.licenseFile?.sha256Hex
+  || fs.statSync(rizehSourceNotice).size !== rizehModelManifest.noticeFile?.byteLength
+  || rizehNoticeHash !== rizehModelManifest.noticeFile?.sha256Hex
+) {
+  throw new Error('SHAHAB_RIZEH_LICENSE_OR_NOTICE_INTEGRITY_FAILED');
+}
+const rizehPayloadDir = path.join(payloadDir, 'models', 'shenava-rizeh-int8');
+fs.mkdirSync(rizehPayloadDir, { recursive: true });
+for (const source of [rizehSourceModel, rizehSourceTokens, rizehSourceLicense, rizehSourceNotice, rizehSourceManifest]) {
+  fs.copyFileSync(source, path.join(rizehPayloadDir, path.basename(source)));
 }
 
 // 7. Copy Adobe Audition CEP Extension
@@ -373,7 +378,7 @@ console.log('[AvaPardaz Installer] Installing AvaPardaz v${RELEASE_VERSION} to:'
 const dirs = [
   'app', 'companion', 'runtime/bin', 'runtime/lib', 'runtime/sherpa-venv/bin',
   'runtime/sherpa-venv/lib/python${SHERPA_PYTHON_VERSION}/site-packages/sherpa_onnx/lib',
-  'models/shenava-rizeh-int8', 'models/shahab-koochik-v1.0-sherpa-onnx', 'cep-extension',
+  'models/shenava-rizeh-int8', 'cep-extension',
   'user-data/projects', 'user-data/settings', 'user-data/feedback',
   'user-data/diagnostics', 'user-data/logs', 'user-data/cache', 'backups'
 ];
@@ -383,7 +388,6 @@ copyRecursive(path.join(payloadRoot, 'app'), path.join(targetRoot, 'app'));
 copyRecursive(path.join(payloadRoot, 'companion'), path.join(targetRoot, 'companion'));
 copyRecursive(path.join(payloadRoot, 'runtime'), path.join(targetRoot, 'runtime'));
 copyRecursive(path.join(payloadRoot, 'models', 'shenava-rizeh-int8'), path.join(targetRoot, 'models', 'shenava-rizeh-int8'));
-copyRecursive(path.join(payloadRoot, 'models', 'shahab-koochik-v1.0-sherpa-onnx'), path.join(targetRoot, 'models', 'shahab-koochik-v1.0-sherpa-onnx'));
 copyRecursive(path.join(payloadRoot, 'cep-extension'), path.join(targetRoot, 'cep-extension'));
 
 console.log('[AvaPardaz Installer] Installation completed successfully.');
@@ -433,11 +437,12 @@ console.log('[AvaPardaz Uninstaller] Completed in mode:', mode);
 fs.writeFileSync(path.join(installerDir, 'uninstall.mjs'), uninstallMjsContent, { mode: 0o755 });
 
 // 9. Write Package Manifest inside PKG_ROOT
-const modelOnnxPath = path.join(payloadDir, 'models', 'shenava-rizeh-int8', 'model.int8.onnx');
-const tokensTxtPath = path.join(payloadDir, 'models', 'shenava-rizeh-int8', 'tokens.txt');
+const modelOnnxPath = path.join(rizehPayloadDir, 'model.int8.onnx');
+const tokensTxtPath = path.join(rizehPayloadDir, 'tokens.txt');
+const rizehLicensePath = path.join(rizehPayloadDir, 'LICENSE');
+const rizehNoticePath = path.join(rizehPayloadDir, 'NOTICE');
+const rizehManifestPath = path.join(rizehPayloadDir, 'model-manifest.json');
 const sherpaBinPath = sherpaStandaloneBinary;
-const koochikModelPath = path.join(koochikPayloadDir, 'model.onnx');
-const koochikTokensPath = path.join(koochikPayloadDir, 'tokens.txt');
 const bridgeBinPath = path.join(payloadDir, 'runtime', 'bin', 'sherpa-onnx-streaming-bridge');
 
 const packageManifest = {
@@ -497,45 +502,40 @@ const packageManifest = {
       },
     },
     primaryPersianAsrModel: {
-      modelId: 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
-      repository: SHAHAB_KOOCHIK_MODEL_PROVENANCE.repository,
-      revision: SHAHAB_KOOCHIK_MODEL_PROVENANCE.revision,
-      architecture: 'NeMo FastConformer-CTC',
-      quantization: 'FP32',
-      language: 'fa',
-      licenseSpdx: 'Apache-2.0',
+      modelId: SHENAVA_RIZEH_MODEL_PROVENANCE.modelId,
+      upstreamModelId: SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamModelId,
+      repository: SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamRepository,
+      revision: SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamRevisionSha,
+      version: SHENAVA_RIZEH_MODEL_PROVENANCE.version,
+      architecture: SHENAVA_RIZEH_MODEL_PROVENANCE.architecture,
+      quantization: SHENAVA_RIZEH_MODEL_PROVENANCE.quantization,
+      language: SHENAVA_RIZEH_MODEL_PROVENANCE.language,
+      licenseSpdx: SHENAVA_RIZEH_MODEL_PROVENANCE.licenseSpdx,
+      attributionNotice: SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice,
       licenseFile: {
-        path: 'payload/models/shahab-koochik-v1.0-sherpa-onnx/LICENSE',
-        sha256: computeSha256(koochikSourceLicense),
+        path: 'payload/models/shenava-rizeh-int8/LICENSE',
+        sha256: computeSha256(rizehLicensePath),
+        sizeBytes: fs.statSync(rizehLicensePath).size,
+      },
+      noticeFile: {
+        path: 'payload/models/shenava-rizeh-int8/NOTICE',
+        sha256: computeSha256(rizehNoticePath),
+        sizeBytes: fs.statSync(rizehNoticePath).size,
       },
       modelManifest: {
-        path: 'payload/models/shahab-koochik-v1.0-sherpa-onnx/model-manifest.json',
-        sha256: computeSha256(koochikSourceManifest),
-        sizeBytes: fs.statSync(koochikSourceManifest).size,
+        path: 'payload/models/shenava-rizeh-int8/model-manifest.json',
+        sha256: computeSha256(rizehManifestPath),
+        sizeBytes: fs.statSync(rizehManifestPath).size,
       },
-      modelOnnx: {
-        path: 'payload/models/shahab-koochik-v1.0-sherpa-onnx/model.onnx',
-        sha256: fs.existsSync(koochikModelPath) ? computeSha256(koochikModelPath) : null,
-        sizeBytes: fs.existsSync(koochikModelPath) ? fs.statSync(koochikModelPath).size : 0,
-      },
-      tokensTxt: {
-        path: 'payload/models/shahab-koochik-v1.0-sherpa-onnx/tokens.txt',
-        sha256: fs.existsSync(koochikTokensPath) ? computeSha256(koochikTokensPath) : null,
-        sizeBytes: fs.existsSync(koochikTokensPath) ? fs.statSync(koochikTokensPath).size : 0,
-      },
-    },
-    persianAsrModel: {
-      modelId: 'Reza2kn/Shenava-Rizeh-INT8-CTC',
-      architecture: 'NeMo FastConformer-CTC INT8',
       modelOnnx: {
         path: 'payload/models/shenava-rizeh-int8/model.int8.onnx',
-        sha256: fs.existsSync(modelOnnxPath) ? computeSha256(modelOnnxPath) : null,
-        sizeBytes: fs.existsSync(modelOnnxPath) ? fs.statSync(modelOnnxPath).size : 0,
+        sha256: computeSha256(modelOnnxPath),
+        sizeBytes: fs.statSync(modelOnnxPath).size,
       },
       tokensTxt: {
         path: 'payload/models/shenava-rizeh-int8/tokens.txt',
-        sha256: fs.existsSync(tokensTxtPath) ? computeSha256(tokensTxtPath) : null,
-        sizeBytes: fs.existsSync(tokensTxtPath) ? fs.statSync(tokensTxtPath).size : 0,
+        sha256: computeSha256(tokensTxtPath),
+        sizeBytes: fs.statSync(tokensTxtPath).size,
       },
     },
     cepPlugin: {
@@ -579,7 +579,7 @@ const docsMap = {
   'INSTALLATION-GUIDE.md': `# راهنمای نصب آواپرداز (AvaPardaz Installation Guide — v${RELEASE_VERSION})
 
 ## ۱. نصب خودکار بدون نیاز به دانش برنامه‌نویسی
-بسته نصبی آواپرداز شامل رابط کاربری، Local Companion، موتور بومی Sherpa-ONNX CPU، مدل اصلی فارسی Shenava Koochik FP32 و افزونه Adobe Audition CEP است. مدل سبک‌تر Shenava-Rizeh INT8 فقط در صورت بسته‌بندی اختیاری در دسترس خواهد بود. پس از نصب، استنتاج آفلاین است.
+بسته نصبی آواپرداز شامل رابط کاربری، Local Companion، موتور بومی Sherpa-ONNX CPU، مدل اصلی فارسی Shenava-Rizeh INT8 با وزن ۳۸.۱۸ مگابایت و افزونه Adobe Audition CEP است. پس از نصب، استنتاج آفلاین است.
 
 ### مراحل نصب:
 1. بسته مختص ${RELEASE_TARGET.id} یعنی \`avapardaz-installer-v${RELEASE_VERSION}-${RELEASE_TARGET.id}.tar.gz\` را استخراج کنید.
@@ -615,7 +615,7 @@ const docsMap = {
 - **کانال انتشار**: Controlled Beta (\`Level 2 — BETA CANDIDATE\`)
 - **ویژگی‌های کلیدی**:
   1. ورود صوت جریانی و پردازش قطعه‌ای با حافظهٔ محدود (\`StreamingCanonicalAudioIngestion\`) برای ضبط‌های طولانی؛ مصرف واقعی باید بر اساس پیکربندی مدل و سیستم گزارش شود.
-  2. موتور بومی تشخیص فارسی SHAHAB بر پایهٔ \`Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx\` (NeMo FastConformer CTC FP32) با اجرای CPU آفلاین و SHA-256 ثابت.
+  2. موتور بومی تشخیص فارسی SHAHAB بر پایهٔ \`Reza2kn/Shenava-Rizeh\` (NeMo FastConformer CTC INT8) با اجرای CPU آفلاین و SHA-256 ثابت.
   3. زمان‌بندی سطح قطعه از خروجی مدل حفظ می‌شود؛ زمان‌بندی دقیق شروع/پایان هر واژه تا اتصال و اعتبارسنجی forced aligner مستقل، آمادهٔ انتشار نیست.
   4. پل تدوین هوشمند غیرمخرب \`NonDestructiveAudioEditingBridge\` با حفظ ۱۰۰٪ فایل اصلی، Undo/Redo، تطابق کامل Preview و Export و خروجی Adobe Audition SESX.
   5. سامانه عیب‌یابی حافظ حریم خصوصی (Privacy-Safe Diagnostics) و ثبت بازخورد محلی کاربران بتا.
@@ -657,7 +657,7 @@ const docsMap = {
 
 1. **Sherpa-ONNX Runtime**: Apache License 2.0 (k2-fsa / Next-gen Kaldi).
 2. **ONNX Runtime**: MIT License (Microsoft Corporation).
-3. **Primary Persian ASR Model (\`Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx\`)**: NeMo FastConformer-CTC FP32, Apache License 2.0; bundled with upstream LICENSE and SHA-256 verification.
+3. **Primary Persian ASR Model (\`Reza2kn/Shenava-Rizeh\`)**: NeMo FastConformer-CTC INT8, Apache License 2.0; bundled with upstream LICENSE and SHA-256 verification.
 4. **Optional Persian ASR fallback (\`Reza2kn/Shenava-Rizeh\`)**: NeMo FastConformer-CTC INT8, subject to availability in the build environment.
 5. **React / Vite / TypeScript / Lucide Icons**: MIT License.
 `,
