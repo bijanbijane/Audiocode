@@ -79,6 +79,9 @@ class TestPersianCTCAligner(unittest.TestCase):
         logprobs[0, 0] = np.nan
         with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_INVALID_LOGPROBS"):
             al.viterbi_align_tokens(logprobs, [1])
+        logprobs[0, 0] = np.inf
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_INVALID_LOGPROBS"):
+            al.viterbi_align_tokens(logprobs, [1])
 
     def test_viterbi_accepts_negative_infinity_as_zero_probability(self):
         al = _MockCTCAligner()
