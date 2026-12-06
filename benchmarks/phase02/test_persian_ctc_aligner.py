@@ -67,14 +67,27 @@ class TestPersianCTCAligner(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_NO_VALID_VITERBI_PATH"):
             al.viterbi_align_tokens(logprobs, [1, 1])
 
-    def test_viterbi_rejects_invalid_vocabulary_ids_and_non_finite_scores(self):
+    def test_viterbi_rejects_invalid_vocabulary_ids_and_invalid_scores(self):
         al = _MockCTCAligner()
         logprobs = np.full((4, 6), -10.0, dtype=np.float32)
         with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_TOKEN_ID_OUT_OF_RANGE"):
             al.viterbi_align_tokens(logprobs, [6])
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_VOCABULARY_SIZE_MISMATCH"):
+            al.viterbi_align_tokens(np.full((4, 7), -10.0, dtype=np.float32), [1])
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_TARGET_CONTAINS_BLANK"):
+            al.viterbi_align_tokens(logprobs, [5])
         logprobs[0, 0] = np.nan
-        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_NON_FINITE_LOGPROBS"):
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_INVALID_LOGPROBS"):
             al.viterbi_align_tokens(logprobs, [1])
+
+    def test_viterbi_accepts_negative_infinity_as_zero_probability(self):
+        al = _MockCTCAligner()
+        logprobs = np.full((4, 6), -np.inf, dtype=np.float32)
+        logprobs[:, 5] = -0.1
+        logprobs[1:3, 1] = -0.05
+        spans = al.viterbi_align_tokens(logprobs, [1])
+        self.assertEqual(len(spans), 1)
+        self.assertEqual((spans[0][0], spans[0][1]), (1, 3))
 
     def test_textgrid_export_stamps_unverified_machine_draft_and_validates(self):
         words = [
