@@ -859,7 +859,7 @@ export class CompanionWebClient {
     }
     return {
       filename: resp.filename || 'shenava-sample-0.wav',
-      modelId: resp.modelId || 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
+      modelId: resp.modelId || 'Reza2kn/Shenava-Rizeh',
       mimeType: resp.mimeType || 'audio/wav',
       wavBytes: base64ToBytes(resp.audioBase64),
     };
