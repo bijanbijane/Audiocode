@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BookmarkPlus,
+  ChevronDown,
+  ChevronUp,
   Lock,
   Minimize2,
   Scissors,
@@ -35,6 +37,7 @@ import {
   hitTestSelectionTrimHandle,
   isTrackAudible,
 } from '../utils/waveformCanvasLogic';
+import { shouldUseCompactMobileWaveform } from '../studio/layoutUtils';
 
 export interface TimelineMarkerItem {
   id: string;
@@ -129,6 +132,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   const [selectionScope, setSelectionScope] = useState<'track' | 'all'>('all');
   const [manualViewStartSec, setManualViewStartSec] = useState(0);
   const [hoverCursor, setHoverCursor] = useState<'ew-resize' | 'crosshair'>('crosshair');
+  const [mobileWaveformExpanded, setMobileWaveformExpanded] = useState(false);
   const [themeRevision, setThemeRevision] = useState(0);
   const paletteRef = useRef<CanvasThemePalette>(readCanvasThemePalette());
   const prevPlayheadRef = useRef<number>(playheadSec);
@@ -269,10 +273,17 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   }, [viewFocusRange?.nonce]);
 
   const CANVAS_PAD_X = 6;
-  const rulerHeight = showRuler ? 24 : 0;
-  const markerLaneHeight = showMarkers && markers.length > 0 ? 20 : 0;
+  const isCompactMobileWaveform = shouldUseCompactMobileWaveform(
+    containerWidth,
+    mobileWaveformExpanded,
+  );
+  const rulerHeight = showRuler ? (isCompactMobileWaveform ? 20 : 24) : 0;
+  const markerLaneHeight =
+    showMarkers && markers.length > 0 && !isCompactMobileWaveform ? 20 : 0;
   const tracksTopY = rulerHeight + markerLaneHeight;
-  const trackHeight = Math.max(46, Math.min(180, Math.round(trackHeightPx)));
+  const trackHeight = isCompactMobileWaveform
+    ? 22
+    : Math.max(46, Math.min(180, Math.round(trackHeightPx)));
 
   // Layer 1 (Cached Offscreen Static Layer: Background, Ruler, Marker Lane, Grid, Clips, Waveforms/Spectral)
   useEffect(() => {
@@ -308,7 +319,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     ctx.fillStyle = palette.waveBg;
     ctx.fillRect(0, 0, width, height);
 
-    // 1. Time Ruler & Vertical Grid (0.5px pixel-snapped + collision-free formatted ticks)
+    // 1. Time Ruler & Vertical Grid (0.5px pixel-snapped; labels drawn in Layer 2 with playhead collision avoidance)
     const ticks = showRuler || showGrid
       ? computeRulerTicks(viewStartSec, visibleSec, plotWidth, 64, persianDigits).map((t) => ({
           ...t,
@@ -326,24 +337,13 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.lineTo(width, rulerBottomY);
       ctx.stroke();
 
-      ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillStyle = palette.waveTextMuted;
-      ctx.textAlign = 'left';
-      let lastRulerLabelEndX = -Infinity;
       for (const tick of ticks) {
         const lineX = Math.floor(tick.x) + 0.5;
         ctx.strokeStyle = palette.waveBorder;
         ctx.beginPath();
-        ctx.moveTo(lineX, rulerHeight - 6);
+        ctx.moveTo(lineX, rulerHeight - 5);
         ctx.lineTo(lineX, rulerHeight);
         ctx.stroke();
-
-        const labelX = Math.max(CANVAS_PAD_X + 2, tick.x + 4);
-        const labelW = ctx.measureText(tick.label).width;
-        if (labelX > lastRulerLabelEndX + 8 && labelX + labelW <= width - 4) {
-          ctx.fillText(tick.label, labelX, 16);
-          lastRulerLabelEndX = labelX + labelW;
-        }
       }
     }
 
@@ -595,13 +595,28 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
             }
           }
 
-          // Muted clip visual badge
+          // Muted clip visual badge & subtle clip name label
           if (clip.muted && clipW > 46) {
             ctx.fillStyle = colorWithAlpha(palette.danger, 0.22);
             ctx.fillRect(x0 + 4, top + 5, 42, 16);
             ctx.fillStyle = palette.danger;
             ctx.font = 'bold 11px ui-monospace, monospace';
             ctx.fillText('MUTE', x0 + 8, top + 17);
+          } else if (clipW > 76 && !isCompactMobileWaveform && trackHeight >= 54 && asset?.name) {
+            ctx.font = '11px ui-sans-serif, system-ui, sans-serif';
+            let clipTitle = asset.name;
+            const maxClipLabelW = Math.min(148, clipW - 18);
+            if (ctx.measureText(clipTitle).width > maxClipLabelW) {
+              while (clipTitle.length > 3 && ctx.measureText(`${clipTitle}…`).width > maxClipLabelW) {
+                clipTitle = clipTitle.slice(0, -1);
+              }
+              clipTitle = `${clipTitle}…`;
+            }
+            const tagW = Math.min(clipW - 10, ctx.measureText(clipTitle).width + 10);
+            ctx.fillStyle = colorWithAlpha(palette.waveSurface, 0.82);
+            ctx.fillRect(x0 + 5, top + 4, tagW, 15);
+            ctx.fillStyle = colorWithAlpha(palette.waveText, 0.82);
+            ctx.fillText(clipTitle, x0 + 10, top + 15, Math.max(20, tagW - 8));
           }
 
           ctx.restore();
@@ -626,6 +641,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     markerLaneHeight,
     tracksTopY,
     trackHeight,
+    isCompactMobileWaveform,
     themeRevision,
     isFa,
     persianDigits,
@@ -731,9 +747,11 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         ctx.fillStyle = palette.waveStrokeSecondary;
         ctx.fillRect(mx - 3, Math.max(0, rulerHeight - 7), 6, 6);
 
-        if (m.label && mx >= lastLabelEndX + 4) {
+        if (markerLaneHeight > 0 && m.label && mx >= lastLabelEndX + 4) {
           const maxAllowedChipW = Math.min(116, Math.max(44, width - Math.max(CANVAS_PAD_X, mx + 4) - 4));
           let displayLabel = m.label;
+          ctx.save();
+          ctx.direction = isFa ? 'rtl' : 'ltr';
           if (ctx.measureText(displayLabel).width > maxAllowedChipW - 10) {
             while (
               displayLabel.length > 1 &&
@@ -753,7 +771,14 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           ctx.lineWidth = 1;
           ctx.strokeRect(Math.floor(chipX) + 0.5, chipY + 0.5, chipW, 16);
           ctx.fillStyle = palette.waveText;
-          ctx.fillText(displayLabel, chipX + 5, chipY + 12, Math.max(24, chipW - 8));
+          ctx.textAlign = isFa ? 'right' : 'left';
+          ctx.fillText(
+            displayLabel,
+            isFa ? chipX + chipW - 5 : chipX + 5,
+            chipY + 12,
+            Math.max(24, chipW - 8),
+          );
+          ctx.restore();
           lastLabelEndX = chipX + chipW;
         }
       }
@@ -780,6 +805,38 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       ctx.fill();
     }
 
+    // 5. Ruler Tick Labels with Pill Backdrop & Playhead Triangle Clearance
+    if (showRuler) {
+      const rulerTicks = computeRulerTicks(
+        viewStartSec,
+        visibleSec,
+        plotWidth,
+        64,
+        persianDigits,
+      ).map((t) => ({ ...t, x: t.x + CANVAS_PAD_X }));
+      ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      const playClearLeft = playX - 8;
+      const playClearRight = playX + 12;
+      let lastRulerLabelEndX = -Infinity;
+      const textBaseY = isCompactMobileWaveform ? 14 : 16;
+
+      for (const tick of rulerTicks) {
+        let labelX = Math.max(CANVAS_PAD_X + 2, tick.x + 4);
+        const labelW = ctx.measureText(tick.label).width;
+        if (labelX < playClearRight && labelX + labelW > playClearLeft) {
+          labelX = Math.max(labelX, playClearRight);
+        }
+        if (labelX > lastRulerLabelEndX + 8 && labelX + labelW <= width - 6) {
+          ctx.fillStyle = colorWithAlpha(palette.waveSurface, 0.9);
+          ctx.fillRect(labelX - 3, 2, labelW + 6, Math.max(13, rulerHeight - 4));
+          ctx.fillStyle = palette.waveTextMuted;
+          ctx.fillText(tick.label, labelX, textBaseY);
+          lastRulerLabelEndX = labelX + labelW + 3;
+        }
+      }
+    }
+
     ctx.restore();
   }, [
     tracks,
@@ -803,6 +860,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     markerLaneHeight,
     tracksTopY,
     trackHeight,
+    isCompactMobileWaveform,
+    persianDigits,
     themeRevision,
   ]);
 
@@ -1170,7 +1229,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     >
       {/* Responsive Single-Line / Tablet-Safe Timeline Toolbar — 3 Segmented Studio Clusters */}
       <div className="min-h-[36px] flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 2xl:py-0 border-b border-[var(--avp-border)] bg-[var(--avp-surface)]">
-        {/* Cluster 1 (Right/Start): Timeline Identity + Unified Sync & Drift Capsule */}
+        {/* Cluster 1 (Right/Start): Timeline Identity + Mobile Compact Toggle + Unified Sync & Drift Capsule */}
         <div className="flex items-center gap-1.5 sm:gap-2 text-xs min-w-0 shrink-0">
           <span className="font-bold text-[12px] sm:text-[12.5px] text-[var(--avp-text)] whitespace-nowrap">
             {isFa ? 'تایملاین' : 'Timeline'}
@@ -1178,6 +1237,21 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           <span data-testid="waveform-clips-count" className="sr-only">
             ({totalClipsCount} {isFa ? 'کلیپ' : 'clips'})
           </span>
+
+          <button
+            type="button"
+            data-testid="btn-toggle-mobile-waveform"
+            aria-expanded={mobileWaveformExpanded}
+            onClick={() => setMobileWaveformExpanded((v) => !v)}
+            className="sm:hidden inline-flex items-center gap-1 min-h-[36px] px-2 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] text-[11px] font-medium text-[var(--avp-text-secondary)] cursor-pointer"
+          >
+            {mobileWaveformExpanded ? (
+              <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>{mobileWaveformExpanded ? (isFa ? 'فشرده' : 'Mini') : (isFa ? 'بزرگ' : 'Expand')}</span>
+          </button>
 
           {hasSyncedPeerTrack ? (
             <button
@@ -1466,51 +1540,53 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         </div>
       )}
 
-      {/* Mobile (<md) Compact Horizontal Track Strip — Preserves >=44px touch targets */}
-      <div className="flex md:hidden items-center justify-between gap-2 px-3 py-1 border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] overflow-x-auto">
-        {tracks.map((track, idx) => {
-          const isHost = idx === 0;
-          return (
-            <div key={track.id} className="inline-flex items-center gap-1.5 shrink-0 text-xs">
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  isHost ? 'bg-emerald-500' : 'bg-sky-400'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="font-semibold text-[var(--avp-text)]">
-                {track.speakerLabel || track.name}
-              </span>
-              <button
-                type="button"
-                onClick={() => onToggleTrackMute(track.id)}
-                aria-label={`${isFa ? 'قطع صدا' : 'Mute'} ${track.name}`}
-                aria-pressed={track.muted}
-                className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2.5 rounded-md border border-[var(--avp-border)] text-[11px] font-mono font-semibold cursor-pointer ${
-                  track.muted
-                    ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger)]'
-                    : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)]'
-                }`}
-              >
-                M
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleTrackSolo(track.id)}
-                aria-label={`${isFa ? 'تک‌صدایی' : 'Solo'} ${track.name}`}
-                aria-pressed={track.solo}
-                className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2.5 rounded-md border border-[var(--avp-border)] text-[11px] font-mono font-semibold cursor-pointer ${
-                  track.solo
-                    ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)]'
-                    : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)]'
-                }`}
-              >
-                S
-              </button>
-            </div>
-          );
-        })}
-      </div>
+      {/* Mobile (<md) Compact Horizontal Track Strip (hidden in collapsed mobile mini-timeline to give transcript >=64% height) */}
+      {!isCompactMobileWaveform && (
+        <div className="flex md:hidden items-center justify-between gap-2 px-3 py-1 border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] overflow-x-auto">
+          {tracks.map((track, idx) => {
+            const isHost = idx === 0;
+            return (
+              <div key={track.id} className="inline-flex items-center gap-1.5 shrink-0 text-xs">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isHost ? 'bg-emerald-500' : 'bg-sky-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-semibold text-[var(--avp-text)]">
+                  {track.speakerLabel || track.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onToggleTrackMute(track.id)}
+                  aria-label={`${isFa ? 'قطع صدا' : 'Mute'} ${track.name}`}
+                  aria-pressed={track.muted}
+                  className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2.5 rounded-md border border-[var(--avp-border)] text-[11px] font-mono font-semibold cursor-pointer ${
+                    track.muted
+                      ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger)]'
+                      : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)]'
+                  }`}
+                >
+                  M
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleTrackSolo(track.id)}
+                  aria-label={`${isFa ? 'تک‌صدایی' : 'Solo'} ${track.name}`}
+                  aria-pressed={track.solo}
+                  className={`inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-2.5 rounded-md border border-[var(--avp-border)] text-[11px] font-mono font-semibold cursor-pointer ${
+                    track.solo
+                      ? 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)]'
+                      : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)]'
+                  }`}
+                >
+                  S
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Desktop Track Headers (--avp-track-header-w LEFT axis, aligned with canvas ruler & marker lane) */}
       <div dir="ltr" className="grid grid-cols-1 md:grid-cols-[var(--avp-track-header-w)_1fr]">
@@ -1540,7 +1616,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                   height: `${trackHeight}px`,
                   borderLeftColor: isHost ? 'var(--avp-track-host)' : 'var(--avp-track-guest)',
                 }}
-                className="px-2 py-1.5 border-b border-[var(--avp-border)] last:border-b-0 border-l-[3px] flex flex-col justify-between overflow-hidden"
+                className="px-2 pt-1.5 pb-2 border-b border-[var(--avp-border)] last:border-b-0 border-l-[3px] flex flex-col justify-between overflow-hidden"
               >
                 {/* Row 1: Color Dot + Speaker Identity (Start) + Segmented [M|S] Studio Pill (End) */}
                 <div className="flex items-center justify-between gap-1.5 min-w-0">
@@ -1631,7 +1707,8 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
 
         <div
           ref={containerRef}
-          className="w-full overflow-hidden select-none bg-[var(--avp-wave-bg)]"
+          data-testid={isCompactMobileWaveform ? 'mobile-compact-waveform-bar' : undefined}
+          className="avp-waveform-stage w-full overflow-hidden select-none"
         >
           <canvas
             ref={canvasRef}

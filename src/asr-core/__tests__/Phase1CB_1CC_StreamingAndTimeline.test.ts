@@ -37,6 +37,7 @@ after(() => {
 import {
   StreamingTranscriptAssembler,
 } from '../StreamingTranscriptAssembler';
+import { LocalSherpaNeuralEngine } from '../LocalSherpaNeuralEngine';
 
 const MODEL_DIR = process.env.AVAPARDAZ_SHERPA_MODEL_DIR?.trim() || path.join(
   process.env.AVAPARDAZ_MODELS_DIR?.trim() || path.join(os.homedir(), '.avapardaz', 'models'),
@@ -45,10 +46,12 @@ const MODEL_DIR = process.env.AVAPARDAZ_SHERPA_MODEL_DIR?.trim() || path.join(
 const WAV_0 = path.join(MODEL_DIR, 'test_wavs', '0.wav');
 const WAV_1 = path.join(MODEL_DIR, 'test_wavs', '1.wav');
 const HAS_NATIVE_SHERPA_FIXTURES = fs.existsSync(WAV_0) && fs.existsSync(WAV_1);
-const SKIP_NATIVE_SHERPA_TESTS = HAS_NATIVE_SHERPA_FIXTURES ||
+const HAS_NATIVE_SHERPA_BINARY = Boolean(new LocalSherpaNeuralEngine().getStatus().binaryPath);
+const SKIP_NATIVE_SHERPA_TESTS =
+  (HAS_NATIVE_SHERPA_FIXTURES && HAS_NATIVE_SHERPA_BINARY) ||
   process.env.AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING === '1'
     ? false
-    : 'Native Sherpa model and pinned Persian WAVs are provisioned by the model setup workflow';
+    : 'Native Sherpa binary and pinned Persian WAVs are provisioned by the native companion/model setup workflow';
 
 function writeTempWavFile(options: {
   filePath: string;

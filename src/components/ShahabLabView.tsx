@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { formatNumberForLocale } from '../utils/formatters';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
+import { formatShahabFootprintSummary } from '../utils/exportProjection';
 import { authorizedShahabFetch } from '../asr-core/ShahabLocalHttpClient';
 
 interface ShahabLabViewProps {
@@ -502,7 +503,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
               {isFa ? 'حجم بسته مدل' : 'Package Footprint'}
             </div>
             <div dir="ltr" className="text-xs font-mono tabular-nums font-semibold text-[var(--avp-warning-text)] mt-1">
-              110.41 MiB Disk · 55.66 Gzip
+              {formatShahabFootprintSummary({ impl, compact })}
             </div>
           </div>
           <div className="bg-[var(--avp-bg-subtle)] border border-[var(--avp-border)] rounded-sm p-2.5">
@@ -556,20 +557,17 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
         </select>
       </div>
 
-      {/* Main Workbench Layout: Vertical Section Rail (md+) + Evidence Canvas */}
-      <div className="md:grid md:grid-cols-[232px_minmax(0,1fr)] md:gap-5 items-start">
-        <aside
+      {/* Main Workbench Layout: Desktop Underline Sub-Tabs (md+) + Evidence Canvas (avoids nested Lab double-sidebar) */}
+      <div className="space-y-4">
+        <nav
           aria-label={isFa ? 'بخش‌های آزمایشگاه شهاب' : 'SHAHAB Lab Sections'}
-          className="hidden md:block bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-md p-2 md:sticky md:top-16"
+          className="hidden md:block bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-md px-2 pt-1.5"
         >
-          <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--avp-text-muted)] border-b border-[var(--avp-border-subtle)] mb-1.5">
-            {isFa ? 'ناوبری آزمایشگاه' : 'Lab Sections'}
-          </div>
           <div
             role="tablist"
-            aria-orientation="vertical"
+            aria-orientation="horizontal"
             aria-label={isFa ? 'بخش‌های آزمایشگاه شهاب' : 'SHAHAB Lab Sections'}
-            className="flex flex-col gap-1"
+            className="flex flex-wrap items-center gap-1 avp-tabs-underline border-b-0"
           >
             {tabs.map((tab, idx) => {
               const isActive = activeSubTab === tab.id;
@@ -583,17 +581,15 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                   data-testid={`shahab-tab-${tab.id}`}
                   onClick={() => setActiveSubTab(tab.id)}
                   onKeyDown={(e) => {
-                    const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'vertical');
+                    const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'horizontal');
                     if (nextIdx === null) return;
                     e.preventDefault();
                     setActiveSubTab(tabs[nextIdx].id);
                     const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
                     buttons?.[nextIdx]?.focus();
                   }}
-                  className={`w-full text-start min-h-[34px] px-2.5 py-1.5 text-xs rounded-sm border-s-2 transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-[var(--avp-accent-soft)] border-[var(--avp-accent)] text-[var(--avp-accent-text)] font-semibold'
-                      : 'border-transparent text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)] font-medium'
+                  className={`avp-tab-underline min-h-[36px] px-2.5 text-xs whitespace-nowrap cursor-pointer ${
+                    isActive ? 'is-active' : ''
                   }`}
                 >
                   {tab.label}
@@ -601,7 +597,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
               );
             })}
           </div>
-        </aside>
+        </nav>
 
         <div className="min-w-0 space-y-4">
 
@@ -737,7 +733,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                   badge="VERIFIED"
                 >
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left border-collapse">
+                    <table dir="ltr" className="w-full text-xs text-left border-collapse">
                       <thead>
                         <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                           <th className="py-2 pr-3">Mission</th>
@@ -877,7 +873,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                       </div>
                     </div>
                     <div className="overflow-x-auto">
-                      <table className="w-full text-xs text-left border-collapse">
+                      <table dir="ltr" className="w-full text-xs text-left border-collapse">
                         <thead>
                           <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                             <th className="py-2 pr-3">Case</th>
@@ -1011,7 +1007,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                         className="flex items-center justify-between gap-3 bg-[var(--avp-bg-subtle)] border border-[var(--avp-border)] px-3 py-2 rounded-sm"
                       >
                         <span className="font-mono text-[var(--avp-text-secondary)]">{gate}</span>
-                        <span className="font-mono text-[11px] text-[var(--avp-text)] text-right">{String(val)}</span>
+                        <span className="font-mono text-[11px] text-[var(--avp-text)] text-end">{String(val)}</span>
                       </div>
                     ))}
                 </div>
@@ -1022,7 +1018,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                 subtitle="Persisted mission status and verifiable artifact provenance"
               >
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse">
+                  <table dir="ltr" className="w-full text-xs text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                         <th className="py-2 pr-3">Mission</th>
@@ -1098,7 +1094,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
 
                     {Array.isArray(perf.optimizationExperiments) && (
                       <div className="overflow-x-auto">
-                        <table className="w-full text-xs text-left border-collapse">
+                        <table dir="ltr" className="w-full text-xs text-left border-collapse">
                           <thead>
                             <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                               <th className="py-2 pr-3">Experiment</th>
@@ -1209,7 +1205,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                       aria-label={isFa ? 'دامنه حافظه واژه' : 'Memory scope'}
                       value={newScope}
                       onChange={(e) => setNewScope(e.target.value)}
-                      className="avp-input w-full min-h-[44px] sm:min-h-[34px] px-2.5 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[34px] px-2.5 text-xs"
                     >
                       <option value="SESSION">SESSION</option>
                       <option value="PROJECT">PROJECT</option>
@@ -1227,7 +1223,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                       aria-label={isFa ? 'وضعیت اعتبارسنجی واژه' : 'Verification status'}
                       value={newVerification}
                       onChange={(e) => setNewVerification(e.target.value)}
-                      className="avp-input w-full min-h-[44px] sm:min-h-[34px] px-2.5 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[34px] px-2.5 text-xs"
                     >
                       <option value="USER_VERIFIED">USER_VERIFIED</option>
                       <option value="UNVERIFIED_CANDIDATE">UNVERIFIED_CANDIDATE</option>
@@ -1348,24 +1344,26 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
             <div className="space-y-4">
               <SectionCard
                 title="Compact Model Research & Honest Package Footprint (SHAHAB-009 / SHAHAB-020)"
-                subtitle="Uncompressed mandatory on-disk package is 110.41 MiB (>100 MiB); gzip 55.66 MiB is transfer-only; zero automatic model activation"
+                subtitle={`Measured package footprint: ${formatShahabFootprintSummary({ impl, compact })}; gzip is transfer-only; zero automatic model activation`}
                 badge={compact?.sub100MiBRuntimeCandidateAvailable ? 'VERIFIED' : 'SUB_100_MIB_UNMET'}
               >
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                <div dir="ltr" className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
                   <div className="bg-[var(--avp-bg-subtle)] border border-[var(--avp-border)] p-3 rounded-sm">
                     <div className="text-[11px] uppercase text-[var(--avp-text-secondary)]">Variant A (Active On-Disk)</div>
                     <div className="font-mono text-[var(--avp-warning-text)] text-sm mt-1">
-                      {impl?.compressionLab?.variantA?.uncompressedDisplay ?? '110.41 MiB'}
+                      {impl?.compressionLab?.variantA?.uncompressedDisplay ??
+                        compact?.activeVariantOnDiskDisplay ??
+                        'NOT_MEASURED'}
                     </div>
                     <div className="text-[11px] text-[var(--avp-text-muted)] mt-0.5">Uncompressed mandatory assets</div>
                   </div>
                   <div className="bg-[var(--avp-bg-subtle)] border border-[var(--avp-border)] p-3 rounded-sm">
                     <div className="text-[11px] uppercase text-[var(--avp-text-secondary)]">Variant B (Lossless Strip)</div>
                     <div className="font-mono text-[var(--avp-text)] text-sm mt-1">
-                      {impl?.compressionLab?.variantB?.uncompressedDisplay ?? '110.41 MiB'}
+                      {impl?.compressionLab?.variantB?.uncompressedDisplay ?? 'NOT_MEASURED'}
                     </div>
                     <div className="text-[11px] text-[var(--avp-text-muted)] mt-0.5">
-                      Parity: {String(impl?.compressionLab?.variantB?.exactTranscriptParity ?? true)}
+                      Parity: {impl?.compressionLab?.variantB?.exactTranscriptParity != null ? String(impl.compressionLab.variantB.exactTranscriptParity) : 'NOT_MEASURED'}
                     </div>
                   </div>
                   <div className="bg-[var(--avp-bg-subtle)] border border-[var(--avp-border)] p-3 rounded-sm">
@@ -1376,7 +1374,9 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                   <div className="bg-[var(--avp-bg-subtle)] border border-[var(--avp-border)] p-3 rounded-sm">
                     <div className="text-[11px] uppercase text-[var(--avp-text-secondary)]">Variant D (Gzip Transfer Only)</div>
                     <div className="font-mono text-[var(--avp-accent-text)] text-sm mt-1">
-                      {impl?.compressionLab?.variantD_gzip?.display ?? '55.66 MiB'}
+                      {impl?.compressionLab?.variantD_gzip?.display ??
+                        compact?.gzipTransferDisplay ??
+                        'NOT_MEASURED'}
                     </div>
                     <div className="text-[11px] text-[var(--avp-text-muted)] mt-0.5">Does NOT satisfy on-disk target</div>
                   </div>
@@ -1388,7 +1388,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                 subtitle="All 9 candidate repositories audited with 40-char immutable SHA pins and zero unapproved weight downloads"
               >
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse">
+                  <table dir="ltr" className="w-full text-xs text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                         <th className="py-2 pr-3">Repository</th>
@@ -1468,7 +1468,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
               >
                 {Array.isArray(runtime?.targetPlatformRegistry) ? (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left border-collapse">
+                    <table dir="ltr" className="w-full text-xs text-left border-collapse">
                       <thead>
                         <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                           <th className="py-2 pr-3">Target</th>
@@ -1641,7 +1641,7 @@ export const ShahabLabView: React.FC<ShahabLabViewProps> = ({
                 <div className="space-y-3 text-xs">
                   {Array.isArray(faultResults?.scenarios) && (
                     <div className="overflow-x-auto">
-                      <table className="w-full text-xs text-left border-collapse">
+                      <table dir="ltr" className="w-full text-xs text-left border-collapse">
                         <thead>
                           <tr className="border-b border-[var(--avp-border)] text-[var(--avp-text-secondary)] text-[11px]">
                             <th className="py-2 pr-3">Scenario ID</th>

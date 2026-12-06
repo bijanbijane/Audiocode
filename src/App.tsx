@@ -240,6 +240,7 @@ export default function App() {
   const [globalSettings, setGlobalSettings] = useState<GlobalSettingsV1>(() => loadGlobalSettings());
   const [inspectorRequestedFocus, setInspectorRequestedFocus] =
     useState<EditorialInspectorFocus | null>(null);
+  const [transcriptFocusNonce, setTranscriptFocusNonce] = useState(0);
 
   // Transport & Adobe Audition Selection state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -5505,6 +5506,7 @@ export default function App() {
       setSideDockTab('files');
     } else if (step === 'transcribe') {
       setMobileStudioPane('center');
+      setTranscriptFocusNonce((n) => n + 1);
     } else if (step === 'review') {
       setMobileStudioPane('suggestions');
       setInspectorRequestedFocus('unified');
@@ -5648,6 +5650,7 @@ export default function App() {
             canRedo={historyRef.current.canRedo()}
             onUndo={handleUndo}
             onRedo={handleRedo}
+            editHistory={historyRef.current.getHistory()}
             executionMode={executionMode}
             onChangeExecutionMode={handleChangeExecutionMode}
             theme={effectiveTheme}
@@ -5918,6 +5921,7 @@ export default function App() {
                   onPunchInSpectralMatchSelectedWords: handlePunchInSpectralMatchSelectedWords,
                   onOptimizeTrilingualAsr: handleOptimizeTrilingualAsr,
                   englishRenderMode,
+                  focusPulseNonce: transcriptFocusNonce,
                 }}
                 sideDockProps={{
                   tracks,

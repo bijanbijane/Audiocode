@@ -268,7 +268,7 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
               className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
             >
               <Edit3 className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
-              <span>{isFa ? 'اصلاح متن فقط' : 'Edit Text Only'}</span>
+              <span>{isFa ? 'ویرایش املای متن (بدون تغییر صوت)' : 'Edit Text Only'}</span>
             </button>
           )}
 
@@ -303,7 +303,7 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
             className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-md bg-[var(--avp-danger-solid)] hover:opacity-90 text-[var(--avp-on-brand)] font-semibold cursor-pointer"
           >
             <Scissors className="w-3 h-3" aria-hidden="true" />
-            <span>{isFa ? 'حذف بازه (Ripple)' : 'Ripple Cut'}</span>
+            <span>{isFa ? 'برش صوت و متن (Ripple)' : 'Ripple Cut Audio'}</span>
           </button>
 
           <button
@@ -313,7 +313,7 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
             className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
           >
             <VolumeX className="w-3 h-3" aria-hidden="true" />
-            <span>{isFa ? 'Room Tone درجا' : 'Room Tone'}</span>
+            <span>{isFa ? 'سکوت درجا (Room Tone)' : 'In-Place Room Tone'}</span>
           </button>
 
           {barModel.kind === 'words' && onRedactSelectedWords && (

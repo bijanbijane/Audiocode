@@ -30,6 +30,7 @@ import {
   NodePublicAsrInferenceExecutor,
   type ProvisionedAsrWindowRunner,
 } from './NodePublicAsrInferenceExecutor';
+import { LocalSherpaNeuralEngine } from '../asr-core/LocalSherpaNeuralEngine';
 import { ingestPublicAudioStream } from './PublicAudioArtifactIngest';
 import { ASRClient } from '../../sdk/typescript/src/index';
 
@@ -128,29 +129,35 @@ function createWindowRunner(overrides: Partial<ProvisionedAsrWindowRunner> = {})
 }
 
 test('AVP-010: Unprovisioned runtime reports honest MODEL_NOT_INSTALLED & fails closed with 503 and zero billing', async () => {
-  const cp = new PlatformControlPlaneService();
-  const gw = new PlatformDataPlaneGateway(cp); // Default executor with zero provisioned ONNX models
-  const key = createIssueKey(cp);
+  const emptyModelsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'avp-empty-models-'));
+  try {
+    const cp = new PlatformControlPlaneService();
+    const isolatedEngine = new LocalSherpaNeuralEngine({ modelSearchDirs: [emptyModelsDir] });
+    const gw = new PlatformDataPlaneGateway(cp, new NodePublicAsrInferenceExecutor([], isolatedEngine));
+    const key = createIssueKey(cp);
 
-  const modelsRes = await gw.listPublicModels(key.plaintextSecretOnce);
-  assert.equal(modelsRes.status, 200);
-  const models = (modelsRes.body as unknown as { data: readonly { modelId: string; availabilityInCurrentContainer: string }[] }).data;
-  const primary = models.find((m) => m.modelId === 'asr-fa-en-v1');
-  assert.equal(primary?.availabilityInCurrentContainer, 'MODEL_NOT_INSTALLED');
+    const modelsRes = await gw.listPublicModels(key.plaintextSecretOnce);
+    assert.equal(modelsRes.status, 200);
+    const models = (modelsRes.body as unknown as { data: readonly { modelId: string; availabilityInCurrentContainer: string }[] }).data;
+    const primary = models.find((m) => m.modelId === 'asr-fa-en-v1');
+    assert.equal(primary?.availabilityInCurrentContainer, 'MODEL_NOT_INSTALLED');
 
-  const gpuModel = models.find((m) => m.modelId === 'qwen3-asr-1.7b-fa');
-  assert.equal(gpuModel?.availabilityInCurrentContainer, 'MODEL_NOT_INSTALLED');
+    const gpuModel = models.find((m) => m.modelId === 'qwen3-asr-1.7b-fa');
+    assert.equal(gpuModel?.availabilityInCurrentContainer, 'MODEL_NOT_INSTALLED');
 
-  const wav1s = buildPcm16WavBuffer(1);
-  const res = await gw.createTranscription({
-    bearerToken: key.plaintextSecretOnce,
-    contentType: 'audio/wav',
-    audioStream: Readable.from([wav1s]),
-    options: { model: 'asr-fa-en-v1' },
-  });
-  assert.equal(res.status, 503);
-  assert.equal(cp.getPortalOverview('org_avapardaz_sandbox').usageEvents.length, 0);
-  assert.equal(cp.getPortalOverview('org_avapardaz_sandbox').reconciliation.ledgerConsumptionMinor, 0);
+    const wav1s = buildPcm16WavBuffer(1);
+    const res = await gw.createTranscription({
+      bearerToken: key.plaintextSecretOnce,
+      contentType: 'audio/wav',
+      audioStream: Readable.from([wav1s]),
+      options: { model: 'asr-fa-en-v1' },
+    });
+    assert.equal(res.status, 503);
+    assert.equal(cp.getPortalOverview('org_avapardaz_sandbox').usageEvents.length, 0);
+    assert.equal(cp.getPortalOverview('org_avapardaz_sandbox').reconciliation.ledgerConsumptionMinor, 0);
+  } finally {
+    await fs.rm(emptyModelsDir, { recursive: true, force: true });
+  }
 });
 
 test('AVP-010: Rejects JSON content-type (415), forbidden fields (400), long_form_async (501), empty (400), oversized (413), and corrupt audio (422)', async () => {

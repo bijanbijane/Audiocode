@@ -54,7 +54,7 @@ describe('Section 117: BatchPersianCorpusBenchmarkCli', () => {
             logits[0 * V + 0] = 5;
             logits[5 * V + 0] = 5;
             return {
-              logits: { type: 'float32', data: logits, dims: [1, frames, V] },
+              logprobs: { type: 'float32', data: logits, dims: [1, frames, V] },
             };
           },
         };

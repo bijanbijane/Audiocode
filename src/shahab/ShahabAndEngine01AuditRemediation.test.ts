@@ -28,6 +28,7 @@ import {
   validateBinaryAudioPayload,
 } from '../security/AudioApiSecurityGuard';
 import { detectAudioContainerFormat } from '../asr-core/CoreAudioIngestion';
+import { LocalSherpaNeuralEngine } from '../asr-core/LocalSherpaNeuralEngine';
 import { SmartAudioEditPipeline } from '../workflow/SmartAudioEditPipeline';
 import { SmartAudioEditJobManager } from '../workflow/SmartAudioEditJobManager';
 import { createSmartAudioEditHttpRouter } from '../workflow/SmartAudioEditHttpRouter';
@@ -484,11 +485,13 @@ test('WP-4: HTTP routers expose aligned 300s limits & X-Project-Id, and analysis
   // 2. HTTP router status limits & validated X-Project-Id
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-audit-http-'));
   const rt = new ShahabZipformerAsrRuntime({ modelDir: tmpDir });
+  const isolatedNeuralEngine = new LocalSherpaNeuralEngine({ modelSearchDirs: [tmpDir] });
   const securityGuard = new AudioApiSecurityGuard({ mode: 'local' });
   const localSession = securityGuard.issueLocalSession('audit-local-user');
   const app = express();
   app.use('/api/shahab', createShahabHttpRouter({ shahabZipformerRuntime: rt, securityGuard }));
   const smartEdit = createSmartAudioEditHttpRouter({
+    neuralEngine: isolatedNeuralEngine,
     shahabZipformerRuntime: rt,
     asrEngine: stubAsr,
     securityGuard,

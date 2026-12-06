@@ -76,7 +76,7 @@ describe('Section 102: NodeOnnxAsrBenchmarkRunner & RIFF/WAV Studio Parser', () 
               if (t < 1 || t > 4) logits[t * V + 0] = 5;
             }
             return {
-              logits: {
+              logprobs: {
                 type: 'float32',
                 data: logits,
                 dims: [1, frames, V],

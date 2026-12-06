@@ -682,7 +682,7 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
       panelClassName="w-full max-w-4xl"
       closeOnBackdropClick={!isInstallingModel}
     >
-      <div className="w-full max-h-[88vh] flex flex-col rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text)] shadow-[var(--avp-shadow-md)] overflow-hidden">
+      <div className="w-full h-[min(88vh,740px)] flex flex-col rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text)] shadow-[var(--avp-shadow-md)] overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] flex items-center justify-between shrink-0">
           <div>
@@ -710,79 +710,98 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
           </button>
         </div>
 
-        {/* Navigation tabs */}
-        <div
-          role="tablist"
-          aria-label={isFa ? 'بخش‌های مدیریت مدل و سلامت' : 'Lifecycle and Health Sections'}
-          className="px-5 pt-2 border-b border-[var(--avp-border)] flex items-center gap-3 overflow-x-auto shrink-0 bg-[var(--avp-surface)]"
-        >
-          {tabs.map((t, idx) => {
-            const active = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                data-testid={`lifecycle-tab-${t.id}`}
-                onClick={() => setActiveTab(t.id)}
-                onKeyDown={(e) => {
-                  const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'horizontal');
-                  if (nextIdx !== null) {
-                    e.preventDefault();
-                    const nextId = tabs[nextIdx].id;
-                    setActiveTab(nextId);
-                    const el = e.currentTarget
-                      .closest('[role="tablist"]')
-                      ?.querySelector<HTMLButtonElement>(`[data-testid="lifecycle-tab-${nextId}"]`);
-                    el?.focus();
-                  }
-                }}
-                className={`min-h-[44px] sm:min-h-[36px] pb-2 pt-1.5 px-1 inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap border-b-2 cursor-pointer transition-colors ${
-                  active
-                    ? 'border-[var(--avp-accent)] text-[var(--avp-accent-text)] font-semibold'
-                    : 'border-transparent text-[var(--avp-text-muted)] hover:text-[var(--avp-text)]'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Body */}
-        <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
-          {statusMessage && (
-            <div
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-              data-testid="lifecycle-status-message"
-              className="rounded-lg border border-[var(--avp-accent)]/35 bg-[var(--avp-accent-soft)] px-3 py-2 text-[var(--avp-accent-text)] font-medium"
+        {/* 2-Pane Navigation + Content Body (matches SettingsCenterModal hierarchy) */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+          {/* Mobile Section Picker (<768px) */}
+          <div className="md:hidden shrink-0 border-b border-[var(--avp-border)] bg-[var(--avp-bg)] px-4 py-2.5">
+            <label htmlFor="lifecycle-mobile-tab-select" className="sr-only">
+              {isFa ? 'بخش‌های مدیریت مدل و سلامت' : 'Lifecycle and Health Sections'}
+            </label>
+            <select
+              id="lifecycle-mobile-tab-select"
+              data-testid="lifecycle-mobile-tab-select"
+              value={activeTab}
+              onChange={(e) => setActiveTab(e.target.value as LifecycleModalTab)}
+              className="avp-select w-full min-h-[44px] text-xs font-semibold text-[var(--avp-text)] px-3"
             >
-              {statusMessage}
-            </div>
-          )}
+              {tabs.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
-          {activeTab === 'model' && (
-            <div className="space-y-3">
-              <div className="rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-shell)] p-3.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold flex items-center gap-2">
-                    <span>{isFa ? 'وضعیت مدل محلی:' : 'Local Model Status:'}</span>
-                    <span
-                      data-testid="model-lifecycle-state"
-                      data-state={modelSnap.state}
-                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                        modelSnap.state === 'MODEL_READY' || modelSnap.state === 'MODEL_AVAILABLE'
-                          ? 'bg-[var(--avp-success-soft)] text-[var(--avp-success-text)] border-[var(--avp-success)]/35'
-                          : modelSnap.state === 'INTEGRITY_FAILURE'
-                            ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger-text)] border-[var(--avp-danger)]/35'
-                            : 'bg-[var(--avp-warning-soft)] text-[var(--avp-warning-text)] border-[var(--avp-warning)]/35'
-                      }`}
-                    >
+          {/* Desktop Vertical Navigation Rail (>=768px) */}
+          <div
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label={isFa ? 'بخش‌های مدیریت مدل و سلامت' : 'Lifecycle and Health Sections'}
+            className="hidden md:flex md:w-[220px] shrink-0 md:border-e border-[var(--avp-border)] bg-[var(--avp-bg)] md:p-3 md:overflow-y-auto md:flex-col gap-1"
+          >
+            {tabs.map((t, idx) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  data-testid={`lifecycle-tab-${t.id}`}
+                  onClick={() => setActiveTab(t.id)}
+                  onKeyDown={(e) => {
+                    const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'vertical');
+                    if (nextIdx !== null) {
+                      e.preventDefault();
+                      const nextId = tabs[nextIdx].id;
+                      setActiveTab(nextId);
+                      const el = e.currentTarget
+                        .closest('[role="tablist"]')
+                        ?.querySelector<HTMLButtonElement>(`[data-testid="lifecycle-tab-${nextId}"]`);
+                      el?.focus();
+                    }
+                  }}
+                  className={`avp-nav-item ${active ? 'avp-nav-item-active' : ''}`}
+                >
+                  {t.icon}
+                  <span className="truncate">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Body */}
+          <div className="p-5 overflow-y-auto flex-1 min-w-0 space-y-4 text-xs">
+            {statusMessage && (
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-testid="lifecycle-status-message"
+                className="rounded-lg border border-[var(--avp-accent)]/35 bg-[var(--avp-accent-soft)] px-3 py-2 text-[var(--avp-accent-text)] font-medium"
+              >
+                {statusMessage}
+              </div>
+            )}
+
+            {activeTab === 'model' && (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-shell)] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold flex items-center gap-2">
+                      <span>{isFa ? 'وضعیت مدل محلی:' : 'Local Model Status:'}</span>
+                      <span
+                        data-testid="model-lifecycle-state"
+                        data-state={modelSnap.state}
+                        className={`avp-badge ${
+                          modelSnap.state === 'MODEL_READY' || modelSnap.state === 'MODEL_AVAILABLE'
+                            ? 'avp-badge-success'
+                            : modelSnap.state === 'INTEGRITY_FAILURE'
+                              ? 'avp-badge-danger'
+                              : 'avp-badge-warning'
+                        }`}
+                      >
                       {!modelSnap.initialized
                         ? isFa
                           ? 'در حال بررسی'
@@ -885,9 +904,9 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
                   data-testid="btn-install-browser-persian-model"
                   disabled={isInstallingModel}
                   onClick={handleAutoInstallBrowserShenavaModel}
-                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[36px]"
+                  className="avp-btn avp-btn-primary w-full sm:w-auto max-w-full !h-auto min-h-[44px] sm:min-h-[36px] !whitespace-normal text-center py-2 leading-snug"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     {isInstallingModel
                       ? isFa
@@ -899,8 +918,8 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
                   </span>
                 </button>
 
-                <label className="avp-btn avp-btn-tonal cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
+                <label className="avp-btn avp-btn-tonal cursor-pointer w-full sm:w-auto max-w-full !h-auto min-h-[44px] sm:min-h-[32px] !whitespace-normal text-center py-2 sm:py-1 leading-snug">
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     {isInstallingModel
                       ? isFa
@@ -920,8 +939,8 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
                   />
                 </label>
 
-                <label className="avp-btn avp-btn-outline cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
+                <label className="avp-btn avp-btn-outline cursor-pointer w-full sm:w-auto max-w-full !h-auto min-h-[44px] sm:min-h-[32px] !whitespace-normal text-center py-2 sm:py-1 leading-snug">
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span>{isFa ? 'وارد کردن واژگان (tokens.txt)' : 'Import tokens.txt'}</span>
                   <input
                     data-testid="model-tokens-file-input"
@@ -1203,6 +1222,7 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
     </AccessibleModal>

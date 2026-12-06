@@ -367,7 +367,7 @@ export const PlatformAccountProvider: React.FC<{ readonly children: React.ReactN
                 maxLength={1024}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
-                placeholder={authMode === 'register' ? (isFa ? 'حداقل ۱۰ نویسه' : 'At least 10 characters') : '••••••••'}
+                placeholder={authMode === 'register' ? (isFa ? 'حداقل ۱۰ نویسه' : 'At least 10 characters') : (isFa ? 'رمز عبور حساب' : 'Account password')}
                 className="avp-input w-full min-h-[44px] sm:min-h-[38px] text-sm"
               />
             </div>

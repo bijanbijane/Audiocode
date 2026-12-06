@@ -40,6 +40,10 @@ import {
   mapExportDefaultFormatToRenderConfig,
   sanitizeExportFileName,
 } from '../utils/formatters';
+import {
+  extractApprovedCutsFromSnapshot,
+  projectTokensAndDurationForApprovedCuts,
+} from '../utils/exportProjection';
 
 interface RenderExportModalProps {
   isOpen: boolean;
@@ -124,13 +128,7 @@ function formatSrtTimestamp(sec: number): string {
   )},${String(ms).padStart(3, '0')}`;
 }
 
-function buildSrtSubtitles(
-  tokens: PersianWordToken[],
-  approvedCuts: readonly {
-    readonly startFlicks: number;
-    readonly endFlicks: number;
-  }[] = [],
-): string {
+function buildSrtSubtitles(tokens: PersianWordToken[]): string {
   const active = tokens.filter((t) => !t.isCrosstalkSuppressed);
   if (active.length === 0) return '';
   const blocks: string[] = [];
@@ -139,25 +137,10 @@ function buildSrtSubtitles(
 
   for (let i = 0; i < active.length; i += chunkSize) {
     const slice = active.slice(i, i + chunkSize);
-    const projectTimeAfterCuts = (sourceSec: number): number => {
-      let shifted = sourceSec;
-      for (const cut of approvedCuts) {
-        const cutStart = flicksToSeconds(cut.startFlicks);
-        const cutEnd = flicksToSeconds(cut.endFlicks);
-        if (sourceSec >= cutEnd) {
-          shifted -= Math.max(0, cutEnd - cutStart);
-        } else if (sourceSec > cutStart) {
-          shifted -= Math.max(0, sourceSec - cutStart);
-        }
-      }
-      return Math.max(0, shifted);
-    };
-    const startSec = projectTimeAfterCuts(flicksToSeconds(slice[0].range.startFlicks));
-    const endSec = projectTimeAfterCuts(
-      Math.max(
-        flicksToSeconds(slice[slice.length - 1].range.endFlicks),
-        flicksToSeconds(slice[0].range.startFlicks) + 0.4,
-      ),
+    const startSec = flicksToSeconds(slice[0].range.startFlicks);
+    const endSec = Math.max(
+      flicksToSeconds(slice[slice.length - 1].range.endFlicks),
+      startSec + 0.4,
     );
     const line = slice.map((w) => w.displayText).join(' ');
     blocks.push(
@@ -381,8 +364,18 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     );
   };
 
+  const approvedCuts = useMemo(
+    () => extractApprovedCutsFromSnapshot(workflowState.edlSnapshot),
+    [workflowState.edlSnapshot],
+  );
+
+  const projectedExport = useMemo(
+    () => projectTokensAndDurationForApprovedCuts(tokens, totalDurationSec, approvedCuts),
+    [tokens, totalDurationSec, approvedCuts],
+  );
+
   const handleExportCleanText = () => {
-    const text = buildCleanTranscriptText(tokens, isFa);
+    const text = buildCleanTranscriptText(projectedExport.tokens, isFa);
     const fileName = `${cleanBaseName || 'transcript'}.txt`;
     triggerBrowserDownload(
       text || (isFa ? 'متنی برای خروجی یافت نشد.' : 'No transcript words available.'),
@@ -397,13 +390,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleExportSrt = () => {
-    const approvedCuts = workflowState.edlSnapshot?.proposals
-      .filter((proposal) => proposal.status === 'APPROVED')
-      .map((proposal) => ({
-        startFlicks: proposal.originalRange?.startFlicks ?? proposal.proposedRange?.startFlicks ?? 0,
-        endFlicks: proposal.originalRange?.endFlicks ?? proposal.proposedRange?.endFlicks ?? 0,
-      })) ?? [];
-    const srt = buildSrtSubtitles(tokens, approvedCuts);
+    const srt = buildSrtSubtitles(projectedExport.tokens);
     const fileName = `${cleanBaseName || 'subtitles'}.srt`;
     triggerBrowserDownload(srt || '', fileName, 'text/plain;charset=utf-8');
     setExportedArtifactNotice(
@@ -414,7 +401,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleExportVtt = () => {
-    const vtt = exportTranscriptToVtt(tokens);
+    const vtt = exportTranscriptToVtt(projectedExport.tokens);
     const fileName = `${cleanBaseName || 'subtitles'}.vtt`;
     triggerBrowserDownload(vtt || 'WEBVTT\n\n', fileName, 'text/vtt;charset=utf-8');
     setExportedArtifactNotice(
@@ -425,7 +412,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleExportTextGrid = () => {
-    const textGrid = exportTranscriptToPraatTextGrid(tokens, totalDurationSec);
+    const textGrid = exportTranscriptToPraatTextGrid(
+      projectedExport.tokens,
+      projectedExport.durationSec,
+    );
     const fileName = `${cleanBaseName || 'subtitles'}.TextGrid`;
     triggerBrowserDownload(textGrid || '', fileName, 'text/plain;charset=utf-8');
     setExportedArtifactNotice(
@@ -443,11 +433,13 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       projectTitle,
       exportedAtIso: new Date().toISOString(),
       sampleRate: projectSampleRate,
-      totalDurationSec,
-      wordCount: tokens.length,
+      totalDurationSec: projectedExport.durationSec,
+      sourceDurationSec: totalDurationSec,
+      wordCount: projectedExport.tokens.length,
+      removedWordCount: projectedExport.removedWordCount,
       approvedEdlCount,
       edlProposalCount: workflowState.edlSnapshot?.proposals.length ?? 0,
-      transcript: tokens.map((t) => ({
+      transcript: projectedExport.tokens.map((t) => ({
         text: t.displayText,
         speaker: t.speakerName || t.trackId,
         disfluency: Boolean(t.isDisfluency),
@@ -485,7 +477,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     );
   };
 
-  const activeWordsCount = tokens.length;
+  const activeWordsCount = projectedExport.tokens.filter((t) => !t.isCrosstalkSuppressed).length;
   const approvedCutsCount =
     workflowState.edlSnapshot?.proposals.filter((p) => p.status === 'APPROVED').length ?? 0;
 
@@ -558,7 +550,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 {isFa ? 'مدت‌زمان پروژه' : 'Duration'}
               </div>
               <div className="font-mono font-bold text-[var(--avp-text)] mt-0.5 tabular-nums">
-                {formatNumberForLocale(totalDurationSec, { persianDigits, maximumFractionDigits: 1 })}{' '}
+                {formatNumberForLocale(projectedExport.durationSec, { persianDigits, maximumFractionDigits: 1 })}{' '}
                 {isFa ? 'ثانیه' : 's'}
               </div>
             </div>
@@ -598,7 +590,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                   disabled={isRunning}
                   onChange={(e) => setCustomFileName(e.target.value)}
                   dir="auto"
-                  className="flex-1 min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] text-xs text-[var(--avp-text)] focus:outline-none focus:border-[var(--avp-brand)]"
+                  className="avp-input flex-1 min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs"
                 />
                 <span
                   className="text-xs font-mono text-[var(--avp-text-secondary)] px-2.5 py-1.5 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)]"
@@ -626,7 +618,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     setEncoding(e.target.value as RenderExportEncoding);
                     setExportResultDirty(true);
                   }}
-                  className="w-full min-h-[44px] sm:min-h-[36px] sm:h-9 rounded-xl bg-[var(--avp-bg)] border border-[var(--avp-border)] px-3 text-xs text-[var(--avp-text)] focus:outline-none focus:border-[var(--avp-brand)] cursor-pointer"
+                  className="avp-select w-full min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs cursor-pointer"
                 >
                   <option value="pcm16">
                     {isFa ? 'WAV · 16-bit PCM (استاندارد)' : 'WAV · 16-bit PCM (Standard)'}
@@ -656,7 +648,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     setTargetSampleRate(Number(e.target.value) as SampleRate);
                     setExportResultDirty(true);
                   }}
-                  className="w-full min-h-[44px] sm:min-h-[36px] sm:h-9 rounded-xl bg-[var(--avp-bg)] border border-[var(--avp-border)] px-3 text-xs text-[var(--avp-text)] focus:outline-none focus:border-[var(--avp-brand)] cursor-pointer"
+                  className="avp-select w-full min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs cursor-pointer"
                 >
                   <option value={48000}>
                     {isFa ? '48 kHz · استودیو و پادکست' : '48 kHz · Studio / Podcast'}
@@ -843,14 +835,14 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
         {/* Instant Script, Subtitle & DAW Project Deliverables */}
         <div className="p-5 bg-[var(--avp-surface-2)]/40 flex flex-col justify-between gap-4">
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-[var(--avp-text)] flex items-center gap-1.5">
                 <FileCode2 className="w-4 h-4 text-[var(--avp-brand)]" />
                 <span>
                   {isFa ? 'خروجی‌های فوری متن، زیرنویس و پروژه' : 'Instant Text, Subtitle & Project Files'}
                 </span>
               </span>
-              <span className="text-[11px] text-[var(--avp-text-muted)] font-mono">
+              <span className="avp-badge avp-badge-accent shrink-0">
                 {isFa ? 'خروجی فوری' : '1-Click Export'}
               </span>
             </div>
@@ -910,40 +902,52 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" />
+                <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
               </button>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="btn-export-vtt"
-                  onClick={handleExportVtt}
-                  className="min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                >
+              <button
+                type="button"
+                data-testid="btn-export-vtt"
+                onClick={handleExportVtt}
+                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] flex items-center justify-center text-[var(--avp-brand)] shrink-0">
+                    <Subtitles className="w-4 h-4" />
+                  </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--avp-text)] truncate">WebVTT (.vtt)</div>
+                    <div className="text-xs font-bold text-[var(--avp-text)]">
+                      {isFa ? 'زیرنویس وب WebVTT (.vtt)' : 'Web Captions (.vtt)'}
+                    </div>
                     <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
-                      {isFa ? 'زیرنویس وب' : 'Web captions'}
+                      {isFa ? 'هماهنگ با برش‌ها برای پخش‌کننده‌های وب' : 'Cut-synchronized captions for web players'}
                     </div>
                   </div>
-                  <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
-                </button>
+                </div>
+                <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
+              </button>
 
-                <button
-                  type="button"
-                  data-testid="btn-export-textgrid"
-                  onClick={handleExportTextGrid}
-                  className="min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                >
+              <button
+                type="button"
+                data-testid="btn-export-textgrid"
+                onClick={handleExportTextGrid}
+                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] flex items-center justify-center text-[var(--avp-brand)] shrink-0">
+                    <Sliders className="w-4 h-4" />
+                  </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-[var(--avp-text)] truncate">TextGrid</div>
+                    <div className="text-xs font-bold text-[var(--avp-text)]">
+                      {isFa ? 'برچسب آواشناسی Praat (.TextGrid)' : 'Praat Phonetic Tiers (.TextGrid)'}
+                    </div>
                     <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
-                      {isFa ? 'آواشناسی Praat' : 'Praat phonetic tiers'}
+                      {isFa ? 'تحلیل آوایی و واژگانی هم‌زمان با تایملاین' : 'Phonetic and linguistic interval tiers'}
                     </div>
                   </div>
-                  <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
-                </button>
-              </div>
+                </div>
+                <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
+              </button>
 
               <button
                 type="button"

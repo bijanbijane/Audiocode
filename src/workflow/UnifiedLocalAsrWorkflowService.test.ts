@@ -9,7 +9,18 @@ function createNativeWorkflowFixture() {
   const requestedModelIds: Array<string | undefined> = [];
   const companionClient: NativeCompanionTransport = {
     async getHealth() {
-      return { serviceVersion: 'test', runtime: { available: true } };
+      return {
+        serviceVersion: 'test',
+        runtime: {
+          available: true,
+          installedModels: [
+            {
+              modelId: 'Reza2kn/Shenava-Rizeh',
+              integrityVerified: true,
+            },
+          ],
+        },
+      };
     },
     async transcribePcm() {
       throw new Error('The streaming transport path should be used.');

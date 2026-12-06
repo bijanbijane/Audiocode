@@ -622,7 +622,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
             </div>
 
             {/* 4-Step Visual Workflow Explanation (flat L0/L1 surfaces, no double borders) */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-5 text-start border-t border-[var(--avp-border-subtle)]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-5 text-start border-t border-[var(--avp-border-subtle)]">
               {[
                 {
                   num: isFa ? '۱' : '1',

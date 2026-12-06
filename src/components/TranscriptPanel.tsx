@@ -22,6 +22,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  INLINE_SEARCH_MIN_VIEWPORT_WIDTH,
+} from '../studio/layoutUtils';
+import {
   PersianWordToken,
   RecommendationActionMode,
   Track,
@@ -137,6 +140,7 @@ interface TranscriptPanelProps {
   englishRenderMode?: EnglishScriptRenderMode;
   onOpenLinguisticsInspector?: () => void;
   onOpenExportModal?: () => void;
+  focusPulseNonce?: number;
 }
 
 interface MemoWordProps {
@@ -443,6 +447,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onApplyCustomLexicon,
   onOpenLinguisticsInspector,
   onOpenExportModal,
+  focusPulseNonce = 0,
 }) => {
   const isFa = locale === 'fa';
   const [layer, setLayer] = useState<TranscriptLayer>('display');
@@ -487,6 +492,25 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   );
   const [windowPage, setWindowPage] = useState<number>(0);
   const [showInterWordPauses, setShowInterWordPauses] = useState<boolean>(true);
+  const [focusPulseActive, setFocusPulseActive] = useState<boolean>(false);
+
+  const hasLocalAsrReady = Boolean(
+    shahabRuntimeStatus?.available ||
+      companionHealth?.runtime?.available ||
+      hasBrowserInstalledModel,
+  );
+
+  useEffect(() => {
+    if (!focusPulseNonce) return;
+    const container = streamContainerRef.current;
+    if (container) {
+      container.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      container.focus({ preventScroll: true });
+    }
+    setFocusPulseActive(true);
+    const timer = window.setTimeout(() => setFocusPulseActive(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [focusPulseNonce]);
 
   useEffect(() => {
     const firstTrackId = tracks[0]?.id ?? 'track-host';
@@ -1045,9 +1069,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     >
       {/* Responsive Editorial Toolbar (Wraps cleanly in narrow 468px tablet panes & mobile, Single-Line >=1280px) */}
       <div className="relative shrink-0">
-        <div className="min-h-[44px] xl:min-h-[38px] px-2.5 sm:px-3 py-1.5 xl:py-1 border-b border-[var(--avp-border)] bg-[var(--avp-surface)] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-          {/* Row 1 (<xl) / Start (xl+): Title + Word Count Pill + Inline Desktop Search / Compact Search Toggle */}
-          <div className="flex items-center justify-between sm:justify-start gap-1.5 sm:gap-2 min-w-0 shrink-0 xl:flex-1">
+        <div className="min-h-[40px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 sm:py-1 border-b border-[var(--avp-border)] bg-[var(--avp-surface)] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+          {/* Cluster 1 (Row 1 Start): Title + Word Count + Inline Desktop Search (2xl+) */}
+          <div className="order-1 flex items-center gap-1.5 sm:gap-2 min-w-0 2xl:flex-1">
             <div className="flex items-center gap-1.5 shrink-0">
               <h2 className="text-[12px] sm:text-[12.5px] font-bold text-[var(--avp-text)] whitespace-nowrap">
                 {isFa ? 'متن رونویسی' : 'Transcript'}
@@ -1059,230 +1083,256 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 <bdi dir="ltr" className="avp-bidi-num font-mono font-semibold">
                   {formatNumberForLocale(tokens.length, { persianDigits })}
                 </bdi>
-                <span className="hidden xl:inline ms-1">{isFa ? 'واژه' : 'words'}</span>
+                <span className="hidden 2xl:inline ms-1">{isFa ? 'واژه' : 'words'}</span>
               </span>
             </div>
 
-            <span className="avp-divider-v hidden xl:inline-block" aria-hidden="true" />
+            <span className="avp-divider-v hidden 2xl:inline-block" aria-hidden="true" />
 
-          {/* Desktop Inline Search Input (xl+) */}
-          <div className="hidden xl:flex items-center gap-1 flex-1 min-w-0 max-w-[220px]">
-            <div className="relative flex-1 min-w-0">
-              <Search
-                className="w-3.5 h-3.5 text-[var(--avp-text-faint)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <input
-                type="text"
-                data-testid="input-phonetic-search"
-                aria-label={isFa ? 'جستجو در متن رونویسی' : 'Search transcript'}
-                value={phoneticQuery}
-                onChange={(e) => setPhoneticQuery(e.target.value)}
-                placeholder={isFa ? 'جستجو در متن...' : 'Search transcript...'}
-                className="avp-input h-[26px] w-full ps-7 pe-7 text-xs"
-              />
-              {phoneticQuery ? (
-                <button
-                  type="button"
-                  onClick={() => setPhoneticQuery('')}
-                  aria-label={isFa ? 'پاک کردن جستجو' : 'Clear search'}
-                  className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] absolute top-1/2 -translate-y-1/2 end-1 text-[var(--avp-text-muted)] hover:text-[var(--avp-text)] cursor-pointer"
-                >
-                  <X className="w-3 h-3" strokeWidth={1.75} />
-                </button>
-              ) : (
-                <kbd
+            {/* Wide Desktop Inline Search Input (2xl+ >= 1536px to prevent 1280/1440px toolbar overlap) */}
+            <div
+              data-inline-search-min-width={INLINE_SEARCH_MIN_VIEWPORT_WIDTH}
+              className="hidden 2xl:flex items-center gap-1 flex-1 min-w-[140px] max-w-[220px]"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-3.5 h-3.5 text-[var(--avp-text-faint)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none"
+                  strokeWidth={1.75}
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 end-1.5 inline-flex items-center justify-center h-[18px] px-1 rounded border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] text-[11px] font-mono text-[var(--avp-text-faint)]"
-                >
-                  /
-                </kbd>
-              )}
-            </div>
-
-            {phoneticQuery.trim() && (
-              <div className="flex items-center gap-0.5 shrink-0">
-                <span
-                  data-testid="phonetic-search-hit-count"
-                  className="text-[11px] avp-bidi-num text-[var(--avp-text-secondary)] px-1"
-                >
-                  {searchMatchedIds.length > 0
-                    ? `${(activeMatchIdx % searchMatchedIds.length) + 1}/${searchMatchedIds.length}`
-                    : '0'}
-                </span>
-                <button
-                  type="button"
-                  disabled={searchMatchedIds.length === 0}
-                  onClick={() => jumpToSearchMatch(activeMatchIdx - 1)}
-                  aria-label={isFa ? 'نتیجه قبلی' : 'Previous match'}
-                  className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
-                </button>
-                <button
-                  type="button"
-                  disabled={searchMatchedIds.length === 0}
-                  onClick={() => jumpToSearchMatch(activeMatchIdx + 1)}
-                  aria-label={isFa ? 'نتیجه بعدی' : 'Next match'}
-                  className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
-                </button>
-                {searchMatchedIds.length > 0 && (
+                />
+                <input
+                  type="text"
+                  data-testid="input-phonetic-search"
+                  aria-label={isFa ? 'جستجو در متن رونویسی' : 'Search transcript'}
+                  value={phoneticQuery}
+                  onChange={(e) => setPhoneticQuery(e.target.value)}
+                  placeholder={isFa ? 'جستجو در متن...' : 'Search transcript...'}
+                  className="avp-input h-[26px] w-full ps-7 pe-7 text-xs"
+                />
+                {phoneticQuery ? (
                   <button
                     type="button"
-                    data-testid="btn-select-search-hits"
-                    onClick={handleSelectAllSearchHits}
-                    className="avp-btn avp-btn-sm avp-btn-tonal min-h-[26px]"
+                    onClick={() => setPhoneticQuery('')}
+                    aria-label={isFa ? 'پاک کردن جستجو' : 'Clear search'}
+                    className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] absolute top-1/2 -translate-y-1/2 end-1 text-[var(--avp-text-muted)] hover:text-[var(--avp-text)] cursor-pointer"
                   >
-                    {isFa ? 'انتخاب' : 'Select'}
+                    <X className="w-3 h-3" strokeWidth={1.75} />
                   </button>
+                ) : (
+                  <kbd
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 -translate-y-1/2 end-1.5 inline-flex items-center justify-center h-[18px] px-1 rounded border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] text-[11px] font-mono text-[var(--avp-text-faint)]"
+                  >
+                    /
+                  </kbd>
                 )}
               </div>
-            )}
+
+              {phoneticQuery.trim() && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <span
+                    data-testid="phonetic-search-hit-count"
+                    className="text-[11px] avp-bidi-num text-[var(--avp-text-secondary)] px-1"
+                  >
+                    {searchMatchedIds.length > 0
+                      ? `${(activeMatchIdx % searchMatchedIds.length) + 1}/${searchMatchedIds.length}`
+                      : '0'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={searchMatchedIds.length === 0}
+                    onClick={() => jumpToSearchMatch(activeMatchIdx - 1)}
+                    aria-label={isFa ? 'نتیجه قبلی' : 'Previous match'}
+                    className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={searchMatchedIds.length === 0}
+                    onClick={() => jumpToSearchMatch(activeMatchIdx + 1)}
+                    aria-label={isFa ? 'نتیجه بعدی' : 'Next match'}
+                    className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  </button>
+                  {searchMatchedIds.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="btn-select-search-hits"
+                      onClick={handleSelectAllSearchHits}
+                      className="avp-btn avp-btn-sm avp-btn-tonal min-h-[26px]"
+                    >
+                      {isFa ? 'انتخاب' : 'Select'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Compact/Tablet Search Toggle Icon Button (<xl) */}
-          <div className="xl:hidden shrink-0">
+          {/* Cluster 2 (Row 2 on <sm, Row 1/2 End on sm+): Mode & Layer Segmented Controls */}
+          <div className="order-3 sm:order-2 flex items-center gap-1.5 min-w-0 w-full sm:w-auto">
+            <div
+              role="group"
+              aria-label={isFa ? 'حالت تعامل واژه' : 'Word interaction mode'}
+              className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-w-[110px] p-[2px]"
+            >
+              {(['NAVIGATION', 'EDIT'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`btn-word-mode-${mode.toLowerCase()}`}
+                  onClick={() => onToggleWordInteractionMode?.(mode)}
+                  aria-pressed={wordInteractionMode === mode}
+                  title={
+                    mode === 'NAVIGATION'
+                      ? (isFa ? 'حالت ناوبری — میان‌بر N' : 'Navigation mode — N shortcut')
+                      : (isFa ? 'حالت ویرایش — میان‌بر E' : 'Edit mode — E shortcut')
+                  }
+                  className="avp-segmented-item flex-1 sm:flex-initial min-h-[40px] sm:min-h-[24px] px-2"
+                >
+                  {mode === 'NAVIGATION'
+                    ? (isFa ? 'ناوبری' : 'Navigation')
+                    : (isFa ? 'ویرایش' : 'Edit')}
+                </button>
+              ))}
+            </div>
+            <div
+              role="group"
+              aria-label={isFa ? 'لایه متن' : 'Transcript layer'}
+              className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial p-[2px]"
+            >
+              {layerLabels.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`btn-transcript-layer-${item.id}`}
+                  onClick={() => setLayer(item.id)}
+                  aria-pressed={layer === item.id}
+                  className="avp-segmented-item flex-1 sm:flex-initial min-h-[40px] sm:min-h-[24px] px-2"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Cluster 3 (Row 1 End on <sm, Row 2 End on sm+): Search (<2xl), Pauses, Text Tools, Setup & ASR */}
+          <div className="order-2 sm:order-3 flex items-center justify-end gap-1 sm:gap-1.5 min-w-0 shrink-0">
+            <div className="2xl:hidden shrink-0">
+              <button
+                type="button"
+                data-testid="btn-toggle-mobile-search"
+                aria-expanded={showMobileSearch}
+                aria-label={isFa ? 'جستجو در متن' : 'Search transcript'}
+                onClick={() => setShowMobileSearch((v) => !v)}
+                className={`avp-btn-icon avp-btn-icon-sm min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] ${
+                  showMobileSearch || phoneticQuery.trim() ? 'avp-btn-tonal' : ''
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+
             <button
               type="button"
-              data-testid="btn-toggle-mobile-search"
-              aria-expanded={showMobileSearch}
-              aria-label={isFa ? 'جستجو در متن' : 'Search transcript'}
-              onClick={() => setShowMobileSearch((v) => !v)}
-              className={`avp-btn-icon avp-btn-icon-sm min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] ${
-                showMobileSearch || phoneticQuery.trim() ? 'avp-btn-tonal' : ''
+              data-testid="btn-toggle-pause-markers"
+              aria-pressed={showInterWordPauses}
+              aria-label={isFa ? 'نمایش فاصله و مکث بین کلمات' : 'Show pauses between words'}
+              title={isFa ? 'نمایش مکث و سکوت بین کلمات' : 'Show pauses & silences between words'}
+              onClick={() => setShowInterWordPauses((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
+                showInterWordPauses
+                  ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                  : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
               }`}
             >
-              <Search className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
+              <span className="hidden 2xl:inline">{isFa ? 'مکث‌ها' : 'Pauses'}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="btn-toggle-advanced-text-tools"
+              aria-expanded={showAdvancedTools}
+              aria-label={isFa ? 'ابزارهای متنی' : 'Text Tools'}
+              title={isFa ? 'ابزارهای متنی' : 'Text Tools'}
+              onClick={() => setShowAdvancedTools((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
+                showAdvancedTools
+                  ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                  : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
+              }`}
+            >
+              <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden 2xl:inline">{isFa ? 'ابزارهای متنی' : 'Text Tools'}</span>
+              {showAdvancedTools ? (
+                <ChevronUp className="w-3 h-3 hidden sm:inline" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3 h-3 hidden sm:inline" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
+
+            {!hasLocalAsrReady && !isCheckingCompanion && onOpenLocalModelInstaller && (
+              <button
+                type="button"
+                data-testid="btn-transcript-model-setup"
+                onClick={onOpenLocalModelInstaller}
+                title={
+                  isFa
+                    ? 'راه‌اندازی و نصب مدل فارسی محلی با ۱ کلیک'
+                    : 'Set up local Persian ASR model (1-click)'
+                }
+                className="hidden sm:inline-flex avp-btn avp-btn-sm avp-btn-outline min-h-[26px] h-[26px] shrink-0 text-[var(--avp-accent-text)]"
+              >
+                <Sparkles className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+                <span className="hidden 2xl:inline">
+                  {isFa ? 'راه‌اندازی مدل محلی' : 'Setup Local ASR'}
+                </span>
+                <span className="2xl:hidden">{isFa ? 'نصب مدل' : 'Setup ASR'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="btn-run-persian-asr"
+              disabled={isTranscribingAsr}
+              onClick={onRunPersianAsr}
+              aria-label={
+                isTranscribingAsr
+                  ? isFa
+                    ? 'در حال رونویسی'
+                    : 'Transcribing'
+                  : isFa
+                    ? 'شروع رونویسی (ASR)'
+                    : 'Transcribe audio'
+              }
+              className={`avp-btn avp-btn-sm min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[26px] sm:h-[26px] shrink-0 ${
+                tokens.length === 0 ? 'avp-btn-primary' : 'avp-btn-tonal'
+              }`}
+            >
+              {isTranscribingAsr ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">
+                {isTranscribingAsr
+                  ? isFa
+                    ? 'در حال رونویسی...'
+                    : 'Transcribing...'
+                  : isFa
+                    ? 'رونویسی (ASR)'
+                    : 'Transcribe'}
+              </span>
             </button>
           </div>
         </div>
 
-        {/* Row 2 (<xl) / End (xl+): Layer Segmented + Framed Text Tools + ASR Trigger */}
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 min-w-0 max-w-full w-full sm:w-auto">
-          <div
-            role="group"
-            aria-label={isFa ? 'حالت تعامل واژه' : 'Word interaction mode'}
-            className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-w-[120px] min-h-[44px] sm:min-h-[28px] sm:h-[28px] p-[2px]"
-          >
-            {(['NAVIGATION', 'EDIT'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                data-testid={`btn-word-mode-${mode.toLowerCase()}`}
-                onClick={() => onToggleWordInteractionMode?.(mode)}
-                aria-pressed={wordInteractionMode === mode}
-                title={
-                  mode === 'NAVIGATION'
-                    ? (isFa ? 'حالت ناوبری — میان‌بر N' : 'Navigation mode — N shortcut')
-                    : (isFa ? 'حالت ویرایش — میان‌بر E' : 'Edit mode — E shortcut')
-                }
-                className="avp-segmented-item flex-1 sm:flex-initial min-h-[44px] sm:min-h-[24px] px-2"
-              >
-                {mode === 'NAVIGATION'
-                  ? (isFa ? 'ناوبری' : 'Navigation')
-                  : (isFa ? 'ویرایش' : 'Edit')}
-              </button>
-            ))}
-          </div>
-          <div
-            role="group"
-            aria-label={isFa ? 'لایه متن' : 'Transcript layer'}
-            className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial min-h-[44px] sm:min-h-[28px] sm:h-[28px] p-[2px]"
-          >
-            {layerLabels.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`btn-transcript-layer-${item.id}`}
-                onClick={() => setLayer(item.id)}
-                aria-pressed={layer === item.id}
-                className="avp-segmented-item flex-1 sm:flex-initial min-h-[44px] sm:min-h-[24px] px-2"
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            data-testid="btn-toggle-pause-markers"
-            aria-pressed={showInterWordPauses}
-            aria-label={isFa ? 'نمایش فاصله و مکث بین کلمات' : 'Show pauses between words'}
-            title={isFa ? 'نمایش مکث و سکوت بین کلمات' : 'Show pauses & silences between words'}
-            onClick={() => setShowInterWordPauses((v) => !v)}
-            className={`inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
-              showInterWordPauses
-                ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
-                : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
-            }`}
-          >
-            <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
-            <span className="hidden 2xl:inline">{isFa ? 'مکث‌ها' : 'Pauses'}</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="btn-toggle-advanced-text-tools"
-            aria-expanded={showAdvancedTools}
-            aria-label={isFa ? 'ابزارهای متنی' : 'Text Tools'}
-            title={isFa ? 'ابزارهای متنی' : 'Text Tools'}
-            onClick={() => setShowAdvancedTools((v) => !v)}
-            className={`inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
-              showAdvancedTools
-                ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
-                : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span className="hidden xl:inline">{isFa ? 'ابزارهای متنی' : 'Text Tools'}</span>
-            {showAdvancedTools ? (
-              <ChevronUp className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
-            ) : (
-              <ChevronDown className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="btn-run-persian-asr"
-            disabled={isTranscribingAsr}
-            onClick={onRunPersianAsr}
-            aria-label={
-              isTranscribingAsr
-                ? isFa
-                  ? 'در حال رونویسی'
-                  : 'Transcribing'
-                : isFa
-                  ? 'شروع رونویسی (ASR)'
-                  : 'Transcribe audio'
-            }
-            className={`avp-btn avp-btn-sm min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[26px] sm:h-[26px] shrink-0 ${
-              tokens.length === 0 ? 'avp-btn-primary' : 'avp-btn-tonal'
-            }`}
-          >
-            {isTranscribingAsr ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline">
-              {isTranscribingAsr
-                ? isFa
-                  ? 'در حال رونویسی...'
-                  : 'Transcribing...'
-                : isFa
-                  ? 'رونویسی (ASR)'
-                  : 'Transcribe'}
-            </span>
-          </button>
-        </div>
-
         {/* Accessible screen-reader status */}
         <div data-testid="transcript-shahab-status" className="sr-only">
-          {shahabRuntimeStatus?.available || companionHealth?.runtime?.available || hasBrowserInstalledModel
+          {hasLocalAsrReady
             ? isFa
               ? 'موتور فارسی محلی آماده'
               : 'Local Persian ASR Ready'
@@ -1296,10 +1346,23 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Compact/Tablet Search Row (<xl, toggled via search icon) */}
+      {wordInteractionMode === 'EDIT' && (
+        <div
+          data-testid="transcript-edit-mode-hint"
+          className="px-3 py-1 border-b border-[var(--avp-border-subtle)] bg-[var(--avp-surface-secondary)]/55 text-[11px] text-[var(--avp-text-secondary)] flex items-center justify-between gap-2"
+        >
+          <span>
+            {isFa
+              ? 'حالت ویرایش: تغییر املای واژه فقط در متن انجام می‌شود (صوت دست‌نخورده می‌ماند). برای برش صوتی، واژه را انتخاب و از نوار انتخاب اقدام کنید.'
+              : 'Edit mode: word spelling changes update transcript text only (audio untouched). Use selection bar to cut audio.'}
+          </span>
+        </div>
+      )}
+
+      {/* Collapsible Compact/Tablet/Laptop Search Row (<2xl, toggled via search icon) */}
       {showMobileSearch && (
-        <div className="xl:hidden px-3 py-1.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] flex items-center gap-1.5">
-          <div className="relative flex-1">
+        <div className="2xl:hidden px-3 py-1.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
             <Search
               className="w-3.5 h-3.5 text-[var(--avp-text-faint)] absolute top-1/2 -translate-y-1/2 start-2.5 pointer-events-none"
               strokeWidth={1.75}
@@ -1307,6 +1370,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             />
             <input
               type="text"
+              data-testid="input-phonetic-search-expanded"
               aria-label={isFa ? 'جستجو در متن رونویسی' : 'Search transcript'}
               value={phoneticQuery}
               onChange={(e) => setPhoneticQuery(e.target.value)}
@@ -1324,6 +1388,42 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               </button>
             )}
           </div>
+          {phoneticQuery.trim() && (
+            <div className="flex items-center gap-0.5 shrink-0">
+              <span className="text-[11px] avp-bidi-num text-[var(--avp-text-secondary)] px-1">
+                {searchMatchedIds.length > 0
+                  ? `${(activeMatchIdx % searchMatchedIds.length) + 1}/${searchMatchedIds.length}`
+                  : '0'}
+              </span>
+              <button
+                type="button"
+                disabled={searchMatchedIds.length === 0}
+                onClick={() => jumpToSearchMatch(activeMatchIdx - 1)}
+                aria-label={isFa ? 'نتیجه قبلی' : 'Previous match'}
+                className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
+              >
+                <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                disabled={searchMatchedIds.length === 0}
+                onClick={() => jumpToSearchMatch(activeMatchIdx + 1)}
+                aria-label={isFa ? 'نتیجه بعدی' : 'Next match'}
+                className="avp-btn-icon avp-btn-icon-sm avp-touch-icon"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
+              </button>
+              {searchMatchedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllSearchHits}
+                  className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[26px]"
+                >
+                  {isFa ? 'انتخاب' : 'Select'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1559,7 +1659,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
         </div>
       )}
-      </div>
 
       {/* Honest Inline ASR Status / Unavailability Panel */}
       {asrInlineFeedback && (
@@ -1735,8 +1834,11 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       {/* Editorial Word Stream Body — Speaker-Gutter Reading Surface */}
       <div
         ref={streamContainerRef}
+        tabIndex={-1}
         data-testid="transcript-word-stream"
-        className="flex-1 px-4 sm:px-6 py-4 min-h-[240px] overflow-y-auto bg-[var(--avp-surface)] avp-transcript-body"
+        className={`flex-1 px-3 sm:px-6 py-2.5 sm:py-4 min-h-[220px] overflow-y-auto bg-[var(--avp-surface)] avp-transcript-body focus:outline-none ${
+          focusPulseActive ? 'ring-2 ring-inset ring-[var(--avp-accent)]/60 transition-shadow' : ''
+        }`}
       >
         {tokens.length === 0 ? (
           <div className="py-10 text-center space-y-3">
@@ -1751,13 +1853,25 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 : 'Run local speech transcription, acoustic segmentation, or forced alignment with an existing script.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {!hasLocalAsrReady && !isCheckingCompanion && onOpenLocalModelInstaller && (
+                <button
+                  type="button"
+                  data-testid="btn-empty-model-setup"
+                  onClick={onOpenLocalModelInstaller}
+                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[32px]"
+                >
+                  <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  <span>{isFa ? 'راه‌اندازی مدل محلی فارسی (۱ کلیک)' : 'Setup Local Persian Model'}</span>
+                </button>
+              )}
+
               {onRunAcousticSegmentation && (
                 <button
                   type="button"
                   data-testid="btn-empty-acoustic-segment"
                   disabled={isTranscribingAsr}
                   onClick={onRunAcousticSegmentation}
-                  className="avp-btn avp-btn-outline"
+                  className="avp-btn avp-btn-outline min-h-[44px] sm:min-h-[32px]"
                 >
                   <Wand2 className="w-3.5 h-3.5 text-[var(--avp-accent)]" strokeWidth={1.75} />
                   <span>{isFa ? 'بخش‌بندی زمانی' : 'Acoustic Segments'}</span>
@@ -1768,19 +1882,12 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 type="button"
                 data-testid="btn-empty-forced-align"
                 onClick={openForcedAlignDrawer}
-                className="avp-btn avp-btn-outline"
+                className="avp-btn avp-btn-outline min-h-[44px] sm:min-h-[32px]"
               >
                 <Sparkles className="w-3.5 h-3.5 text-[var(--avp-warning)]" strokeWidth={1.75} />
                 <span>{isFa ? 'هم‌ترازی متن دلخواه' : 'Forced Align'}</span>
               </button>
 
-              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] text-[11px] text-[var(--avp-text-secondary)]">
-                <span>
-                  {isFa
-                    ? 'راهنما: پس از رونویسی، با کلیک روی هر واژه می‌توانید صدا را پرش دهید یا متن و برش غیرمخرب بسازید.'
-                    : 'Tip: Once transcribed, click any word to seek audio, edit spelling safely, or apply non-destructive cuts.'}
-                </span>
-              </div>
               {onLoadAndTranscribeSamplePersianAudio && (
                 <button
                   type="button"

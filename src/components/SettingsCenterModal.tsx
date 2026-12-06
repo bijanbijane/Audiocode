@@ -388,15 +388,15 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         <div
                           className={`h-12 rounded-lg border p-2 flex flex-col justify-between ${
                             choice === 'dark'
-                              ? 'bg-[#101720] border-[#2E3B48]'
+                              ? 'bg-[#0E141C] border-[#2C3746]'
                               : choice === 'light'
-                                ? 'bg-[#FAFBFC] border-[#E1E6E9]'
-                                : 'bg-gradient-to-r from-[#FAFBFC] to-[#101720] border-[#8B959E]/40'
+                                ? 'bg-[#F5F6F8] border-[#DCE1E7]'
+                                : 'bg-gradient-to-r from-[#F5F6F8] to-[#0E141C] border-[#8B959E]/40'
                           }`}
                         >
-                          <div className="h-1.5 w-10 rounded bg-[#16816F]" />
-                          <div className="h-3 rounded bg-[#0D1520] flex items-center px-1.5">
-                            <div className="h-1 w-full rounded bg-[#43C7A7]/80" />
+                          <div className="h-1.5 w-10 rounded bg-[#24B89D]" />
+                          <div className="h-3 rounded bg-[#15202E] flex items-center px-1.5">
+                            <div className="h-1 w-full rounded bg-[#24B89D]/80" />
                           </div>
                         </div>
                         <div className="text-xs font-semibold">
@@ -465,7 +465,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         },
                       })
                     }
-                    className="w-full max-w-xs h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs font-mono"
+                    className="avp-select w-full max-w-xs min-h-[44px] sm:min-h-[38px] px-3 text-xs font-mono"
                     dir="ltr"
                   >
                     <option value="mm:ss.ms">00:00.000 (MM:SS.ms)</option>
@@ -698,7 +698,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs font-mono"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs font-mono"
                     >
                       {SUPPORTED_PLAYBACK_RATES.map((r) => (
                         <option key={r} value={r}>
@@ -723,7 +723,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                     >
                       <option value={1}>{isFa ? '۱ ثانیه (کوتاه)' : '1 second (Short)'}</option>
                       <option value={5}>{isFa ? '۵ ثانیه (متوسط)' : '5 seconds (Medium)'}</option>
@@ -746,7 +746,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                     >
                       <option value={0.5}>{isFa ? '۰.۵ ثانیه' : '0.5 s'}</option>
                       <option value={1}>{isFa ? '۱ ثانیه' : '1.0 s'}</option>
@@ -770,7 +770,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                     >
                       <option value={0.5}>{isFa ? '۰.۵ ثانیه' : '0.5 s'}</option>
                       <option value={1}>{isFa ? '۱ ثانیه' : '1.0 s'}</option>
@@ -842,7 +842,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                     >
                       <option value="all">{isFa ? 'همه دسته‌ها' : 'All Categories'}</option>
                       <option value="filler">{isFa ? 'تپق و گفتار ناخواسته' : 'Fillers & Disfluencies'}</option>
@@ -867,7 +867,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                     >
                       <option value="time">{isFa ? 'زمان در فایل' : 'Timeline Position'}</option>
                       <option value="category">{isFa ? 'نوع تشخیص' : 'Category'}</option>
@@ -939,7 +939,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs font-mono"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs font-mono"
                     >
                       <option value="WAV_PCM16">WAV PCM 16-bit (Standard)</option>
                       <option value="WAV_PCM24">WAV PCM 24-bit (Broadcast)</option>
@@ -963,7 +963,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         });
                       }}
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs font-mono"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs font-mono"
                     >
                       <option value="source">{isFa ? 'حفظ نرخ اصلی فایل' : 'Keep Source Sample Rate'}</option>
                       <option value={16000}>16000 Hz</option>
@@ -988,7 +988,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           },
                         })
                       }
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs font-mono"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs font-mono"
                     >
                       <option value={0}>0 ms (Hard Cut)</option>
                       <option value={5}>5 ms</option>
@@ -1015,7 +1015,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         })
                       }
                       placeholder={isFa ? 'مثلاً avapardaz_' : 'e.g. avapardaz_'}
-                      className="w-full h-10 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] px-3 text-xs"
+                      className="avp-input w-full min-h-[44px] sm:min-h-[38px] px-3 text-xs"
                     />
                   </label>
                 </div>

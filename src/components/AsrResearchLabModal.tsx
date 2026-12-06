@@ -82,6 +82,18 @@ export type LabTabId =
   | 'router'
   | 'research_security';
 
+export interface AsrResearchLabViewProps {
+  isActive?: boolean;
+  onClose?: () => void;
+  studioPcm: Float32Array | null;
+  studioSampleRate: number;
+  referenceTranscript: string;
+  modelManager?: LocalModelLifecycleManager;
+  locale?: 'fa' | 'en';
+  persianDigits?: boolean;
+  embedded?: boolean;
+}
+
 interface AsrResearchLabModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -94,8 +106,8 @@ interface AsrResearchLabModalProps {
   embedded?: boolean;
 }
 
-export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
-  isOpen,
+export const AsrResearchLabView: React.FC<AsrResearchLabViewProps> = ({
+  isActive = true,
   onClose,
   studioPcm,
   studioSampleRate,
@@ -209,7 +221,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
   }));
 
   useEffect(() => {
-    if (!isOpen && !embedded) {
+    if (!isActive && !embedded) {
       benchmarkAbortRef.current?.abort();
       benchmarkAbortRef.current = null;
       return;
@@ -218,7 +230,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
       benchmarkAbortRef.current?.abort();
       benchmarkAbortRef.current = null;
     };
-  }, [isOpen, embedded]);
+  }, [isActive, embedded]);
 
   // Derived analytics
   const datasetAudit = useMemo(() => {
@@ -603,16 +615,22 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
         })
       : [];
 
-  const content = (
+  return (
       <div
         dir={isFa ? 'rtl' : 'ltr'}
         data-testid={embedded ? 'asr-research-lab-page' : undefined}
-        className={`w-full bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-xl flex flex-col overflow-hidden text-[var(--avp-text)] ${
-          embedded ? 'shadow-[var(--avp-shadow-xs)]' : 'max-h-[92vh] shadow-[var(--avp-shadow-md)]'
+        className={`w-full flex flex-col text-[var(--avp-text)] ${
+          embedded
+            ? 'bg-[var(--avp-bg)]'
+            : 'bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-xl overflow-hidden max-h-[92vh] shadow-[var(--avp-shadow-md)]'
         }`}
       >
         {/* Header */}
-        <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
+        <header
+          className={`flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] ${
+            embedded ? 'rounded-t-md border-x border-t' : ''
+          }`}
+        >
           <div className="flex items-center gap-3">
             <FlaskConical className="w-5 h-5 text-[var(--avp-warning-text)] shrink-0" aria-hidden="true" />
             <div>
@@ -640,7 +658,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
               </p>
             </div>
           </div>
-          {!embedded && (
+          {!embedded && onClose && (
             <button
               type="button"
               onClick={onClose}
@@ -759,7 +777,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                         aria-label={isFa ? 'نسخه نرمال‌سازی' : 'Normalization Profile'}
                         value={normMode}
                         onChange={(e) => setNormMode(e.target.value as 'fa_strict_v1' | 'fa_relaxed_v1')}
-                        className="avp-input h-8 px-2 text-xs"
+                        className="avp-select h-8 px-2 text-xs"
                       >
                         <option value="fa_strict_v1">
                           {isFa ? 'FA-STRICT-V1 (حساس به نیم‌فاصله)' : 'FA-STRICT-V1 (ZWNJ-Sensitive)'}
@@ -839,7 +857,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                 <div className="space-y-4">
                   <div className="overflow-x-auto rounded-lg border border-[var(--avp-border)]">
                     <table
-                      className={`w-full ${isFa ? 'text-right' : 'text-left'} text-xs`}
+                      className={`w-full text-start text-xs`}
                       data-testid="benchmark-results-table"
                     >
                       <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
@@ -1039,7 +1057,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-[var(--avp-border)]">
-                <table className={`w-full ${isFa ? 'text-right' : 'text-left'} text-xs`}>
+                <table className={`w-full text-start text-xs`}>
                   <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                     <tr>
                       <th className="p-2.5">{isFa ? 'شناسه نمونه' : 'Sample ID'}</th>
@@ -1139,7 +1157,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                       aria-label={isFa ? 'پروفیل دامنه تخصصی' : 'Domain Profile'}
                       value={domainProfile}
                       onChange={(e) => setDomainProfile(e.target.value as DomainProfileName)}
-                      className="avp-input flex-1 min-h-[44px] sm:min-h-[36px] sm:h-9 px-2.5 text-xs"
+                      className="avp-select flex-1 min-h-[44px] sm:min-h-[36px] sm:h-9 px-2.5 text-xs"
                     >
                       <option value="technology">{isFa ? 'دامنه فناوری' : 'Technology'}</option>
                       <option value="general">{isFa ? 'عمومی' : 'General'}</option>
@@ -1181,7 +1199,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
               </div>
 
               <div className="overflow-x-auto rounded-lg border border-[var(--avp-border)]">
-                <table className={`w-full ${isFa ? 'text-right' : 'text-left'} text-xs`}>
+                <table className={`w-full text-start text-xs`}>
                   <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                     <tr>
                       <th className="p-2.5">{isFa ? 'کاندید' : 'Candidate'}</th>
@@ -1260,7 +1278,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                       aria-label={isFa ? 'انتخاب بک‌اند استریم' : 'Select Streaming Backend'}
                       value={selectedStreamBackend}
                       onChange={(e) => setSelectedStreamBackend(e.target.value as StreamingBackendId)}
-                      className="avp-input min-h-[44px] sm:min-h-[36px] sm:h-9 px-2.5 text-xs"
+                      className="avp-select min-h-[44px] sm:min-h-[36px] sm:h-9 px-2.5 text-xs"
                     >
                       {PHASE5_STREAMING_BACKEND_REGISTRY.map((b) => (
                         <option key={b.backendId} value={b.backendId}>
@@ -1379,7 +1397,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                       onChange={(e) =>
                         handleEvaluateRouter(e.target.value as RoutingStrategyName, routerPrivacy)
                       }
-                      className="avp-input min-h-[44px] sm:min-h-[34px] sm:h-8 px-2.5 text-xs"
+                      className="avp-select min-h-[44px] sm:min-h-[34px] sm:h-8 px-2.5 text-xs"
                     >
                       <option value="balanced">Balanced</option>
                       <option value="quality_first">Quality First</option>
@@ -1393,7 +1411,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                       onChange={(e) =>
                         handleEvaluateRouter(routerStrategy, e.target.value as PrivacyRoutingPolicy)
                       }
-                      className="avp-input min-h-[44px] sm:min-h-[34px] sm:h-8 px-2.5 text-xs"
+                      className="avp-select min-h-[44px] sm:min-h-[34px] sm:h-8 px-2.5 text-xs"
                     >
                       <option value="local_only">
                         {isFa ? 'Local Only (قطع کامل انتقال ابری)' : 'Local Only (Zero Cloud Egress)'}
@@ -1417,7 +1435,7 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
                 </div>
 
                 <div className="overflow-x-auto rounded-lg border border-[var(--avp-border)]">
-                  <table className={`w-full ${isFa ? 'text-right' : 'text-left'} text-xs`}>
+                  <table className={`w-full text-start text-xs`}>
                     <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                       <tr>
                         <th className="p-2">{isFa ? 'موتور' : 'Engine'}</th>
@@ -1650,9 +1668,34 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
         </div>
       </div>
   );
+};
 
+export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
+  isOpen,
+  onClose,
+  studioPcm,
+  studioSampleRate,
+  referenceTranscript,
+  modelManager,
+  locale = 'fa',
+  persianDigits = false,
+  embedded = false,
+}) => {
+  const isFa = locale === 'fa';
   if (embedded) {
-    return content;
+    return (
+      <AsrResearchLabView
+        embedded
+        isActive
+        onClose={onClose}
+        studioPcm={studioPcm}
+        studioSampleRate={studioSampleRate}
+        referenceTranscript={referenceTranscript}
+        modelManager={modelManager}
+        locale={locale}
+        persianDigits={persianDigits}
+      />
+    );
   }
 
   return (
@@ -1665,7 +1708,16 @@ export const AsrResearchLabModal: React.FC<AsrResearchLabModalProps> = ({
       closeOnBackdropClick
       panelClassName="w-full max-w-6xl"
     >
-      {content}
+      <AsrResearchLabView
+        isActive={isOpen}
+        onClose={onClose}
+        studioPcm={studioPcm}
+        studioSampleRate={studioSampleRate}
+        referenceTranscript={referenceTranscript}
+        modelManager={modelManager}
+        locale={locale}
+        persianDigits={persianDigits}
+      />
     </AccessibleModal>
   );
 };

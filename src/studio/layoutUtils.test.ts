@@ -1,13 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  COMPACT_MOBILE_WAVEFORM_MAX_WIDTH,
   computeSelectionZoom,
   getNextRovingTabIndex,
+  INLINE_SEARCH_MIN_VIEWPORT_WIDTH,
   resolveUnifiedSelectionBarModel,
   resolveViewportTier,
   shouldCollapseLeftRailByDefault,
   shouldRenderCloudModeToggle,
+  shouldShowInlineTranscriptSearch,
   shouldShowStudioWorkbenchChrome,
+  shouldUseCompactMobileWaveform,
 } from './layoutUtils.ts';
 
 describe('studio/layoutUtils', () => {
@@ -18,6 +22,20 @@ describe('studio/layoutUtils', () => {
     assert.equal(resolveViewportTier(1023), 'tablet');
     assert.equal(resolveViewportTier(1024), 'desktop');
     assert.equal(resolveViewportTier(1440), 'desktop');
+  });
+
+  it('gates inline transcript search at >=1536px to eliminate 1280px/1440px bar collision', () => {
+    assert.equal(INLINE_SEARCH_MIN_VIEWPORT_WIDTH, 1536);
+    assert.equal(shouldShowInlineTranscriptSearch(1280), false);
+    assert.equal(shouldShowInlineTranscriptSearch(1440), false);
+    assert.equal(shouldShowInlineTranscriptSearch(1536), true);
+  });
+
+  it('uses compact mobile waveform bar below 640px unless user expanded manually', () => {
+    assert.equal(COMPACT_MOBILE_WAVEFORM_MAX_WIDTH, 639);
+    assert.equal(shouldUseCompactMobileWaveform(390, false), true);
+    assert.equal(shouldUseCompactMobileWaveform(390, true), false);
+    assert.equal(shouldUseCompactMobileWaveform(640, false), false);
   });
 
   it('gates Cloud mode toggle strictly on cloudAsrConfigured', () => {

@@ -23,6 +23,14 @@ import type {
 } from '../security/SpeechSecurityContracts';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
 
+interface SpeechSecurityViewProps {
+  isActive?: boolean;
+  onClose?: () => void;
+  locale?: 'fa' | 'en';
+  persianDigits?: boolean;
+  embedded?: boolean;
+}
+
 interface SpeechSecurityModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -44,8 +52,8 @@ interface SecurityOverviewPayload {
   auditEvents: SecurityAuditEvent[];
 }
 
-export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
-  isOpen,
+export const SpeechSecurityView: React.FC<SpeechSecurityViewProps> = ({
+  isActive = true,
   onClose,
   locale = 'fa',
   embedded = false,
@@ -108,10 +116,10 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen || embedded) {
+    if (isActive || embedded) {
       void fetchOverview();
     }
-  }, [isOpen, embedded]);
+  }, [isActive, embedded]);
 
   const handleRunRedTeam = async () => {
     setLoading(true);
@@ -229,16 +237,22 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
     { id: 'privacy' as const, label: isFa ? 'حریم خصوصی، PII و حذف آبشاری' : 'Privacy, PII & Cascade Delete' },
   ];
 
-  const content = (
+  return (
       <div
         dir={isFa ? 'rtl' : 'ltr'}
         data-testid={embedded ? 'speech-security-page' : undefined}
-        className={`w-full flex flex-col rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text)] overflow-hidden ${
-          embedded ? 'shadow-[var(--avp-shadow-xs)]' : 'max-h-[90vh] shadow-[var(--avp-shadow-md)]'
+        className={`w-full flex flex-col text-[var(--avp-text)] ${
+          embedded
+            ? 'bg-[var(--avp-bg)] space-y-0'
+            : 'rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface)] overflow-hidden max-h-[90vh] shadow-[var(--avp-shadow-md)]'
         }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
+        <div
+          className={`flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] ${
+            embedded ? 'rounded-t-md border-x border-t' : ''
+          }`}
+        >
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-[var(--avp-success-text)]" aria-hidden="true" />
             <div>
@@ -261,7 +275,7 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
             </div>
           </div>
 
-          {!embedded && (
+          {!embedded && onClose && (
             <button
               type="button"
               onClick={onClose}
@@ -407,13 +421,15 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
                 >
                   {isFa ? 'بررسی مجدد اتصال' : 'Retry Connection'}
                 </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[34px]"
-                >
-                  {isFa ? 'بستن' : 'Close'}
-                </button>
+                {!embedded && onClose && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[34px]"
+                  >
+                    {isFa ? 'بستن' : 'Close'}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -513,7 +529,7 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
               </div>
 
               <div className="overflow-x-auto rounded-xl border border-[var(--avp-border)]">
-                <table className={`w-full border-collapse ${isFa ? 'text-right' : 'text-left'}`}>
+                <table className="w-full border-collapse text-start">
                   <thead className="bg-[var(--avp-surface-secondary)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)] font-mono text-[11px]">
                     <tr>
                       <th className="p-2.5 text-start">
@@ -675,9 +691,26 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
         </div>
       </div>
   );
+};
 
+export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
+  isOpen,
+  onClose,
+  locale = 'fa',
+  persianDigits = false,
+  embedded = false,
+}) => {
+  const isFa = locale === 'fa';
   if (embedded) {
-    return content;
+    return (
+      <SpeechSecurityView
+        embedded
+        isActive
+        onClose={onClose}
+        locale={locale}
+        persianDigits={persianDigits}
+      />
+    );
   }
 
   return (
@@ -694,7 +727,12 @@ export const SpeechSecurityModal: React.FC<SpeechSecurityModalProps> = ({
       dataTestId="speech-security-modal"
       panelClassName="w-full max-w-6xl"
     >
-      {content}
+      <SpeechSecurityView
+        isActive={isOpen}
+        onClose={onClose}
+        locale={locale}
+        persianDigits={persianDigits}
+      />
     </AccessibleModal>
   );
 };

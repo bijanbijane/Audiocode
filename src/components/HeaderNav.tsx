@@ -12,6 +12,7 @@ import {
   FolderOpen,
   GitMerge,
   HardDrive,
+  History,
   Keyboard,
   Layers,
   MoreVertical,
@@ -22,6 +23,7 @@ import {
   Undo2,
   Upload,
 } from 'lucide-react';
+import type { EditTransaction } from '../contracts/v1_2';
 import type { WorkflowLocale } from '../workflow/StudioWorkflowController';
 import type { StudioWorkflowStepId } from './ReliabilityFailureBanner';
 import { GlobalAppBar } from './GlobalAppBar';
@@ -77,6 +79,7 @@ interface HeaderNavProps {
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  editHistory?: EditTransaction[];
   executionMode: 'LOCAL' | 'CLOUD';
   cloudAsrConfigured?: boolean;
   onChangeExecutionMode: (mode: 'LOCAL' | 'CLOUD') => void;
@@ -114,6 +117,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   canRedo,
   onUndo,
   onRedo,
+  editHistory = [],
   executionMode,
   cloudAsrConfigured = false,
   onChangeExecutionMode,
@@ -131,6 +135,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [labMenuOpen, setLabMenuOpen] = useState(false);
   const [mobileStageMenuOpen, setMobileStageMenuOpen] = useState(false);
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
 
   const saveLabel =
     saveStatus === 'saving'
@@ -228,48 +233,114 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         )}
       </div>
 
-      {/* Framed Document Undo / Redo Twin Capsule (Studio workbench only) */}
+      {/* Framed Document Undo / Redo + History Popover (Studio workbench only) */}
       {activeTab === 'studio' && (
-        <div
-          role="group"
-          aria-label={isFa ? 'بازگشت و تکرار تغییر' : 'Undo and Redo'}
-          className="hidden sm:inline-flex items-center h-[30px] rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 p-0.5 shrink-0"
-        >
-          <button
-            type="button"
-            data-testid="btn-timeline-undo"
-            onClick={onUndo}
-            disabled={!canUndo}
-            aria-label={isFa ? 'بازگشت (Undo)' : 'Undo'}
-            title={isFa ? 'بازگشت (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
-            className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+        <div className="hidden sm:inline-flex items-center gap-1 shrink-0 relative">
+          <div
+            role="group"
+            aria-label={isFa ? 'بازگشت و تکرار تغییر' : 'Undo and Redo'}
+            className="inline-flex items-center h-[30px] rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 p-0.5 shrink-0"
           >
-            <Undo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-          <span className="w-px h-3.5 bg-[var(--avp-border)]" aria-hidden="true" />
-          <button
-            type="button"
-            data-testid="btn-timeline-redo"
-            onClick={onRedo}
-            disabled={!canRedo}
-            aria-label={isFa ? 'تکرار (Redo)' : 'Redo'}
-            title={isFa ? 'تکرار (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
-            className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
-          >
-            <Redo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              data-testid="btn-timeline-undo"
+              onClick={onUndo}
+              disabled={!canUndo}
+              aria-label={isFa ? 'بازگشت (Undo)' : 'Undo'}
+              title={isFa ? 'بازگشت (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+              className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+            >
+              <Undo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <span className="w-px h-3.5 bg-[var(--avp-border)]" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="btn-timeline-redo"
+              onClick={onRedo}
+              disabled={!canRedo}
+              aria-label={isFa ? 'تکرار (Redo)' : 'Redo'}
+              title={isFa ? 'تکرار (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+              className="inline-flex items-center justify-center w-[26px] h-[26px] rounded-md text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+            >
+              <Redo2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <span className="w-px h-3.5 bg-[var(--avp-border)]" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="btn-header-edit-history"
+              aria-expanded={historyMenuOpen}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setLabMenuOpen(false);
+                setMobileStageMenuOpen(false);
+                setHistoryMenuOpen((v) => !v);
+              }}
+              aria-label={isFa ? 'تاریخچه تغییرات' : 'Edit History'}
+              title={
+                isFa
+                  ? `تاریخچه تغییرات (${formatNumberForLocale(editHistory.length, { persianDigits })})`
+                  : `Edit History (${editHistory.length})`
+              }
+              className={`inline-flex items-center justify-center gap-1 min-w-[26px] h-[26px] px-1.5 rounded-md text-[11px] font-mono cursor-pointer transition-colors ${
+                historyMenuOpen
+                  ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold'
+                  : 'text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+              {editHistory.length > 0 && (
+                <span>{formatNumberForLocale(editHistory.length, { persianDigits })}</span>
+              )}
+            </button>
+          </div>
 
-      {activeTab !== 'studio' && (
-        <button
-          type="button"
-          data-testid="btn-back-to-studio"
-          onClick={() => onSelectTab('studio')}
-          className="avp-btn avp-btn-sm avp-btn-tonal ms-1 shrink-0"
-        >
-          {isFa ? 'بازگشت به استودیو' : 'Studio'}
-        </button>
+          {historyMenuOpen && (
+            <div
+              data-testid="header-edit-history-popover"
+              role="dialog"
+              aria-label={isFa ? 'تاریخچه تغییرات تدوین' : 'Edit Transaction History'}
+              className="absolute top-full start-0 mt-1.5 w-72 max-h-72 overflow-y-auto rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] p-2.5 z-[var(--avp-z-popover)] text-xs space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--avp-border-subtle)]">
+                <span className="font-semibold text-[var(--avp-text)]">
+                  {isFa ? 'تاریخچه تغییرات (Undo Stack)' : 'Edit History'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHistoryMenuOpen(false)}
+                  className="text-[11px] text-[var(--avp-text-muted)] hover:text-[var(--avp-text)] cursor-pointer"
+                >
+                  {isFa ? 'بستن' : 'Close'}
+                </button>
+              </div>
+              {editHistory.length === 0 ? (
+                <p className="py-2 text-[11.5px] text-[var(--avp-text-muted)]">
+                  {isFa ? 'تراکنش تدوینی ثبت نشده است.' : 'No edit transactions yet.'}
+                </p>
+              ) : (
+                <ul className="divide-y divide-[var(--avp-border-subtle)]">
+                  {editHistory
+                    .slice()
+                    .reverse()
+                    .map((tx) => (
+                      <li
+                        key={tx.operationId}
+                        className="py-1.5 text-[11px] text-[var(--avp-text-secondary)] flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate">{tx.description}</span>
+                        <bdi
+                          dir="ltr"
+                          className="font-mono text-[11px] text-[var(--avp-text-faint)] shrink-0"
+                        >
+                          {tx.type}
+                        </bdi>
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

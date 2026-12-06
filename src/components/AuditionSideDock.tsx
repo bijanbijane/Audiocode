@@ -2,17 +2,15 @@ import React, { useState } from 'react';
 import { AudioAsset, EditTransaction, Track } from '../contracts/v1_2';
 import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters';
 import {
+  Bookmark,
   BookmarkPlus,
   Edit3,
   FileAudio,
-  History,
   PanelLeftClose,
   PanelLeftOpen,
   Sliders,
   Trash2,
   Upload,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
 
@@ -136,11 +134,11 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
             setDockTab('history');
             onToggleCollapse?.();
           }}
-          title={isFa ? 'نشانگرها و تاریخچه' : 'Markers & History'}
+          title={isFa ? 'نشانگرها' : 'Markers'}
           aria-label={isFa ? 'نشانگرها' : 'Markers'}
           className={`avp-btn-icon avp-touch-icon ${dockTab === 'history' ? 'avp-btn-tonal' : ''}`}
         >
-          <History className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+          <Bookmark className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
         </button>
       </aside>
     );
@@ -215,7 +213,7 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
                 : 'text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)]'
             }`}
           >
-            <History className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <Bookmark className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span>{isFa ? 'نشانگرها' : 'Markers'}</span>
           </button>
         </div>
@@ -346,7 +344,7 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
         {dockTab === 'effects' && <div>{dspRackNode}</div>}
 
         {dockTab === 'history' && (
-          <div className="space-y-4">
+          <div className="space-y-2">
             {/* Markers CRUD */}
             <div className="space-y-1.5">
               <div className="px-1 flex items-center justify-between gap-2">
@@ -445,35 +443,6 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
                     </div>
                   ))}
                 </div>
-              )}
-            </div>
-
-            {/* Undo Stack History */}
-            <div className="space-y-1.5 pt-2.5 border-t border-[var(--avp-border)]">
-              <h3 className="px-1 text-[11.5px] font-semibold text-[var(--avp-text-secondary)]">
-                {isFa ? 'تاریخچه تغییرات' : 'Edit History'}
-              </h3>
-              {history.length === 0 ? (
-                <p className="px-1 text-[11.5px] text-[var(--avp-text-muted)]">
-                  {isFa ? 'تراکنش تدوینی ثبت نشده است.' : 'No edit transactions yet.'}
-                </p>
-              ) : (
-                <ul className="divide-y divide-[var(--avp-border-subtle)]">
-                  {history
-                    .slice()
-                    .reverse()
-                    .map((tx) => (
-                      <li
-                        key={tx.operationId}
-                        className="py-1.5 px-1.5 text-[11px] text-[var(--avp-text-secondary)] flex items-center justify-between gap-2"
-                      >
-                        <span className="truncate">{tx.description}</span>
-                        <span className="font-mono text-[11px] text-[var(--avp-text-faint)] shrink-0">
-                          {tx.type}
-                        </span>
-                      </li>
-                    ))}
-                </ul>
               )}
             </div>
           </div>

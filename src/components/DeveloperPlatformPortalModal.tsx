@@ -75,6 +75,13 @@ interface PortalOverviewPayload {
   auditLogs: PlatformAuditLogEntry[];
 }
 
+interface DeveloperPlatformPortalViewProps {
+  isActive?: boolean;
+  onClose?: () => void;
+  locale?: 'fa' | 'en';
+  embedded?: boolean;
+}
+
 interface DeveloperPlatformPortalModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -119,8 +126,8 @@ function createDefaultTestWavBlob(durationSec = 1): Blob {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
-export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModalProps> = ({
-  isOpen,
+export const DeveloperPlatformPortalView: React.FC<DeveloperPlatformPortalViewProps> = ({
+  isActive = true,
   onClose,
   locale = 'fa',
   embedded = false,
@@ -163,7 +170,7 @@ export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModal
 
   // Wipe all sensitive tokens from React state immediately on close or unmount
   useEffect(() => {
-    if (!isOpen && !embedded) {
+    if (!isActive && !embedded) {
       setAdminBearerToken('');
       setIssuedSecretOnce(null);
       setWebhookSigningSecretOnce(null);
@@ -175,7 +182,7 @@ export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModal
       setIssuedSecretOnce(null);
       setWebhookSigningSecretOnce(null);
     };
-  }, [isOpen, embedded]);
+  }, [isActive, embedded]);
 
   const handleClosePortal = useCallback(() => {
     setAdminBearerToken('');
@@ -183,7 +190,7 @@ export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModal
     setWebhookSigningSecretOnce(null);
     setOverview(null);
     setAuthStatus('UNAUTHENTICATED');
-    onClose();
+    onClose?.();
   }, [onClose]);
 
   /**
@@ -695,25 +702,40 @@ print(result["text"], result["usage"])`;
   const totalBilledSec =
     overview?.usageEvents.reduce((acc, u) => acc + Math.round(u.billableDurationMs / 1000), 0) ?? 0;
 
-  const portalTabs: Array<{ id: PortalTabId; label: string; icon: typeof Activity }> = [
-    { id: 'overview', label: isFa ? 'خانه و کاتالوگ مدل‌ها' : 'Overview & Models', icon: Activity },
-    { id: 'keys_projects', label: isFa ? 'کلیدهای API و پروژه‌ها' : 'API Keys & Projects', icon: KeyRound },
-    { id: 'playground_sdks', label: isFa ? 'آزمایشگاه API و SDKها' : 'API Playground & SDKs', icon: Code2 },
-    { id: 'usage_billing', label: isFa ? 'مصرف، لجر مالی و فاکتور' : 'Usage, Ledger & Invoices', icon: CreditCard },
-    { id: 'webhooks', label: isFa ? 'وب‌هوک‌ها و DLQ' : 'Webhooks & DLQ', icon: Webhook },
-    { id: 'enterprise_regions', label: isFa ? 'منطقه داده، RBAC و حسابرسی' : 'Residency, RBAC & Audit', icon: Globe2 },
+  const isPortalAuthenticated = authStatus === 'AUTHENTICATED' && Boolean(overview);
+
+  const portalTabs: Array<{
+    id: PortalTabId;
+    label: string;
+    icon: typeof Activity;
+    requiresAuth: boolean;
+  }> = [
+    { id: 'overview', label: isFa ? 'خانه و کاتالوگ مدل‌ها' : 'Overview & Models', icon: Activity, requiresAuth: false },
+    { id: 'playground_sdks', label: isFa ? 'آزمایشگاه API و SDKها' : 'API Playground & SDKs', icon: Code2, requiresAuth: false },
+    { id: 'keys_projects', label: isFa ? 'کلیدهای API و پروژه‌ها' : 'API Keys & Projects', icon: KeyRound, requiresAuth: true },
+    { id: 'usage_billing', label: isFa ? 'مصرف، لجر مالی و فاکتور' : 'Usage, Ledger & Invoices', icon: CreditCard, requiresAuth: true },
+    { id: 'webhooks', label: isFa ? 'وب‌هوک‌ها و DLQ' : 'Webhooks & DLQ', icon: Webhook, requiresAuth: true },
+    { id: 'enterprise_regions', label: isFa ? 'منطقه داده، RBAC و حسابرسی' : 'Residency, RBAC & Audit', icon: Globe2, requiresAuth: true },
   ];
 
-  const content = (
+  const unlockedPortalTabs = portalTabs.filter((tab) => !tab.requiresAuth || isPortalAuthenticated);
+
+  return (
       <div
         dir={isFa ? 'rtl' : 'ltr'}
         data-testid={embedded ? 'developer-platform-portal-page' : undefined}
-        className={`w-full bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-2xl flex flex-col overflow-hidden text-[var(--avp-text)] ${
-          embedded ? 'shadow-[var(--avp-shadow-xs)]' : 'max-h-[92vh] shadow-[var(--avp-shadow-md)]'
+        className={`w-full flex flex-col text-[var(--avp-text)] ${
+          embedded
+            ? 'bg-[var(--avp-bg)]'
+            : 'bg-[var(--avp-surface)] border border-[var(--avp-border)] rounded-2xl overflow-hidden max-h-[92vh] shadow-[var(--avp-shadow-md)]'
         }`}
       >
         {/* Header */}
-        <header className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]">
+        <header
+          className={`flex items-center justify-between gap-4 px-5 py-3.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] ${
+            embedded ? 'rounded-t-md border-x border-t' : ''
+          }`}
+        >
           <div className="flex items-center gap-3">
             <Terminal className="w-5 h-5 text-[var(--avp-brand)] shrink-0" aria-hidden="true" />
             <div>
@@ -748,7 +770,7 @@ print(result["text"], result["usage"])`;
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
-            {!embedded && (
+            {!embedded && onClose && (
               <button
                 type="button"
                 onClick={handleClosePortal}
@@ -762,7 +784,11 @@ print(result["text"], result["usage"])`;
         </header>
 
         {/* Control Plane Admin Credential Bar (In-Memory Only) */}
-        <div className="px-5 py-3 border-b border-[var(--avp-border)] bg-[var(--avp-bg-subtle)] text-xs flex flex-wrap items-center justify-between gap-3">
+        <div
+          className={`px-5 py-3 border-b border-[var(--avp-border)] bg-[var(--avp-bg-subtle)] text-xs flex flex-wrap items-center justify-between gap-3 ${
+            embedded ? 'border-x' : ''
+          }`}
+        >
           <div className="flex items-center gap-2 text-[var(--avp-text)]">
             <Lock className="w-4 h-4 text-[var(--avp-brand)] shrink-0" aria-hidden="true" />
             <label htmlFor="portal-admin-bearer-input" className="font-semibold whitespace-nowrap">
@@ -789,7 +815,7 @@ print(result["text"], result["usage"])`;
                   : 'asr_test_... (with platform:read / api-keys:manage scopes)'
               }
               dir="ltr"
-              className="flex-1 min-w-0 sm:min-w-[220px] min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] font-mono text-xs text-[var(--avp-text)]"
+              className="avp-input flex-1 min-w-0 sm:min-w-[220px] min-h-[44px] sm:min-h-[34px] px-2.5 font-mono text-xs"
             />
             <button
               type="button"
@@ -803,29 +829,50 @@ print(result["text"], result["usage"])`;
           </div>
         </div>
 
-        {/* Sub-navigation */}
+        {/* Sub-navigation with explicit Auth-Gated lock indicators (F-17) */}
         <div
           role="tablist"
           aria-label={isFa ? 'بخش‌های پورتال توسعه‌دهندگان' : 'Developer Portal Sections'}
-          className="flex flex-wrap items-center gap-1.5 px-5 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]"
+          className={`flex flex-wrap items-center gap-1.5 px-5 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] ${
+            embedded ? 'border-x' : ''
+          }`}
         >
-          {portalTabs.map((t, idx) => {
+          {portalTabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
+            const locked = t.requiresAuth && !isPortalAuthenticated;
+            const unlockedIdx = unlockedPortalTabs.findIndex((item) => item.id === t.id);
+            const lockTooltip = locked
+              ? isFa
+                ? 'نیازمند ورود کلید مدیریتی Bearer در نوار بالا برای دسترسی به Control Plane'
+                : 'Requires Control Plane Admin Bearer Token authentication above'
+              : undefined;
             return (
               <button
                 key={t.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                tabIndex={active ? 0 : -1}
+                aria-disabled={locked || undefined}
+                disabled={locked}
+                tabIndex={locked ? -1 : active ? 0 : -1}
                 data-testid={`portal-tab-${t.id}`}
-                onClick={() => setActiveTab(t.id)}
+                title={lockTooltip}
+                onClick={() => {
+                  if (!locked) setActiveTab(t.id);
+                }}
                 onKeyDown={(e) => {
-                  const nextIdx = getNextRovingTabIndex(idx, portalTabs.length, e.key, isFa, 'horizontal');
+                  if (locked || unlockedIdx < 0) return;
+                  const nextIdx = getNextRovingTabIndex(
+                    unlockedIdx,
+                    unlockedPortalTabs.length,
+                    e.key,
+                    isFa,
+                    'horizontal',
+                  );
                   if (nextIdx !== null) {
                     e.preventDefault();
-                    const nextId = portalTabs[nextIdx].id;
+                    const nextId = unlockedPortalTabs[nextIdx].id;
                     setActiveTab(nextId);
                     const el = e.currentTarget
                       .closest('[role="tablist"]')
@@ -833,14 +880,19 @@ print(result["text"], result["usage"])`;
                     el?.focus();
                   }
                 }}
-                className={`min-h-[44px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer border transition-colors ${
-                  active
-                    ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] border-[var(--avp-brand-solid)] font-semibold'
-                    : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)] border-[var(--avp-border)]'
+                className={`min-h-[44px] sm:min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors ${
+                  locked
+                    ? 'bg-[var(--avp-bg)] text-[var(--avp-text-muted)] border-[var(--avp-border-subtle)] opacity-60 cursor-not-allowed'
+                    : active
+                      ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)] border-[var(--avp-brand-solid)] font-semibold cursor-pointer'
+                      : 'bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:bg-[var(--avp-hover)] hover:text-[var(--avp-text)] border-[var(--avp-border)] cursor-pointer'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{t.label}</span>
+                {locked && (
+                  <Lock className="w-3 h-3 text-[var(--avp-text-muted)] shrink-0" aria-hidden="true" />
+                )}
               </button>
             );
           })}
@@ -947,7 +999,7 @@ print(result["text"], result["usage"])`;
               </div>
 
               <div className="overflow-x-auto rounded-xl border border-[var(--avp-border)]">
-                <table className={`w-full ${isFa ? 'text-right' : 'text-left'} text-xs`}>
+                <table className={`w-full text-start text-xs`}>
                   <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                     <tr>
                       <th className="p-2.5">{isFa ? 'شناسه مدل عمومی (`/v1/models`)' : 'Public Model ID (`/v1/models`)'}</th>
@@ -1013,7 +1065,7 @@ print(result["text"], result["usage"])`;
                       value={newKeyName}
                       onChange={(e) => setNewKeyName(e.target.value)}
                       aria-label={isFa ? 'نام کلید API' : 'API Key Name'}
-                      className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg)] text-[var(--avp-text)]"
+                      className="avp-input min-h-[44px] sm:min-h-[34px] px-3"
                     />
                     <button
                       type="button"
@@ -1074,7 +1126,7 @@ print(result["text"], result["usage"])`;
               </div>
 
               <div className="overflow-x-auto rounded-xl border border-[var(--avp-border)]">
-                <table className={`w-full ${isFa ? 'text-right' : 'text-left'}`}>
+                <table className={`w-full text-start`}>
                   <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                     <tr>
                       <th className="p-2.5">{isFa ? 'نام' : 'Name'}</th>
@@ -1183,7 +1235,7 @@ print(result["text"], result["usage"])`;
                       id="playground-model-select"
                       value={playgroundModel}
                       onChange={(e) => setPlaygroundModel(e.target.value)}
-                      className="w-full min-h-[44px] sm:min-h-[36px] px-2.5 py-2 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg)] text-[var(--avp-text)]"
+                      className="avp-select w-full min-h-[44px] sm:min-h-[36px] px-2.5"
                     >
                       <option value="asr-fa-en-v1">asr-fa-en-v1 (Stable Local)</option>
                       <option value="asr-fa-en-baseline">asr-fa-en-baseline (Beta Local)</option>
@@ -1200,7 +1252,7 @@ print(result["text"], result["usage"])`;
                       dir="ltr"
                       value={playgroundIdempKey}
                       onChange={(e) => setPlaygroundIdempKey(e.target.value)}
-                      className="w-full min-h-[44px] sm:min-h-[36px] px-2.5 py-2 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg)] font-mono text-[var(--avp-text)]"
+                      className="avp-input w-full min-h-[44px] sm:min-h-[36px] px-2.5 font-mono"
                     />
                   </div>
                   <div>
@@ -1365,7 +1417,7 @@ print(result["text"], result["usage"])`;
               </div>
 
               <div className="overflow-x-auto rounded-xl border border-[var(--avp-border)]">
-                <table className={`w-full ${isFa ? 'text-right' : 'text-left'}`}>
+                <table className={`w-full text-start`}>
                   <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                     <tr>
                       <th className="p-2.5">{isFa ? 'شناسه تراکنش لجر' : 'Ledger Entry ID'}</th>
@@ -1422,7 +1474,7 @@ print(result["text"], result["usage"])`;
                   value={webhookUrl}
                   onChange={(e) => setWebhookUrl(e.target.value)}
                   aria-label={isFa ? 'آدرس Webhook' : 'Webhook Endpoint URL'}
-                  className="flex-1 min-w-[260px] min-h-[44px] sm:min-h-[36px] px-3 py-2 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg)] font-mono text-[var(--avp-text)]"
+                  className="avp-input flex-1 min-w-[260px] min-h-[44px] sm:min-h-[36px] px-3 py-2 font-mono text-xs"
                 />
                 <button
                   type="submit"
@@ -1465,7 +1517,7 @@ print(result["text"], result["usage"])`;
               )}
 
               <div className="overflow-x-auto rounded-xl border border-[var(--avp-border)]">
-                <table className={`w-full ${isFa ? 'text-right' : 'text-left'}`}>
+                <table className={`w-full text-start`}>
                   <thead className="bg-[var(--avp-surface-shell)] text-[var(--avp-text-secondary)] border-b border-[var(--avp-border)]">
                     <tr>
                       <th className="p-2.5">Delivery ID</th>
@@ -1549,7 +1601,7 @@ print(result["text"], result["usage"])`;
                       aria-label={isFa ? 'منطقه آزمایشی Data Residency' : 'Test Data Residency Region'}
                       value={selectedTestRegion}
                       onChange={(e) => setSelectedTestRegion(e.target.value)}
-                      className="min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-bg)] font-mono text-[var(--avp-text)]"
+                      className="avp-select min-h-[44px] sm:min-h-[34px] px-2.5 py-1.5 font-mono text-xs"
                     >
                       {overview.regions.map((r) => (
                         <option key={r.regionId} value={r.regionId}>
@@ -1613,21 +1665,42 @@ print(result["text"], result["usage"])`;
         </div>
       </div>
   );
+};
+
+export const DeveloperPlatformPortalModal: React.FC<DeveloperPlatformPortalModalProps> = ({
+  isOpen,
+  onClose,
+  locale = 'fa',
+  embedded = false,
+}) => {
+  const isFa = locale === 'fa';
 
   if (embedded) {
-    return content;
+    return (
+      <DeveloperPlatformPortalView
+        isActive={isOpen}
+        onClose={onClose}
+        locale={locale}
+        embedded
+      />
+    );
   }
 
   return (
     <AccessibleModal
       isOpen={isOpen}
-      onClose={handleClosePortal}
+      onClose={onClose}
       dir={isFa ? 'rtl' : 'ltr'}
       labelledBy="dev-platform-portal-title"
       dataTestId="developer-platform-portal-modal"
       panelClassName="w-full max-w-6xl"
     >
-      {content}
+      <DeveloperPlatformPortalView
+        isActive={isOpen}
+        onClose={onClose}
+        locale={locale}
+        embedded={false}
+      />
     </AccessibleModal>
   );
 };

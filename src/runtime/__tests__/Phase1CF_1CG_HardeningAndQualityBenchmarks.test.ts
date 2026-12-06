@@ -30,6 +30,7 @@ import {
 import {
   normalizeWithProfile,
 } from '../../asr-core/CoreNormalizationAndLanguage';
+import { LocalSherpaNeuralEngine } from '../../asr-core/LocalSherpaNeuralEngine';
 
 after(() => {
   disposeAllSharedNativeSherpaWorkers();
@@ -40,6 +41,12 @@ const WAV_0 = path.join(MODEL_DIR, 'test_wavs', '0.wav');
 const WAV_1 = path.join(MODEL_DIR, 'test_wavs', '1.wav');
 const SAMPLE_WAV = path.resolve(process.cwd(), 'models/persian-zipformer-transducer/1.0.0/sample.wav');
 const HAS_NATIVE_SHERPA_FIXTURES = fs.existsSync(WAV_0) && fs.existsSync(WAV_1);
+const HAS_NATIVE_SHERPA_BINARY = Boolean(new LocalSherpaNeuralEngine().getStatus().binaryPath);
+const SKIP_NATIVE_BENCHMARK_TESTS =
+  (HAS_NATIVE_SHERPA_FIXTURES && HAS_NATIVE_SHERPA_BINARY) ||
+  process.env.AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING === '1'
+    ? false
+    : 'Native Sherpa binary and pinned Persian WAV fixtures are provisioned only in the native companion/model-smoke workflow';
 
 function editDistance<T>(a: T[], b: T[]): number {
   const dp = Array.from({ length: a.length + 1 }, () => new Int32Array(b.length + 1));
@@ -175,7 +182,7 @@ describe('Phase 1C-F: Production Hardening & Long-Session Reliability', () => {
 describe('Phase 1C-G: Production Acceptance, Quality Benchmarking & Release Certification', () => {
   it(
     '1C-G-01: Evaluates Golden Persian Audio Benchmark Dataset (test_wavs/0.wav, 1.wav, sample.wav) and computes WER, CER, RTF, and Timestamp Accuracy',
-    { skip: HAS_NATIVE_SHERPA_FIXTURES ? false : 'Native Sherpa model and pinned Persian WAV fixtures are provisioned only in the model-smoke workflow' },
+    { skip: SKIP_NATIVE_BENCHMARK_TESTS },
     async () => {
     // Ground-truth Persian transcriptions for the bundled test_wavs
     const res0 = await streamWavFileWithNativeSherpa({

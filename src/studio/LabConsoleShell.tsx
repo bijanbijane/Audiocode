@@ -94,43 +94,49 @@ export const LabConsoleShell: React.FC<LabConsoleShellProps> = ({
       data-testid="lab-console-shell"
       className="flex-1 min-h-0 flex flex-col lg:flex-row bg-[var(--avp-bg)]"
     >
-      {/* Mobile/Tablet compact Lab bar (<1024px) */}
-      <div className="lg:hidden border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] px-3 py-2 flex items-center gap-2 overflow-x-auto shrink-0">
-        {onNavigateStudio && (
-          <button
-            type="button"
-            data-testid="lab-back-to-studio-mobile"
-            onClick={onNavigateStudio}
-            className="avp-btn avp-btn-outline avp-btn-sm min-h-[36px] shrink-0 whitespace-nowrap"
-          >
-            {isFa ? (
-              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{isFa ? 'استودیو' : 'Studio'}</span>
-          </button>
-        )}
-        {groups.flatMap((g) => g.items).map((item) => {
-          const active = activeTab === item.id;
-          return (
+      {/* Mobile/Tablet compact Lab bar (<1024px) with right/left fade cue */}
+      <div className="lg:hidden relative border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)] shrink-0">
+        <div className="px-3 py-2 flex items-center gap-2 overflow-x-auto">
+          {onNavigateStudio && (
             <button
-              key={item.id}
               type="button"
-              data-testid={`lab-nav-mobile-${item.id}`}
-              onClick={() => onSelectTab(item.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                active
-                  ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)]'
-                  : 'border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)]'
-              }`}
+              data-testid="lab-back-to-studio-mobile"
+              onClick={onNavigateStudio}
+              className="avp-btn avp-btn-outline avp-btn-sm min-h-[36px] shrink-0 whitespace-nowrap"
             >
-              {item.icon}
-              <span>{item.label}</span>
+              {isFa ? (
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{isFa ? 'استودیو' : 'Studio'}</span>
             </button>
-          );
-        })}
+          )}
+          {groups.flatMap((g) => g.items).map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`lab-nav-mobile-${item.id}`}
+                onClick={() => onSelectTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`min-h-[36px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors shrink-0 ${
+                  active
+                    ? 'bg-[var(--avp-brand-solid)] text-[var(--avp-on-brand)]'
+                    : 'border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)]'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 end-0 w-7 bg-gradient-to-l from-[var(--avp-surface-shell)] to-transparent rtl:bg-gradient-to-r"
+        />
       </div>
 
       {/* Persistent Desktop R&D Lab Sidebar (>=1024px) */}

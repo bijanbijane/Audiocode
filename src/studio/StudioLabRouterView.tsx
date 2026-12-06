@@ -2,9 +2,12 @@ import React from 'react';
 import { ProcessingGraphView } from '../components/ProcessingGraphView';
 import { StorageBrokerView } from '../components/StorageBrokerView';
 import { ShahabLabView } from '../components/ShahabLabView';
-import { AsrResearchLabModal } from '../components/AsrResearchLabModal';
-import { SpeechSecurityModal } from '../components/SpeechSecurityModal';
-import { DeveloperPlatformPortalModal } from '../components/DeveloperPlatformPortalModal';
+import {
+  AsrResearchLabView,
+  type AsrResearchLabViewProps,
+} from '../components/AsrResearchLabModal';
+import { SpeechSecurityView } from '../components/SpeechSecurityModal';
+import { DeveloperPlatformPortalView } from '../components/DeveloperPlatformPortalModal';
 import { LabConsoleShell } from './LabConsoleShell';
 import type { WorkspaceTab } from '../components/HeaderNav';
 import type {
@@ -30,8 +33,8 @@ export interface StudioLabRouterViewProps {
   onRunBrokerConcurrencyTest: () => void;
   onSimulateLruCacheFill: () => void;
   researchLabProps?: Omit<
-    React.ComponentProps<typeof AsrResearchLabModal>,
-    'isOpen' | 'onClose' | 'embedded'
+    AsrResearchLabViewProps,
+    'isActive' | 'onClose' | 'embedded'
   >;
   onNavigateStudio?: () => void;
   locale: 'fa' | 'en';
@@ -57,10 +60,6 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
   locale,
   persianDigits,
 }) => {
-  const handleCloseSubPage = () => {
-    onNavigateStudio?.();
-  };
-
   return (
     <LabConsoleShell
       activeTab={activeTab}
@@ -98,10 +97,9 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
       )}
 
       {activeTab === 'research' && (
-        <AsrResearchLabModal
+        <AsrResearchLabView
           embedded
-          isOpen
-          onClose={handleCloseSubPage}
+          isActive
           studioPcm={researchLabProps?.studioPcm ?? null}
           studioSampleRate={researchLabProps?.studioSampleRate ?? sampleRate}
           referenceTranscript={researchLabProps?.referenceTranscript ?? ''}
@@ -112,20 +110,18 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
       )}
 
       {activeTab === 'security' && (
-        <SpeechSecurityModal
+        <SpeechSecurityView
           embedded
-          isOpen
-          onClose={handleCloseSubPage}
+          isActive
           locale={locale}
           persianDigits={persianDigits}
         />
       )}
 
       {activeTab === 'portal' && (
-        <DeveloperPlatformPortalModal
+        <DeveloperPlatformPortalView
           embedded
-          isOpen
-          onClose={handleCloseSubPage}
+          isActive
           locale={locale}
         />
       )}

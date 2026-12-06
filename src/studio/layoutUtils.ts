@@ -70,6 +70,22 @@ export function resolveLeftRailWidthClass(
     : 'lg:w-[232px] xl:w-[248px]';
 }
 
+export const INLINE_SEARCH_MIN_VIEWPORT_WIDTH = 1536;
+export const COMPACT_MOBILE_WAVEFORM_MAX_WIDTH = 639;
+
+export function shouldShowInlineTranscriptSearch(viewportWidth: number): boolean {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return false;
+  return viewportWidth >= INLINE_SEARCH_MIN_VIEWPORT_WIDTH;
+}
+
+export function shouldUseCompactMobileWaveform(
+  viewportWidth: number,
+  userExpandedMobile: boolean,
+): boolean {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return false;
+  return viewportWidth <= COMPACT_MOBILE_WAVEFORM_MAX_WIDTH && !userExpandedMobile;
+}
+
 export interface SelectionBarResolutionInput {
   selectedWordCount: number;
   wordSpan: { startSec: number; endSec: number; durationSec: number } | null;

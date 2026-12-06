@@ -35,6 +35,11 @@ export const ShellSystemCluster: React.FC<ShellSystemClusterProps> = ({
     : hideSecondaryOnXs
       ? 'hidden sm:inline-flex'
       : 'inline-flex';
+  const coreUtilityVisibility = hideSecondaryBelowLg
+    ? 'hidden md:inline-flex'
+    : hideSecondaryOnXs
+      ? 'hidden sm:inline-flex'
+      : 'inline-flex';
   const btnHeightCls = 'h-11 min-w-[44px] sm:h-7 sm:min-w-[28px] lg:h-[26px] lg:min-w-[26px]';
   const iconBtnCls = 'w-11 h-11 sm:w-7 sm:h-7 lg:w-[26px] lg:h-[26px]';
 
@@ -69,7 +74,7 @@ export const ShellSystemCluster: React.FC<ShellSystemClusterProps> = ({
               : 'Switch to dark theme'
         }
         title={theme === 'dark' ? (isFa ? 'تم روشن' : 'Light Mode') : isFa ? 'تم تیره' : 'Dark Mode'}
-        className={`${secondaryVisibility} items-center justify-center ${iconBtnCls} rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors`}
+        className={`${coreUtilityVisibility} items-center justify-center ${iconBtnCls} rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors`}
       >
         {theme === 'dark' ? (
           <Sun className="w-3.5 h-3.5 text-[var(--avp-warning)]" strokeWidth={1.75} aria-hidden="true" />
@@ -84,10 +89,11 @@ export const ShellSystemCluster: React.FC<ShellSystemClusterProps> = ({
           data-testid="btn-open-lifecycle-modal"
           onClick={onOpenLifecycleModal}
           aria-label={isFa ? 'سلامت و مدیریت موتورهای محلی' : 'Local Engine Health & Lifecycle'}
-          title={isFa ? 'سلامت و مدیریت موتورهای محلی' : 'Local Engine Health & Lifecycle'}
-          className={`${secondaryVisibility} items-center justify-center ${iconBtnCls} rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-accent-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors`}
+          title={isFa ? 'سلامت موتور و مدل‌های محلی' : 'Local Engine Health & Models'}
+          className={`${secondaryVisibility} items-center justify-center gap-1 ${btnHeightCls} px-1.5 rounded-[var(--avp-radius-xs)] text-[11px] font-medium text-[var(--avp-text-secondary)] hover:text-[var(--avp-accent-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors`}
         >
-          <ShieldCheck className="w-3.5 h-3.5 text-[var(--avp-brand)]" strokeWidth={1.75} aria-hidden="true" />
+          <ShieldCheck className="w-3.5 h-3.5 text-[var(--avp-brand)] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span className="hidden lg:inline">{isFa ? 'سلامت' : 'Health'}</span>
         </button>
       )}
 
@@ -110,7 +116,7 @@ export const ShellSystemCluster: React.FC<ShellSystemClusterProps> = ({
         onClick={onOpenSettings}
         aria-label={isFa ? 'تنظیمات آواپرداز' : 'Avapardaz Settings'}
         title={isFa ? 'تنظیمات' : 'Settings'}
-        className={`${secondaryVisibility} items-center justify-center ${iconBtnCls} rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors`}
+        className={`${coreUtilityVisibility} items-center justify-center ${iconBtnCls} rounded-[var(--avp-radius-xs)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors`}
       >
         <Settings className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
       </button>

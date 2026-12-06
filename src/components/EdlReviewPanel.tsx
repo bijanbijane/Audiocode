@@ -482,7 +482,7 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
               }`}
             >
               <span>{isFa ? 'تصمیمات' : 'EDL'}</span>
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--avp-surface-secondary)] font-mono text-[11px] font-bold">
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-[var(--avp-radius-sm)] bg-[var(--avp-surface-secondary)] font-mono text-[11px] font-bold">
                 {formatNumberForLocale(proposals.length, { persianDigits })}
               </span>
             </button>
@@ -508,7 +508,7 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
               }`}
             >
               <span>{isFa ? 'رویدادها' : 'Events'}</span>
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--avp-surface-secondary)] font-mono text-[11px] font-bold">
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-[var(--avp-radius-sm)] bg-[var(--avp-surface-secondary)] font-mono text-[11px] font-bold">
                 {formatNumberForLocale(events.length, { persianDigits })}
               </span>
             </button>

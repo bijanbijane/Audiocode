@@ -239,38 +239,6 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
         </div>
       </div>
 
-      <div className="px-2.5 py-1.5 border-b border-[var(--avp-border-subtle)] bg-[var(--avp-bg-subtle)] text-[11px] text-[var(--avp-text-secondary)] flex items-start justify-between gap-2 shrink-0">
-        <span className="leading-snug min-w-0">
-          {focusMode === 'suggestions'
-            ? isFa
-              ? 'برش‌های پیشنهادی تپق و مکث · برای ویرایش متن از نوار رونوشت استفاده کنید'
-              : 'Acoustic filler & pause cuts · use transcript toolbar for direct text edits'
-            : focusMode === 'edl'
-              ? isFa
-                ? 'ممیزی غیرمخرب EDL، رویدادهای گفتاری و پالایش نیم‌فاصله/اعداد فارسی'
-                : 'Non-destructive EDL audit trail, speech events & Persian orthography'
-              : isFa
-                ? 'بازبینی هم‌زمان پیشنهادهای برش و تاریخچه EDL'
-                : 'Combined acoustic cuts & EDL audit view'}
-        </span>
-        {focusMode !== 'unified' && (
-          <button
-            type="button"
-            data-testid="inspector-crosslink-btn"
-            onClick={() => setFocusMode(focusMode === 'suggestions' ? 'edl' : 'suggestions')}
-            className="text-[var(--avp-accent-text)] hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {focusMode === 'suggestions'
-              ? isFa
-                ? 'ممیزی EDL و فارسی ←'
-                : 'EDL & Ortho →'
-              : isFa
-                ? 'پیشنهادهای برش ←'
-                : 'Auto Cuts →'}
-          </button>
-        )}
-      </div>
-
       {/* Top Section: Smart Suggestions (flex-1 when unified or suggestions) */}
       {focusMode !== 'edl' && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">

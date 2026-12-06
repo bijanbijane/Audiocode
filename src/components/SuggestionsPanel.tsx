@@ -142,6 +142,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
   const [showMiniCard, setShowMiniCard] = useState(autoExpandDetails);
   const [showFiltersDrawer, setShowFiltersDrawer] = useState(false);
   const [showSearchInput, setShowSearchInput] = useState(false);
+  const [showBatchToolbar, setShowBatchToolbar] = useState(false);
 
   useEffect(() => {
     setCategoryFilter(defaultCategory);
@@ -318,21 +319,67 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
           : 'avp-pane-shell flex flex-col h-full min-h-0 overflow-hidden'
       }
     >
-      {/* Slim Native Inspector Header */}
-      <div className="min-h-[44px] sm:min-h-[36px] px-3 py-1 sm:py-0 border-b border-[var(--avp-border)] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <h2 className="text-[12.5px] font-semibold text-[var(--avp-text)] truncate">
-            {isFa ? 'پیشنهادهای هوشمند' : 'Smart Suggestions'}
-          </h2>
-          <span
-            data-testid="pending-recommendations-count"
-            className="text-[11px] font-mono tabular-nums text-[var(--avp-accent-text)] font-semibold"
-          >
-            ({formatNumberForLocale(pendingCount, { persianDigits })})
-          </span>
-        </div>
+      {/* Slim Native Inspector Header (omits duplicate title when embedded inside UnifiedEditorialInspector) */}
+      <div className="min-h-[38px] sm:min-h-[32px] px-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-shell)]/60 flex items-center justify-between gap-2 shrink-0">
+        {!embedded ? (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h2 className="text-[12.5px] font-semibold text-[var(--avp-text)] truncate">
+              {isFa ? 'پیشنهادهای هوشمند' : 'Smart Suggestions'}
+            </h2>
+            <span
+              data-testid="pending-recommendations-count"
+              className="text-[11px] font-mono tabular-nums text-[var(--avp-accent-text)] font-semibold"
+            >
+              ({formatNumberForLocale(pendingCount, { persianDigits })})
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              data-testid="pending-recommendations-count"
+              className="text-[11px] font-medium text-[var(--avp-text-secondary)] whitespace-nowrap"
+            >
+              {isFa
+                ? `${formatNumberForLocale(pendingCount, { persianDigits })} در انتظار`
+                : `${formatNumberForLocale(pendingCount, { persianDigits })} pending`}
+            </span>
+            <button
+              type="button"
+              data-testid="btn-toggle-batch-strip"
+              aria-expanded={showBatchToolbar || selectedBatchIds.size > 0 || effectiveApprovedIds.size > 0}
+              aria-label={isFa ? 'عملیات دسته‌ای' : 'Batch actions'}
+              title={isFa ? 'عملیات دسته‌ای' : 'Batch actions'}
+              onClick={() => setShowBatchToolbar((v) => !v)}
+              className={`avp-btn avp-btn-sm min-h-[32px] sm:min-h-[24px] px-1.5 xl:px-2 text-[11px] shrink-0 ${
+                showBatchToolbar || selectedBatchIds.size > 0 || effectiveApprovedIds.size > 0
+                  ? 'avp-btn-tonal'
+                  : 'avp-btn-ghost'
+              }`}
+            >
+              <CheckCheck className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden xl:inline">{isFa ? 'دسته‌ای' : 'Batch'}</span>
+            </button>
+          </div>
+        )}
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {!embedded && (
+            <button
+              type="button"
+              data-testid="btn-toggle-batch-strip"
+              aria-expanded={showBatchToolbar || selectedBatchIds.size > 0 || effectiveApprovedIds.size > 0}
+              onClick={() => setShowBatchToolbar((v) => !v)}
+              title={isFa ? 'عملیات دسته‌ای' : 'Batch actions'}
+              aria-label={isFa ? 'عملیات دسته‌ای' : 'Batch actions'}
+              className={`avp-btn-icon avp-btn-icon-sm avp-touch-icon ${
+                showBatchToolbar || selectedBatchIds.size > 0 || effectiveApprovedIds.size > 0
+                  ? 'avp-btn-tonal'
+                  : ''
+              }`}
+            >
+              <CheckCheck className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowSearchInput((v) => !v)}
@@ -425,7 +472,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
               >
                 <span>{label}</span>
                 <span
-                  className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full font-mono text-[11px] leading-none ${
+                  className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-[var(--avp-radius-sm)] font-mono text-[11px] leading-none ${
                     active
                       ? 'bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-bold'
                       : 'bg-[var(--avp-surface-secondary)] text-[var(--avp-text-muted)]'
@@ -505,8 +552,9 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
           </div>
         )}
 
-        {/* Tier 2: Framed Batch Action Strip */}
-        <div className="px-2.5 min-h-[34px] py-1 flex flex-wrap items-center justify-between gap-1 bg-[var(--avp-surface-secondary)]/35">
+        {/* Contextual Batch Action Strip (shown when batch mode toggled or items checked/approved) */}
+        {(showBatchToolbar || selectedBatchIds.size > 0 || effectiveApprovedIds.size > 0) && (
+        <div className="px-2.5 min-h-[34px] py-1 flex flex-wrap items-center justify-between gap-1 bg-[var(--avp-surface-secondary)]/35 border-t border-[var(--avp-border-subtle)]">
           <div className="flex flex-wrap items-center gap-1 min-w-0">
             <button
               type="button"
@@ -576,6 +624,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
             </button>
           )}
         </div>
+        )}
       </div>
 
       {/* On-Demand Mini Waveform Diff Preview (Toggled via Wave icon in header) */}
@@ -783,10 +832,10 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
                   </div>
                 )}
 
-                {/* Layer 3: Crisp 2-Pole Action Footer (Right: Context/Cut Preview Pill | Left: Apply + Dismiss) */}
+                {/* Layer 3: Crisp Single-Row 2-Pole Action Footer (Zero Awkward Wrap at 300-348px) */}
                 {isReviewable ? (
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="inline-flex items-center rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/55 p-0.5">
+                  <div className="mt-1.5 flex items-center justify-between gap-1 flex-nowrap min-w-0">
+                    <div className="inline-flex items-center rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/55 p-0.5 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
