@@ -374,6 +374,17 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
       });
     }
 
+    // A missing model is a deterministic precondition failure. Reject it before
+    // initializing browser runtime resources for a transcription that cannot run.
+    if (!request.modelDescriptor && (!this.activeDescriptor || !this.activeModelSha256)) {
+      throw new AsrRuntimeError({
+        code: 'MODEL_NOT_INSTALLED',
+        message: 'No verified Persian ASR ONNX model is loaded in the Browser Local Runtime.',
+        runtimeTarget: this.runtimeTarget,
+        jobId: request.jobId,
+      });
+    }
+
     const startedMs = performance.now();
     this.activeJobId = request.jobId;
     const jobAbort = new AbortController();
