@@ -18,6 +18,10 @@ async function main(): Promise<void> {
 
   const licenseSource = path.resolve('licenses/Apache-2.0.txt');
   if (!fs.existsSync(licenseSource)) throw new Error('SHAHAB_RIZEH_APACHE_LICENSE_SOURCE_MISSING');
+  const licenseText = fs.readFileSync(licenseSource, 'utf8');
+  if (!licenseText.startsWith('Apache License\\nVersion 2.0') || !licenseText.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION')) {
+    throw new Error('SHAHAB_RIZEH_APACHE_LICENSE_TEXT_INVALID');
+  }
   const licensePath = path.join(artifacts.rootDir, 'LICENSE');
   fs.copyFileSync(licenseSource, licensePath);
   const noticePath = path.join(artifacts.rootDir, 'NOTICE');
