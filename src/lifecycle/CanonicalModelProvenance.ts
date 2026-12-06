@@ -5,7 +5,7 @@ import {
   validateModelPathSegment,
 } from './ModelRepositoryContracts';
 import { IncrementalSha256 } from '../utils/StreamingSha256';
-import { SHENAVA_RIZEH_MODEL_PROVENANCE } from '../asr-core/ShenavaRizehModelProvenance.mjs';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE } from '../asr-core/ShenavaRizehModelMetadata.mjs';
 
 export const CANONICAL_MODEL_MANIFEST_SCHEMA_VERSION = '2.0.0' as const;
 export const PERSIAN_NORMALIZATION_CONTRACT_VERSION = '1.2.0-avp-fa' as const;
