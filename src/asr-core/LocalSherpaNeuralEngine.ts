@@ -188,6 +188,8 @@ const DEFAULT_BINARY_CANDIDATES = [
 export const SHENAVA_RIZEH_RUNTIME_RELEASE = {
   runtimeVersion: 'v2.0.2',
   runtimeArchiveName: 'sherpa-onnx-v2.0.2-linux-x64-shared-no-tts.tar.bz2',
+  runtimeArchiveBytes: 27_230_798,
+  runtimeArchiveSha256Hex: 'c6725b8994a5e559678f72ddffbf1c14b41fc3f6f650618b98eeb61581b63da2',
   runtimeUrl:
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.2/sherpa-onnx-v2.0.2-linux-x64-shared-no-tts.tar.bz2',
   modelDirName: 'sherpa-onnx-nemo-ctc-fa-shenava-rizeh-v1.0-non-streaming-int8-2026-06-26',
@@ -1243,8 +1245,8 @@ export class LocalSherpaNeuralEngine {
         const rtArchive = path.join(downloadsDir, Date.now() + '_' + process.pid + '_' + runtimeArchiveName);
         const rtTempExtract = fs.mkdtempSync(path.join(downloadsDir, 'avp-rt-stage-'));
         try {
-          const expectedBytes = target?.runtimeArchive.bytes;
-          const expectedSha256 = target?.runtimeArchive.sha256;
+          const expectedBytes = target?.runtimeArchive.bytes ?? SHENAVA_RIZEH_RUNTIME_RELEASE.runtimeArchiveBytes;
+          const expectedSha256 = target?.runtimeArchive.sha256 ?? SHENAVA_RIZEH_RUNTIME_RELEASE.runtimeArchiveSha256Hex;
           await downloadFileWithRedirects(runtimeUrl, rtArchive, {
             allowedHosts: ALLOWED_MODEL_DOWNLOAD_HOSTS,
             maxRedirects: 5,
