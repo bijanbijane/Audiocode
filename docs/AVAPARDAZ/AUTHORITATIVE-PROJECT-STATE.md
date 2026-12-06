@@ -802,3 +802,30 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 - گام بعدی بررسی دسترسی runtime به frame-level CTC log probabilities و تبدیل معتبر آن به قرارداد T×V aligner است؛ آرایهٔ flat فعلی `ysLogProbs` به‌تنهایی چنین قراردادی را اثبات نمی‌کند.
 - ادعای دقت مرزبندی فارسی نیازمند مجموعهٔ انسانی gold و گزارش حداقل MAE و P95 است.
 - این CIها استقرار production، انتشار عمومی، ارتقای قابلیت مدل یا پذیرش فیزیکی Windows/macOS را تأیید نمی‌کنند.
+
+
+---
+
+## 27. CTC evidence handoff audit — production integration gap (2026-12-06)
+
+### ۲۷.۱. ردیابی واقعی داده
+
+- `companion/shahab_sherpa_worker.py` مقدار `result.ys_log_probs` را می‌خواند و هر عضو را به scalar عددی در `ysLogProbs` تبدیل می‌کند.
+- `src/asr-core/LocalSherpaNeuralEngine.ts` این داده را به‌صورت `number[]` تعریف، finite بودن اعداد را بررسی و در پاسخ نگه‌داری می‌کند؛ اما ماتریس فریم×واژگان، ابعاد، ترتیب vocabulary، blank ID یا `CtcLogProbEvidence` نمی‌سازد.
+- `src/shahab/ShahabAlignmentEngine.ts` فقط در صورت دریافت `ctcEvidence` شامل `logProbsPerFrame: Float32Array[]`، frame stride، blank ID، نگاشت نویسه به شناسهٔ واژگان و هویت مدل، Viterbi را اجرا می‌کند.
+- ساخت production برای `ctcEvidence` در مسیر Rizeh پیدا نشد؛ نمونه‌های موجود در `ShahabSpeechPrepArtifacts.ts` و تست‌های متناظر fixture کنترل‌شده هستند.
+- عبارت `ShahabCtcLogProbProvider` فقط در comment سربرگ `ShahabAlignmentEngine.ts` دیده می‌شود؛ تعریف interface یا پیاده‌سازی provider اجرایی پیدا نشد. این comment نباید به‌عنوان اتصال موجود تلقی شود.
+
+### ۲۷.۲. تصمیم ایمنی و صحت
+
+آرایهٔ flat را نباید با حدس‌زدن تعداد فریم‌ها یا اندازهٔ vocabulary به ماتریس تبدیل کرد. قرارداد دقیق Sherpa-ONNX v2.0.2 برای `ys_log_probs` هنوز باید با شواهد runtime مشخص شود: ابعاد، تعداد فریم، عرض و ترتیب vocabulary، blank ID، semantics امتیازها (log-softmax یا نوع دیگر) و ارتباط آن با vocabulary مدل.
+
+### ۲۷.۳. معیار ورود به پیاده‌سازی
+
+1. تعریف DTO نسخه‌دار برای CTC evidence با frame count، vocabulary size/order یا hash ثابت vocabulary، blank ID، frame stride، model ID/revision و semantics امتیازها.
+2. اعتبارسنجی rectangular بودن ماتریس، finite بودن مقادیر، ابعاد، نگاشت blank/token، پوشش زمانی صوت و provenance مدل.
+3. تست integration با runtime واقعی و مدل pinned Rizeh برای اثبات ابعاد و نگاشت؛ fixture مصنوعی فقط unit test باقی بماند.
+4. اتصال evidence معتبر به درخواست SHAHAB بدون وابسته‌کردن Transcript Editor به جزئیات داخلی Sherpa.
+5. در صورت فقدان یا ناسازگاری metadata، رد evidence و حفظ زمان‌بندی صادقانهٔ SEGMENT.
+
+در این audit هیچ کد production تغییر نکرده؛ قرارداد tensor واقعی هنوز اثبات نشده است. قابلیت Word Timestamp فعال نشده است.
