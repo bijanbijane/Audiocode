@@ -40,3 +40,73 @@ test('SHAHAB refuses fabricated word timing when native CTC durations are absent
   assert.deepEqual(buildWordTimingsFromTokens(['▁سلام'], [Number.NaN], [0.2], 0, 10), []);
   assert.deepEqual(buildWordTimingsFromTokens(['▁سلام'], [0.1, 0.2], [0.2], 0, 10), []);
 });
+
+
+import { buildTranscriptDocumentFromNeuralResult, SHAHAB_FA_LITE_MANIFEST } from '../ShahabModelManifest';
+import type { LocalNeuralTranscriptionResult } from '../LocalSherpaNeuralEngine';
+
+test('SHAHAB lightweight server manifest selects the pinned Shenava-Rizeh INT8 artifacts', () => {
+  assert.equal(SHAHAB_FA_LITE_MANIFEST.provenance.upstreamModelId, 'Reza2kn/Shenava-Rizeh');
+  assert.equal(SHAHAB_FA_LITE_MANIFEST.quantization, 'INT8');
+  assert.equal(SHAHAB_FA_LITE_MANIFEST.version, '1.0.0-baseline.shenava-rizeh-int8');
+  assert.deepEqual(SHAHAB_FA_LITE_MANIFEST.files.map((file) => ({
+    filename: file.filename,
+    expectedBytes: file.expectedBytes,
+    sha256Hex: file.sha256Hex,
+  })), [
+    {
+      filename: 'model.int8.onnx',
+      expectedBytes: 38_183_269,
+      sha256Hex: '6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d',
+    },
+    {
+      filename: 'tokens.txt',
+      expectedBytes: 12_236,
+      sha256Hex: '8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954',
+    },
+  ]);
+});
+
+test('SHAHAB never invents per-word timestamps from a segment-only transcript', () => {
+  const neuralResult = {
+    modelId: 'Reza2kn/Shenava-Rizeh',
+    architecture: 'nemo-ctc',
+    quantization: 'INT8',
+    offlineVerified: true,
+    durationSec: 2,
+    processingTimeMs: 200,
+    realTimeFactor: 0.1,
+    dominantLanguage: 'fa',
+    rawText: 'سلام دنیا',
+    normalizedByProfile: { 'FA-STRICT-V1': 'سلام دنیا' },
+    timestampGranularity: 'SEGMENT',
+    segments: [{
+      id: 'seg-1',
+      index: 0,
+      startSec: 0.2,
+      endSec: 1.8,
+      text: 'سلام دنیا',
+      normalizedByProfile: { 'FA-STRICT-V1': 'سلام دنیا' },
+      language: 'fa',
+      timestampGranularity: 'SEGMENT',
+      words: [],
+    }],
+    sampleRateHz: 16000,
+    channelCount: 1,
+    audioSha256: 'a'.repeat(64),
+  } as unknown as LocalNeuralTranscriptionResult;
+
+  const transcript = buildTranscriptDocumentFromNeuralResult({
+    neuralResult,
+    sourceAudioId: 'audio-1',
+    sourceAudioHash: 'a'.repeat(64),
+    sourceSampleRate: 16000,
+    totalSourceSamples: 32000,
+    modelId: 'shahab-fa-lite',
+    modelVersion: SHAHAB_FA_LITE_MANIFEST.version,
+  });
+
+  assert.equal(transcript.rawText, 'سلام دنیا');
+  assert.equal(transcript.timestampGranularity, 'SEGMENT');
+  assert.deepEqual(transcript.tokens, []);
+});
