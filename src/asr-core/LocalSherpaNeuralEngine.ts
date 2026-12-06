@@ -1401,13 +1401,9 @@ export class LocalSherpaNeuralEngine {
     // - Larger quality candidates remain available only through explicit model selection.
     // - English / bilingual / auto: use a model whose declared profile supports that language.
     if (languageHint === 'fa') {
-      return (
-        verifiedModels.find((m) => m.modelId === 'Reza2kn/Shenava-Rizeh') ??
-        verifiedModels.find((m) => m.modelId === 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx') ??
-        verifiedModels.find((m) => m.modelId === 'openai/whisper-large-v3-turbo-int8') ??
-        verifiedModels.find((m) => m.modelId === 'openai/whisper-base-fp32') ??
-        verifiedModels[0]
-      );
+      // The lightweight Persian v1 profile is fail-closed: do not silently substitute
+      // Koochik or Whisper when the approved Shenava-Rizeh artifact is unavailable.
+      return verifiedModels.find((m) => m.modelId === 'Reza2kn/Shenava-Rizeh') ?? null;
     }
 
     return (
