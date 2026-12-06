@@ -8,6 +8,10 @@ export interface NativeCompanionHealthSnapshot {
   readonly serviceVersion?: string;
   readonly runtime?: {
     readonly available?: boolean;
+    readonly installedModels?: readonly {
+      readonly modelId: string;
+      readonly integrityVerified: boolean;
+    }[];
   };
 }
 
