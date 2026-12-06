@@ -280,6 +280,8 @@ test('explicit SHAHAB Koochik quality-profile inference completes through stream
       },
     });
 
+    assert.equal(result.modelId, 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx');
+    assert.equal(result.offlineVerified, true);
     assert.match(result.rawText, /کشتی\s*گیران همکار نیز به لونا ادای احترام کردند/);
     assert.equal(result.timestampGranularity, 'SEGMENT');
     assert.equal(service.audioTransfers.getActiveSessionCount(), 0);
