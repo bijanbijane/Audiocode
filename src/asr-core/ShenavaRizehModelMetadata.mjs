@@ -1,7 +1,7 @@
 export const SHENAVA_RIZEH_MODEL_PROVENANCE = Object.freeze({
   modelId: 'shenava-rizen-fa-fastconformer-int8',
   upstreamModelId: 'Reza2kn/Shenava-Rizeh',
-  upstreamRepository: 'https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.0-sherpa-onnx',
+  upstreamRepository: 'https://huggingface.co/Reza2kn/Shenava-Rizeh',
   upstreamRevisionSha: '14ca75f0c5c6',
   version: '1.0.0',
   displayName: 'Reza2kn/Shenava-Rizeh v1.0 (NeMo FastConformer CTC INT8)',
