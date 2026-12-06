@@ -1396,12 +1396,13 @@ export class LocalSherpaNeuralEngine {
     }
 
     // Smart language-aware routing:
-    // - Pure Persian ('fa'): Koochik FP32 quality baseline -> Rizeh INT8 lightweight fallback.
-    // - English / bilingual / auto: only select a model whose manifest explicitly supports that language.
+    // - Pure Persian ('fa'): Shenava-Rizeh INT8 is the v1 lightweight default.
+    // - Larger quality candidates remain available only through explicit model selection.
+    // - English / bilingual / auto: use a model whose declared profile supports that language.
     if (languageHint === 'fa') {
       return (
-        verifiedModels.find((m) => m.modelId === 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx') ??
         verifiedModels.find((m) => m.modelId === 'Reza2kn/Shenava-Rizeh') ??
+        verifiedModels.find((m) => m.modelId === 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx') ??
         verifiedModels.find((m) => m.modelId === 'openai/whisper-large-v3-turbo-int8') ??
         verifiedModels.find((m) => m.modelId === 'openai/whisper-base-fp32') ??
         verifiedModels[0]
