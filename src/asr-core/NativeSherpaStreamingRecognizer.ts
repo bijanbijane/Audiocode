@@ -326,12 +326,9 @@ export function buildStreamingWordsFromSherpaTokens(params: {
       windowStartSample16k + Math.round(word.relStartSec * CANONICAL_TARGET_SAMPLE_RATE_HZ);
     const rawEnd16k =
       windowStartSample16k + Math.round(word.relEndSec * CANONICAL_TARGET_SAMPLE_RATE_HZ);
-    const absStart16k = Math.max(
-      prevEnd16k,
-      Math.min(windowEndSample16k - 1, rawStart16k),
-    );
+    const absStart16k = Math.min(windowEndSample16k - 1, rawStart16k);
     const absEnd16k = Math.min(windowEndSample16k, rawEnd16k);
-    if (absEnd16k <= absStart16k) return [];
+    if (absStart16k < prevEnd16k || absEnd16k <= absStart16k) return [];
     prevEnd16k = absEnd16k;
 
     const rawSrcStart = Math.round(
