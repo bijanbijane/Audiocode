@@ -336,12 +336,17 @@ class ShenavaCTCAligner:
             return []
         if T == 0 or V == 0 or L > T:
             raise ValueError("CTC_ALIGNMENT_INSUFFICIENT_ACOUSTIC_FRAMES")
-        if not np.isfinite(logprobs).all():
-            raise ValueError("CTC_ALIGNMENT_NON_FINITE_LOGPROBS")
+        if V != len(self.id_to_tok):
+            raise ValueError("CTC_ALIGNMENT_VOCABULARY_SIZE_MISMATCH")
+        # Negative infinity is a valid log(0) score; reject NaN and positive infinity only.
+        if np.isnan(logprobs).any() or np.isposinf(logprobs).any():
+            raise ValueError("CTC_ALIGNMENT_INVALID_LOGPROBS")
         if self.blank_id < 0 or self.blank_id >= V:
             raise ValueError("CTC_ALIGNMENT_BLANK_ID_OUT_OF_RANGE")
         if any(not isinstance(tid, (int, np.integer)) or tid < 0 or tid >= V for tid in token_ids):
             raise ValueError("CTC_ALIGNMENT_TOKEN_ID_OUT_OF_RANGE")
+        if any(tid == self.blank_id for tid in token_ids):
+            raise ValueError("CTC_ALIGNMENT_TARGET_CONTAINS_BLANK")
 
         S = 2 * L + 1
         states = np.full(S, self.blank_id, dtype=np.int32)
