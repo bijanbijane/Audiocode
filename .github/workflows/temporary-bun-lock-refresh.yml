@@ -1,0 +1,22 @@
+name: Temporary Bun lockfile regeneration
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/temporary-bun-lock-refresh.yml"
+permissions:
+  contents: read
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Regenerate lockfile without installing packages
+        run: bun install --lockfile-only
+      - name: Emit generated lockfile for controlled review
+        shell: bash
+        run: |
+          echo "BEGIN_GENERATED_BUN_LOCK"
+          cat bun.lock
+          echo "END_GENERATED_BUN_LOCK"
