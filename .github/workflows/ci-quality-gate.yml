@@ -277,7 +277,6 @@ jobs:
       - reliability-and-quality-gate
       - native-binary-format-compatibility
       - native-runtime-provisioning
-      - koochik-model-provenance
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -313,11 +312,8 @@ jobs:
           name: sherpa-runtime-win32-x64
           path: ${{ runner.temp }}/native-runtime/win32-x64
 
-      - name: Download pinned Apache Koochik model
-        uses: actions/download-artifact@v4
-        with:
-          name: koochik-model-pinned
-          path: ${{ runner.temp }}/koochik-model
+      - name: Provision and verify the pinned Shenava-Rizeh v1 lightweight model
+        run: bun run tsx scripts/provision-shahab-rizeh-model.ts
 
       - name: Build production web application
         run: bun run build
@@ -373,7 +369,14 @@ jobs:
             if (!product || !primaryModel) {
               throw new Error('RELEASE_PACKAGE_MANIFEST_SCHEMA_INVALID: ' + target);
             }
-            if (primaryModel.revision !== '158e40e9ccf166c3655b7f4cd2abbfc7bbc87f7a'
+            if (primaryModel.modelId !== 'shenava-rizen-fa-fastconformer-int8'
+              || primaryModel.upstreamModelId !== 'Reza2kn/Shenava-Rizeh'
+              || primaryModel.revision !== '14ca75f0c5c6'
+              || primaryModel.quantization !== 'INT8'
+              || primaryModel.modelOnnx?.sizeBytes !== 38_183_269
+              || primaryModel.modelOnnx?.sha256 !== '6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d'
+              || primaryModel.tokensTxt?.sizeBytes !== 12_236
+              || primaryModel.tokensTxt?.sha256 !== '8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954'
               || primaryModel.licenseSpdx !== 'Apache-2.0'
               || product.target?.id !== target
               || product.gitCommit !== process.env.GITHUB_SHA
