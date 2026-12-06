@@ -23,8 +23,8 @@ jobs:
         uses: oven-sh/setup-bun@v2
       - name: Install dependencies from frozen bun.lock
         run: bun install --frozen-lockfile
-      - name: Run SHAHAB model identity and timestamp integrity regressions
-        run: bun run tsx --test src/asr-core/__tests__/shahabWordTiming.test.ts
+      - name: Run SHAHAB model identity, registry and timestamp integrity regressions
+        run: bun run tsx --test src/asr-core/__tests__/shahabWordTiming.test.ts src/shahab/ShahabEngineRegistry.test.ts
       - name: Run focused VAD & speaker embedding regression suites
         run: |
           bun run tsx --test \
@@ -95,6 +95,16 @@ jobs:
         uses: oven-sh/setup-bun@v2
       - name: Install dependencies from frozen bun.lock
         run: bun install --frozen-lockfile
+      - name: Setup Python for safe Sherpa model extraction
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Provision pinned Shenava-Rizeh model and native Sherpa runtime
+        run: bun run tsx scripts/provision-shahab-rizeh-runtime.ts
+      - name: Run real Shenava-Rizeh inference through SHAHAB runtime adapter
+        env:
+          AVAPARDAZ_REQUIRE_REAL_SHAHAB_RIZEH: '1'
+        run: bun run tsx --test src/asr-core/ShenavaRizehRealInference.test.ts
       - name: Download and verify pinned Persian Zipformer assets
         run: node scripts/download-persian-zipformer-assets.mjs
       - name: Download and verify pinned Silero VAD v5 asset
