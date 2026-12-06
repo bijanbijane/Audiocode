@@ -41,8 +41,8 @@ test(
       assert.ok(result.metrics.processingTimeMs > 0);
       assert.ok(result.transcript.rawText.trim().length > 0, 'real model inference must return non-empty transcript text');
 
-      if (result.transcript.timestampGranularity === 'SEGMENT') {
-        assert.deepEqual(result.transcript.tokens, [], 'segment-only inference must not fabricate word-level transcript tokens');
+      if (result.transcript.timestampGranularity === 'SEGMENT' || result.transcript.timestampGranularity === 'NONE') {
+        assert.deepEqual(result.transcript.tokens, [], 'segment/untimed inference must not fabricate word-level transcript tokens');
       } else {
         assert.ok(
           result.transcript.timestampGranularity === 'WORD' || result.transcript.timestampGranularity === 'TOKEN',
