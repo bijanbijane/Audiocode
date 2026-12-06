@@ -427,8 +427,8 @@ export class LocalAsrRuntimeResolver {
       };
     }
 
-    // Product policy can prefer the installed/native Companion engine (SHAHAB Koochik)
-    // while retaining Browser WASM as an automatic fallback if the local service is unavailable.
+    // Product policy prefers the installed/native Companion engine (SHAHAB Shenava-Rizeh v1)
+    // while retaining Browser WASM as an automatic fallback if the approved local model is unavailable.
     if (params.preferNativeCompanionWhenReady && this.adapters.nativeCompanion) {
       checkedTargets.push(this.adapters.nativeCompanion.runtimeTarget);
       const health = await this.adapters.nativeCompanion.getHealth();
