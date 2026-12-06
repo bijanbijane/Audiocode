@@ -1261,7 +1261,7 @@ export class LocalSherpaNeuralEngine {
             maxSingleFileBytes: 300 * 1024 * 1024,
             maxTotalBytes: 600 * 1024 * 1024,
             allowExecutablesInBin: true,
-            allowRelativeLibrarySymlinks: target !== null,
+            allowRelativeLibrarySymlinks: target !== null || isLegacyLinuxX64,
             pythonBin: process.platform === 'win32' ? 'python' : 'python3',
           });
           const extractedRoot = fs
@@ -1358,7 +1358,20 @@ export class LocalSherpaNeuralEngine {
                 return true;
               }
               fs.chmodSync(stagedBin, 0o755);
-              return fs.statSync(stagedBin).size > 0;
+              if (fs.statSync(stagedBin).size <= 0) return false;
+              const legacyLibraryDir = path.join(dir, 'lib');
+              const legacyEnv: NodeJS.ProcessEnv = {
+                ...process.env,
+                LD_LIBRARY_PATH: [legacyLibraryDir, process.env.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter),
+              };
+              const legacySmoke = spawnSync(stagedBin, ['--help'], {
+                env: legacyEnv,
+                encoding: 'utf8',
+                timeout: 30_000,
+                maxBuffer: 8 * 1024 * 1024,
+                windowsHide: true,
+              });
+              return !legacySmoke.error && legacySmoke.status === 0;
             },
           });
         } finally {
