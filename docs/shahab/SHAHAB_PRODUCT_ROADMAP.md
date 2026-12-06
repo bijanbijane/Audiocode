@@ -294,3 +294,26 @@ This is direct evidence that the pinned Shenava-Rizeh CPU inference route curren
 - Next technical path: trace whether the selected Sherpa runtime can expose compatible frame-level CTC log probabilities; if so, adapt them to the forced aligner's actual T×V contract and verify on real audio. The current flat `ysLogProbs` output is not itself proof of a compatible frame-by-vocabulary matrix.
 - Before claiming Persian word-boundary accuracy, build a human-annotated gold set and report boundary error metrics (at minimum MAE and P95) against it.
 - No production deployment, release publication, model capability upgrade, or physical Windows/macOS acceptance is implied by these CI passes.
+
+
+## 10.9 CTC evidence handoff audit (2026-12-06)
+
+A source-level trace from the Sherpa worker to SHAHAB alignment confirms that the CTC forced aligner is not connected to the production Rizeh inference route:
+
+1. `companion/shahab_sherpa_worker.py` reads `result.ys_log_probs` and serializes each element as a scalar in `ysLogProbs`.
+2. `src/asr-core/LocalSherpaNeuralEngine.ts` declares `ysLogProbs?: number[]`, validates that it is a finite numeric array, and carries it through the worker response. It does not construct frame rows, vocabulary dimensions, a token-to-character vocabulary map, or `CtcLogProbEvidence`.
+3. `src/shahab/ShahabAlignmentEngine.ts` runs `PersianCtcForcedAligner` only when the caller supplies `ctcEvidence` with `logProbsPerFrame: Float32Array[]`, frame stride, blank ID, character-to-vocabulary mapping, and model identity.
+4. Repository search finds production construction of `ctcEvidence` only in controlled speech-preparation fixtures/tests, not in the Rizeh adapter path.
+5. The header comment in `ShahabAlignmentEngine.ts` mentions a `ShahabCtcLogProbProvider` interface, but no such interface or executable provider implementation exists in the file or indexed repository results. Treat that comment as aspirational/stale, not as an implemented integration seam.
+
+**Decision:** do not reshape the flat `ysLogProbs` array by guessing dimensions, and do not pass it to the CTC Viterbi aligner. Before implementation, establish the exact Sherpa-ONNX binding contract for `ys_log_probs` on the pinned v2.0.2 runtime: dimensionality, frame count, vocabulary width/order, blank ID, normalization semantics (log-softmax vs other score), and correspondence to the emitted token vocabulary. If the binding does not expose a compatible frame-by-vocabulary matrix, a dedicated CTC acoustic model/output adapter is required.
+
+### Next implementation gate
+
+- Add a versioned, typed CTC evidence DTO with explicit frame count, vocabulary size/order or immutable vocabulary hash, blank ID, frame stride, model ID/revision, and score semantics.
+- Validate matrix rectangularity, finite values, frame/vocabulary bounds, blank/token mapping, audio duration coverage, and model provenance before creating `CtcLogProbEvidence`.
+- Add a real-runtime integration test that proves the output dimensions and mapping against the pinned Rizeh model; synthetic fixtures remain unit tests only.
+- Wire the verified evidence into the SHAHAB alignment request without coupling the transcript editor to Sherpa internals.
+- Reject the evidence and retain honest segment timing whenever any metadata is missing or incompatible.
+
+No production code was changed for this audit because the actual tensor contract is still unverified. No word-timestamp capability is enabled.
