@@ -34,6 +34,7 @@ import {
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
 import type { NativeCompanionTransport } from './NativeCompanionTransport';
 import type {
+  InstalledLocalNeuralModel,
   LocalNeuralTranscriptionResult,
   LocalSherpaNeuralEngine,
 } from './LocalSherpaNeuralEngine';
@@ -48,6 +49,14 @@ export interface NativeCompanionAsrRuntimeAdapterOptions {
   /** Optional direct native engine for standalone native execution or cross-runtime parity tests */
   readonly directNativeEngine?: LocalSherpaNeuralEngine;
   readonly memoryBudgetManager?: MemoryBudgetManager;
+}
+
+const SHAHAB_PERSIAN_V1_MODEL_ID = 'Reza2kn/Shenava-Rizeh';
+
+function hasVerifiedShahabPersianV1Model(models: readonly InstalledLocalNeuralModel[]): boolean {
+  return models.some(
+    (model) => model.modelId === SHAHAB_PERSIAN_V1_MODEL_ID && model.integrityVerified,
+  );
 }
 
 export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
@@ -75,11 +84,16 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
   public async probeCapabilities(): Promise<AsrRuntimeCapabilityReport> {
     if (this.directEngine) {
       const status = this.directEngine.getStatus();
+      const available = Boolean(
+        status.available &&
+        status.binaryPath &&
+        hasVerifiedShahabPersianV1Model(status.installedModels),
+      );
       return {
         runtimeTarget: this.runtimeTarget,
         runtimeName: this.runtimeName,
         runtimeVersion: `native-sherpa-onnx (${status.binaryPath ? 'installed' : 'missing'})`,
-        available: status.available,
+        available,
         offlineCapable: true,
         wasmAvailable: false,
         simdAvailable: true,
@@ -90,14 +104,19 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
         memoryBudgetBytes: 2 * 1024 * 1024 * 1024,
         maxSupportedOnnxOpset: 21,
         supportedArchitectures: ['FASTCONFORMER_CTC', 'WHISPER_SEQ2SEQ'],
-        notes: status.available
-          ? [`Native Companion ready with ${status.installedModels.length} model(s).`]
-          : ['Native sherpa-onnx binary or verified local model directory unavailable.'],
+        notes: available
+          ? ['Native Companion ready with integrity-verified Shenava-Rizeh Persian v1 model.']
+          : ['Native Companion requires the integrity-verified Shenava-Rizeh Persian v1 model; optional quality profiles do not satisfy the default route.'],
       };
     }
 
     const health = this.client ? await this.client.getHealth() : null;
-    const available = Boolean(health?.runtime?.available);
+    const runtime = health?.runtime;
+    const available = Boolean(
+      runtime?.available &&
+      runtime.binaryPath &&
+      hasVerifiedShahabPersianV1Model(runtime.installedModels),
+    );
     return {
       runtimeTarget: this.runtimeTarget,
       runtimeName: this.runtimeName,
@@ -114,8 +133,8 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
       maxSupportedOnnxOpset: 21,
       supportedArchitectures: ['FASTCONFORMER_CTC', 'WHISPER_SEQ2SEQ'],
       notes: available
-        ? [`Connected to Native Companion v${health?.serviceVersion}.`]
-        : ['Native Companion unreachable or has no verified models installed.'],
+        ? [`Connected to Native Companion v${health?.serviceVersion} with verified Shenava-Rizeh Persian v1.`]
+        : ['Native Companion unreachable or missing the integrity-verified Shenava-Rizeh Persian v1 model.'],
     };
   }
 
