@@ -30,7 +30,7 @@
 
 ### 3.1 Model selection and runtime divergence
 
-**Observed in source:**
+**Baseline observation at the original audit HEAD:**
 
 - Browser installation is implemented in `src/lifecycle/BrowserPersianModelInstaller.ts` and provisions Shenava-Rizeh INT8 into OPFS through the local model artifact API.
 - Native model discovery in `src/asr-core/LocalSherpaNeuralEngine.ts` recognizes Shenava-Rizeh as `AVP_MODEL_LITE` and has pinned size/hash provenance:
@@ -147,3 +147,49 @@
 ### Next action
 
 Reproduce and diagnose the frozen Bun lockfile installation failure in an actual repository checkout, without changing dependency versions unnecessarily. Then run focused Shahab tests, typecheck, production build, and real-model inference. Only after these pass should the browser/native runtime integration be considered verified.
+
+
+## 10. Execution update — 2026-12-06 (continued)
+
+### 10.1 CI and root-cause remediation
+
+- Reproduced the frozen Bun lockfile failure. `package.json` had evolved beyond the checked-in `bun.lock`, including root dependencies and overrides for `sharp`, `undici`, and `ws`.
+- Regenerated `bun.lock` using the repository's Bun 1.4.5 CI toolchain with `bun install --lockfile-only`; the generated lock was reviewed against the current root workspace manifest before committing.
+- Subsequent CI runs successfully passed `bun install --frozen-lockfile`. This removes the prior dependency-install blocker without weakening CI's frozen-lockfile check.
+- Added the SHAHAB model-manifest and timestamp-integrity regression test to the web quality workflow.
+- CI exposed an existing TypeScript error at `src/App.tsx`: the `StudioLabRouterView` call site omitted required `onSelectTab`. The callback now updates the selected tab and persists the studio route.
+- On commit `aa18551526658c72d64f12cff2c3329d318541e1`, the focused SHAHAB tests, TypeScript compilation, production web build, and the Level 2 reliability/unit quality suite passed. Browser E2E and installer qualification were still running in subsequent commits.
+
+### 10.2 Canonical Rizeh provenance and v1 installer alignment
+
+- Added a browser-safe single-source metadata module: `src/asr-core/ShenavaRizehModelMetadata.mjs`. Native runtime discovery, the canonical model catalog, and the SHAHAB manifest now read the same pinned model artifact sizes and SHA-256 values.
+- Kept filesystem/hash verification in the Node-only `src/asr-core/ShenavaRizehModelProvenance.mjs`; browser-facing catalog code imports only the data-only module.
+- Added `scripts/provision-shahab-rizeh-model.ts`. It obtains the model through the existing safe download/extraction path, verifies both pinned artifacts, records the model manifest, and stages Apache-2.0 license and attribution files. Existing license, notice, or model-manifest files are preserved; conflicting existing metadata fails closed.
+- Added `scripts/shenava-rizeh-model-provenance.spec.mjs` to test exact byte length, SHA-256 mismatch, symlink rejection, and missing artifact behavior.
+- Changed `scripts/build-release-installer.mjs` so v1 installers bundle Shenava-Rizeh INT8 as the sole Persian ASR model. Koochik is no longer copied into the v1 installer payload; its separate provenance validation remains outside the installer package.
+- Updated the cross-target release workflow to provision Rizeh before packaging and verify its model ID, upstream revision, quantization, byte lengths, hashes, and Apache-2.0 license metadata.
+
+### 10.3 Current verification status
+
+| Check | Status | Evidence / limitation |
+|---|---|---|
+| Frozen Bun lockfile install | PASSED | CI progressed past `bun install --frozen-lockfile` after lock regeneration |
+| SHAHAB manifest/timestamp regression test | PASSED | CI focused test step completed successfully |
+| TypeScript compilation | PASSED | CI passed after the `onSelectTab` fix on commit `aa18551526658c72d64f12cff2c3329d318541e1`; later provenance/package changes await the latest run |
+| Production web build | PASSED | CI production build completed on the same verified commit |
+| Level 2 unit/reliability suite | PASSED | CI quality suite completed on the same verified commit |
+| Rizeh artifact verifier unit tests | PENDING | Added to the release package job; latest run is queued |
+| Rizeh model provisioning in release CI | PENDING | Latest release qualification has not completed |
+| Cross-target installer build with Rizeh-only payload | PENDING | Must pass after provisioning and package integrity verification |
+| Real Shenava-Rizeh inference through the default product route | UNVERIFIED | Model artifacts are pinned, but no real inference run has yet been recorded in this execution |
+| Human-gold word-boundary accuracy | UNAVAILABLE | No approved human-annotated Persian alignment corpus established |
+
+**Current repository HEAD at this checkpoint:** `9fae9fe4439f6e6a713a2043209d569737230911`.
+
+### 10.4 Next engineering actions
+
+1. Complete the latest CI run for the Rizeh-only installer and inspect its generated package manifest and component hashes.
+2. Run an actual Shenava-Rizeh CPU inference through the intended product route; record model load, inference, output text, RTF, memory, and runtime identity separately.
+3. Trace native Sherpa token durations through the worker and transcript builder. Do not enable word-level timing merely because a duration field exists; verify the values on real audio.
+4. Connect frame-level CTC evidence to forced alignment only if the selected runtime exposes compatible frame-level log-probabilities. Otherwise keep the honest segment-level state.
+5. Establish a human-annotated Persian alignment set before publishing boundary accuracy claims.
