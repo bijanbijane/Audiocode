@@ -557,13 +557,10 @@ export function evaluateInstalledFirstRunStatus(params: {
   const rizehTokensPath = path.join(layout.shenavaModelDir, 'tokens.txt');
   const rizehPresent = fs.existsSync(rizehModelOnnxPath) && fs.existsSync(rizehTokensPath);
   const rizehVerified = rizehPresent && verifyModelFilesIntegrity([rizehModelOnnxPath, rizehTokensPath]);
-  const selectedModelId = rizehVerified
-    ? 'Reza2kn/Shenava-Rizeh'
-    : koochikVerified
-      ? 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx'
-      : null;
-  const modelInstalled = koochikPresent || rizehPresent;
-  const modelIntegrityVerified = selectedModelId !== null;
+  // Koochik is retained as a separate explicit quality profile; it cannot satisfy
+  // first-run readiness for the approved Shenava-Rizeh lightweight Persian default.
+  const modelInstalled = rizehPresent;
+  const modelIntegrityVerified = rizehVerified;
 
   if (!modelInstalled) {
     return {
@@ -581,7 +578,11 @@ export function evaluateInstalledFirstRunStatus(params: {
       remediationStepsFa: [
         'مدل پایه فارسی Shenava-Rizeh INT8 را نصب کنید؛ Shenava Koochik گزینه کیفیتی جداگانه است.',
       ],
-      details: { shahabKoochikModelDir: layout.shahabKoochikModelDir, shenavaModelDir: layout.shenavaModelDir },
+      details: {
+        shahabKoochikModelDir: layout.shahabKoochikModelDir,
+        shenavaModelDir: layout.shenavaModelDir,
+        optionalKoochikProfileInstalled: koochikPresent,
+      },
     };
   }
 
@@ -2180,15 +2181,11 @@ export function runCleanEnvironmentInstalledVerification(params: {
     path.join(layout.runtimeDir, 'sherpa-venv', 'bin', 'sherpa-onnx-offline.exe'),
   ];
   const binPath = binaryCandidates.find((candidate) => fs.existsSync(candidate));
-  const koochikModel = path.join(layout.shahabKoochikModelDir, 'model.onnx');
-  const koochikTokens = path.join(layout.shahabKoochikModelDir, 'tokens.txt');
   const rizehModel = path.join(layout.shenavaModelDir, 'model.int8.onnx');
   const rizehTokens = path.join(layout.shenavaModelDir, 'tokens.txt');
   const selectedModel = fs.existsSync(rizehModel) && fs.existsSync(rizehTokens)
     ? { modelPath: rizehModel, tokensPath: rizehTokens, modelType: 'nemo_ctc' as const }
-    : fs.existsSync(koochikModel) && fs.existsSync(koochikTokens)
-      ? { modelPath: koochikModel, tokensPath: koochikTokens, modelType: 'nemo_ctc' as const }
-      : null;
+    : null;
 
   const runtimeLibraryCandidates = [
     layout.runtimeLibDir,
