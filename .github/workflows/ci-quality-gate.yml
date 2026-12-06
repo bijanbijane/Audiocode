@@ -314,6 +314,8 @@ jobs:
 
       - name: Provision and verify the pinned Shenava-Rizeh v1 lightweight model
         run: bun run tsx scripts/provision-shahab-rizeh-model.ts
+      - name: Test pinned Shenava-Rizeh artifact integrity guards
+        run: node --test scripts/shenava-rizeh-model-provenance.spec.mjs
 
       - name: Build production web application
         run: bun run build
