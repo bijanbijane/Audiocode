@@ -338,7 +338,7 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
   }
 
   /**
-   * تبدیل دنباله توکن‌های BPE و توکن‌های زمانی Whisper (<|0.00|> ... <|2.40|>) به کلمات فارسی با زمان دقیق
+   * تبدیل segmentهای دارای timestamp در Whisper به word spanهای تخمینی؛ مرزهای هر کلمه با نسبت طول نویسه توزیع می‌شوند و alignment آکوستیک واقعی نیستند.
    */
   private parseWhisperTimestampedTokensToWords(
     sequence: { tokenId: number; prob: number }[],
@@ -382,7 +382,7 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
       const avgProb =
         seg.textTokenIds.reduce((a, b) => a + b.prob, 0) / seg.textTokenIds.length;
 
-      // توزیع متناسب زمان بین کلمات داخل سگمنت بر اساس طول کاراکتری هر کلمه فارسی
+      // تخمین غیرآکوستیک: تقسیم متناسب زمان segment بر اساس طول نویسه؛ برای precision cut معتبر نیست.
       const totalChars = Math.max(
         1,
         segWords.reduce((acc, w) => acc + w.length, 0),
