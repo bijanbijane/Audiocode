@@ -38,12 +38,15 @@ const SHERPA_RUNTIME_ROOT = process.env.AVAPARDAZ_TEST_SHERPA_RUNTIME_DIR?.trim(
 const KOOCHIK_MODEL_DIR = process.env.AVAPARDAZ_TEST_SHERPA_MODEL_DIR?.trim() ||
   path.join(os.homedir(), '.avapardaz', 'models', 'shahab-koochik-v1.0-sherpa-onnx');
 const RIZEH_MODEL_DIR = path.join(os.homedir(), '.avapardaz', 'models', 'sherpa-onnx-nemo-ctc-fa-shenava-rizeh-v1.0-non-streaming-int8-2026-06-26');
-const SHERPA_MODEL_DIR = fs.existsSync(path.join(KOOCHIK_MODEL_DIR, 'model.onnx')) ? KOOCHIK_MODEL_DIR : RIZEH_MODEL_DIR;
+const SHERPA_MODEL_DIR = fs.existsSync(path.join(RIZEH_MODEL_DIR, 'model.int8.onnx'))
+  ? RIZEH_MODEL_DIR
+  : (process.env.AVAPARDAZ_TEST_SHERPA_MODEL_DIR?.trim() || KOOCHIK_MODEL_DIR);
 const WAV_1 = path.join(process.cwd(), 'e2e', 'fixtures', 'shahab-fleurs-fa-ir-test.wav');
 const HAS_NATIVE_RELEASE_FIXTURES =
   fs.existsSync(path.join(SHERPA_RUNTIME_ROOT, 'bin', 'sherpa-onnx-offline')) &&
   fs.existsSync(path.join(SHERPA_RUNTIME_ROOT, 'lib')) &&
-  fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.onnx')) &&
+  (fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.int8.onnx')) ||
+    fs.existsSync(path.join(SHERPA_MODEL_DIR, 'model.onnx'))) &&
   fs.existsSync(path.join(SHERPA_MODEL_DIR, 'tokens.txt')) &&
   fs.existsSync(WAV_1) &&
   fs.existsSync(path.join(process.cwd(), 'dist', 'index.html'));
