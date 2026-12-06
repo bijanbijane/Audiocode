@@ -17,7 +17,7 @@
  * 2. Real Native Sherpa-ONNX inference (`Reza2kn/Shenava-Rizeh` INT8 FastConformer CTC):
  *    - Emits monotonic `PARTIAL` recognition events during active speech
  *    - Emits `FINAL` recognition events at acoustic silence endpoints, max-window valleys, and stream end
- *    - Preserves real BPE token timestamps (`WORD` granularity when tokens+timestamps exist, `SEGMENT` otherwise)
+ *    - Preserves native BPE token onset metadata; publishes `WORD` granularity only when valid token durations exist
  *    - Suppresses stale/out-of-order partials after a segment is finalized
  * 3. Full lifecycle & resource safety:
  *    - Real `AbortSignal` cancellation and mid-stream disconnect handling
@@ -166,6 +166,7 @@ export interface NativeSherpaStreamingConfig {
 interface RawSherpaJsonResult {
   text?: string;
   timestamps?: number[];
+  durations?: number[];
   tokens?: string[];
   words?: string[];
   lang?: string;
@@ -201,13 +202,14 @@ function readLinuxProcRssBytes(pid: number | undefined): number {
 }
 
 /**
- * Reconstructs word-level timing spans from Sherpa-ONNX SentencePiece BPE tokens & per-token timestamps.
- * Never fabricates word timestamps if `tokens` or `timestamps` are absent or mismatched.
+ * Builds word spans only from native per-token onset + duration pairs.
+ * Token onsets alone do not identify acoustic end boundaries and must remain segment-level.
  */
 export function buildStreamingWordsFromSherpaTokens(params: {
   readonly segmentId: string;
   readonly tokens: readonly string[] | undefined;
   readonly timestamps: readonly number[] | undefined;
+  readonly durations: readonly number[] | undefined;
   readonly windowStartSample16k: number;
   readonly windowEndSample16k: number;
   readonly sourceSampleRateHz: number;
@@ -217,6 +219,7 @@ export function buildStreamingWordsFromSherpaTokens(params: {
     segmentId,
     tokens,
     timestamps,
+    durations,
     windowStartSample16k,
     windowEndSample16k,
     sourceSampleRateHz,
@@ -225,76 +228,110 @@ export function buildStreamingWordsFromSherpaTokens(params: {
   if (
     !Array.isArray(tokens) ||
     !Array.isArray(timestamps) ||
+    !Array.isArray(durations) ||
     tokens.length === 0 ||
-    tokens.length !== timestamps.length
+    tokens.length !== timestamps.length ||
+    tokens.length !== durations.length ||
+    !Number.isFinite(windowStartSample16k) ||
+    !Number.isFinite(windowEndSample16k) ||
+    windowEndSample16k <= windowStartSample16k ||
+    !Number.isFinite(sourceSampleRateHz) ||
+    sourceSampleRateHz <= 0
   ) {
     return [];
   }
 
-  const rawWords: Array<{
-    text: string;
-    relStartSec: number;
-    relEndSec: number;
-  }> = [];
-
+  const windowDurSec = (windowEndSample16k - windowStartSample16k) / CANONICAL_TARGET_SAMPLE_RATE_HZ;
+  const rawWords: Array<{ text: string; relStartSec: number; relEndSec: number }> = [];
   let currentWord = '';
-  let currentStartSec = 0;
-  let lastTokenSec = 0;
+  let currentStartSec = -1;
+  let currentEndSec = -1;
+  let previousTokenStartSec = -1;
 
-  for (let i = 0; i < tokens.length; i++) {
-    const rawTok = String(tokens[i] ?? '');
-    const tSec = Math.max(0, Number(timestamps[i] ?? 0));
-    const startsNewWord = rawTok.startsWith(' ') || rawTok.startsWith('▁');
-    const cleanPiece = rawTok.replace(/^[ ▁]+/, '');
-    if (!cleanPiece) continue;
-
-    if (startsNewWord && currentWord.length > 0) {
-      const endSec = Math.max(currentStartSec + 0.04, tSec);
+  const flushCurrentWord = () => {
+    if (currentWord && currentStartSec >= 0 && currentEndSec > currentStartSec) {
       rawWords.push({
         text: currentWord,
         relStartSec: currentStartSec,
-        relEndSec: endSec,
+        relEndSec: currentEndSec,
       });
+    }
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const rawToken = String(tokens[i] ?? '');
+    const timestamp = Number(timestamps[i]);
+    const duration = Number(durations[i]);
+    if (
+      !Number.isFinite(timestamp) ||
+      !Number.isFinite(duration) ||
+      timestamp < 0 ||
+      duration <= 0 ||
+      timestamp < previousTokenStartSec
+    ) {
+      return [];
+    }
+
+    const tokenEnd = timestamp + duration;
+    if (
+      !Number.isFinite(tokenEnd) ||
+      timestamp >= windowDurSec ||
+      tokenEnd <= timestamp ||
+      tokenEnd > windowDurSec + 0.001
+    ) {
+      return [];
+    }
+    previousTokenStartSec = timestamp;
+
+    const startsNewWord = rawToken.startsWith(' ') || rawToken.startsWith('▁');
+    const cleanPiece = rawToken.replace(/^[\s▁]+/, '');
+    if (!cleanPiece) continue;
+
+    if (startsNewWord && currentWord.length > 0) {
+      flushCurrentWord();
       currentWord = cleanPiece;
-      currentStartSec = tSec;
+      currentStartSec = timestamp;
+      currentEndSec = tokenEnd;
     } else if (currentWord.length === 0) {
       currentWord = cleanPiece;
-      currentStartSec = tSec;
+      currentStartSec = timestamp;
+      currentEndSec = tokenEnd;
     } else {
       currentWord += cleanPiece;
+      currentStartSec = Math.min(currentStartSec, timestamp);
+      currentEndSec = Math.max(currentEndSec, tokenEnd);
     }
-    lastTokenSec = tSec;
   }
+  flushCurrentWord();
 
-  if (currentWord.length > 0) {
-    const windowDurSec = Math.max(0.04, (windowEndSample16k - windowStartSample16k) / 16000);
-    const endSec = Math.min(windowDurSec, Math.max(currentStartSec + 0.08, lastTokenSec + 0.12));
-    rawWords.push({
-      text: currentWord,
-      relStartSec: currentStartSec,
-      relEndSec: Math.max(currentStartSec + 0.04, endSec),
-    });
+  // Reject malformed decoder output rather than repairing it into apparently valid word timing.
+  for (let i = 0; i < rawWords.length; i++) {
+    const word = rawWords[i];
+    if (
+      !Number.isFinite(word.relStartSec) ||
+      !Number.isFinite(word.relEndSec) ||
+      word.relStartSec < 0 ||
+      word.relEndSec <= word.relStartSec ||
+      (i > 0 && word.relStartSec < rawWords[i - 1].relStartSec)
+    ) {
+      return [];
+    }
   }
 
   const out: StreamingRecognitionWordTiming[] = [];
   let prevEnd16k = windowStartSample16k;
-
   for (let i = 0; i < rawWords.length; i++) {
-    const rw = rawWords[i];
+    const word = rawWords[i];
+    const rawStart16k =
+      windowStartSample16k + Math.round(word.relStartSec * CANONICAL_TARGET_SAMPLE_RATE_HZ);
+    const rawEnd16k =
+      windowStartSample16k + Math.round(word.relEndSec * CANONICAL_TARGET_SAMPLE_RATE_HZ);
     const absStart16k = Math.max(
       prevEnd16k,
-      Math.min(
-        windowEndSample16k - 1,
-        windowStartSample16k + Math.round(rw.relStartSec * CANONICAL_TARGET_SAMPLE_RATE_HZ),
-      ),
+      Math.min(windowEndSample16k - 1, rawStart16k),
     );
-    const absEnd16k = Math.max(
-      absStart16k + 1,
-      Math.min(
-        windowEndSample16k,
-        windowStartSample16k + Math.round(rw.relEndSec * CANONICAL_TARGET_SAMPLE_RATE_HZ),
-      ),
-    );
+    const absEnd16k = Math.min(windowEndSample16k, rawEnd16k);
+    if (absEnd16k <= absStart16k) return [];
     prevEnd16k = absEnd16k;
 
     const rawSrcStart = Math.round(
@@ -315,8 +352,8 @@ export function buildStreamingWordsFromSherpaTokens(params: {
 
     out.push({
       wordId: `${segmentId}_w${i}`,
-      word: rw.text,
-      normalizedWord: normalizeWithProfile(rw.text, 'FA-STRICT-V1') || rw.text,
+      word: word.text,
+      normalizedWord: normalizeWithProfile(word.text, 'FA-STRICT-V1') || word.text,
       startSample16k: absStart16k,
       endSample16k: absEnd16k,
       sourceStartSample,
@@ -1459,6 +1496,7 @@ export class NativeSherpaStreamingRecognizer {
       segmentId,
       tokens: decodeOut.result.tokens,
       timestamps: decodeOut.result.timestamps,
+      durations: decodeOut.result.durations,
       windowStartSample16k: segStart16k,
       windowEndSample16k: segEnd16k,
       sourceSampleRateHz: this.config.sourceSampleRateHz,
