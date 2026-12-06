@@ -14,6 +14,7 @@ import { SHAHABFrozenModelAdapter } from './ShahabZipformerEngine';
 test('canonical SHAHAB registry exposes identities and experimental Zipformer status', () => {
   const registry = createCanonicalShahabEngineRegistry({
     zipformerModelAvailable: false,
+    rizehNativeAvailable: true,
     koochikNativeAvailable: true,
   });
 
@@ -22,15 +23,19 @@ test('canonical SHAHAB registry exposes identities and experimental Zipformer st
   assert.equal(zipformer.modelId, 'persian-zipformer-transducer');
   assert.equal(zipformer.executionStatus, 'MODEL_NOT_AVAILABLE');
   assert.equal(zipformer.fallbackPolicy, 'ZIPFORMER_EXPERIMENTAL_ONLY');
-  assert.equal(zipformer.fallback.destination, 'SHAHAB_KOOCHIK_CTC');
+  assert.equal(zipformer.fallback.destination, 'SHAHAB_RIZEH_CTC');
   assert.equal(zipformer.fallback.outcome, 'NOT_REQUESTED');
+
+  const rizeh = registry.get('Reza2kn/Shenava-Rizeh', '1.0.0-rizeh-int8');
+  assert.equal(rizeh.executionStatus, 'AVAILABLE');
+  assert.equal(rizeh.fallbackPolicy, 'RIZEH_PRIMARY');
 
   const koochik = registry.get(
     'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
     '1.0.0-koochik-ctc',
   );
   assert.equal(koochik.executionStatus, 'AVAILABLE');
-  assert.equal(koochik.fallbackPolicy, 'KOOCHIK_PRIMARY');
+  assert.equal(koochik.fallbackPolicy, 'KOOCHIK_EXPLICIT');
 });
 
 test('SHAHAB registry rejects duplicate and missing registrations', () => {
@@ -44,7 +49,7 @@ test('SHAHAB registry rejects duplicate and missing registrations', () => {
     runtimeTarget: 'BROWSER_WASM_CPU',
     capabilities: ['TEST'],
     executionStatus: 'RUNTIME_UNAVAILABLE',
-    fallbackPolicy: 'KOOCHIK_PRIMARY',
+    fallbackPolicy: 'KOOCHIK_EXPLICIT',
     fallback: {
       source: 'SHAHAB_KOOCHIK_CTC',
       destination: 'NONE',
