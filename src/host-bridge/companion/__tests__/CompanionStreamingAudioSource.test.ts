@@ -164,7 +164,7 @@ test('Browser Companion client streams a 48 kHz source through file-backed trans
   }
 });
 
-test('real SHAHAB Koochik inference completes end-to-end through streamed Browser-to-Companion upload', {
+test('explicit SHAHAB Koochik quality-profile inference completes through streamed Browser-to-Companion upload', {
   skip: (() => {
     const probe = new RealLocalSherpaNeuralEngine();
     const status = probe.getStatus();
@@ -208,6 +208,7 @@ test('real SHAHAB Koochik inference completes end-to-end through streamed Browse
       totalSamples: pcm.length,
       filename: 'shahab-fleurs-fa-ir-test.wav',
       languageHint: 'fa',
+      modelId: 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
       readSourceRange: async (start, count) => {
         largestRead = Math.max(largestRead, count);
         return pcm.subarray(start, start + count);
