@@ -19,9 +19,9 @@
 
 AVAPARDAZ's downstream smart-editing pipeline (`Speech Event Engine`, `Edit Decision Engine`, `EDL Contracts`, `Audio Render Engine`) requires **word-level start/end boundaries** accurate enough to place non-destructive audio cuts without clipping adjacent phonemes (especially on short Persian fillers, stutters, and repeated takes).
 
-| Engine / Candidate | Exact Checkpoint & Runtime | Native Word/Token Timestamps? | Timestamp Granularity Verified | Frame / Quantization Step | Observed Evidence | Product Cut-Readiness |
+| Engine / Candidate | Exact Checkpoint & Runtime | Native Token Onset Timestamps? | Timestamp Granularity Verified | Frame / Quantization Step | Observed Evidence | Product Cut-Readiness |
 | :--- | :--- | :---: | :--- | :---: | :--- | :---: |
-| **`C01` `Reza2kn/Shenava-Rizeh v1.0`** | `14ca75f0c5c6` (`model.int8.onnx`) via `sherpa-onnx-offline v2.0.2` | **YES (Native CTC)** `VERIFIED` | **Subword BPE token timestamps** (`tokens` + `timestamps` arrays, 1:1 aligned; whitespace-prefix tokens mark word starts) | `0.08 s` (`80 ms` FastConformer 8× subsampling grid) `MEASURED` | `EVID-01`, `EVID-02`, `EVID-03` | **PROVISIONAL PASS FOR FA** (pending human Praat ground-truth validation) |
+| **`C01` `Reza2kn/Shenava-Rizeh v1.0`** | `14ca75f0c5c6` (`model.int8.onnx`) via `sherpa-onnx-offline v2.0.2` | **YES — ONSETS ONLY** `VERIFIED` | **Subword BPE token peak/onset timestamps only**; no per-token durations or word end boundaries | `0.08 s` (`80 ms` token-onset quantization grid) `MEASURED` | `EVID-01`, `EVID-02`, `EVID-03` | **NOT READY FOR WORD-LEVEL CUTS** |
 | **`C02` `openai/whisper-large-v3-turbo-int8`** | `41f01f3fe87f` via `sherpa-onnx-offline v2.0.2` | **NO** `VERIFIED` | **`SEGMENT`-only** (`timestamps` array empty in `sherpa-onnx` Whisper offline recognizer) | Utterance/chunk level (`<= 30 s`) | `EVID-01` | **FAIL** for direct cut placement without an external forced aligner or alternative runtime |
 | **`C03` `Qwen/Qwen3-ASR-0.6B-int8`** | `5eb144179a02` via `sherpa-onnx-offline v2.0.2` | **NO** `VERIFIED` | Utterance-only (`Qwen3-ForcedAligner-0.6B` is a separate model and does **not** list Persian among its primary 11 supported languages) | N/A | `EVID-01`, `MODEL-DISCOVERY.md` | **REJECTED** |
 | **`C04`/`C05` `openai/whisper-base` (FP32 / INT8)** | `5359861c739e` via `sherpa-onnx-offline v2.0.2` | **NO** `VERIFIED` | **`SEGMENT`-only** | Utterance/chunk level | `EVID-01` | **REJECTED** |
@@ -29,6 +29,8 @@ AVAPARDAZ's downstream smart-editing pipeline (`Speech Event Engine`, `Edit Deci
 | **External Forced Alignment (`WhisperX` / `wav2vec2` CTC / `Shenava` CTC Aligner)** | Dedicated acoustic CTC aligner post-pass | **YES (Acoustic Forced Alignment)** `DOCUMENTED` | Word / character / phoneme level | `20–80 ms` depending on encoder stride | `NOT_RUN` locally | **RECOMMENDED PATH FOR EN/MULTILINGUAL** (`NOT_RUN`) |
 
 ---
+
+**Scope note:** the C01 result verifies token onset timestamps, not word start/end intervals. The separate Browser ONNX product path can derive recognition-driven word spans from frame-level logits, but that is a different runtime and is not part of this Native Sherpa measurement; its real Rizeh Browser-WASM timing and human-gold accuracy remain unverified.
 
 ## 2. Empirical Measurements on `Reza2kn/Shenava-Rizeh v1.0` (`EVID-02` & `EVID-03`)
 
@@ -57,7 +59,7 @@ To test whether `Shenava-Rizeh` CTC timestamps drift across long silences or rep
 | **Take 2 First Word (`"و"`)** | `7.756` (`2.000 + 2.536 + 2.500 + 0.720`) | `7.760` | **`3.8 ms`** (`4 ms` rounded to `80 ms` grid) | `PASS` |
 | **Total Words Emitted** | `14` (`7 + 7`) | `14` | `0` dropped / `0` hallucinated | `PASS` |
 
-**Interpretation (`[Observed Fact]`):** Within a single `12.07 s` clip containing `4.5 s` of inserted silence, `Shenava-Rizeh` exhibits **zero cumulative timeline drift** (`<= 4 ms` alignment error relative to its own clean baseline onset).
+**Interpretation (`[Observed Fact]`):** Within a single `12.07 s` clip containing `4.5 s` of inserted silence, `Shenava-Rizeh` exhibits stable token-onset timing relative to its own clean baseline (observed difference `<= 4 ms`). This is a repeatability/drift probe, **not** an absolute word-boundary accuracy measurement or human-ground-truth alignment result.
 
 ### 2.3 Verbatim Repetition Preservation Probe (`EVID-02`)
 
@@ -81,7 +83,7 @@ Because smart audio editors must detect and cut accidental speaker repetitions (
 ## 4. Acceptance Status
 
 - **`P02-11` (Repetition preservation):** **`PARTIAL`** — Verified on 1 controlled real-utterance repetition probe for `Shenava-Rizeh` (`14/14` words); natural spontaneous repetitions and `whisper-large-v3-turbo` repetition behavior are `NOT_RUN`.
-- **`P02-12` (Word-level timestamp accuracy):** **`PARTIAL`** — Verified structurally (`1:1` native CTC token timestamps) and via controlled offset probe (`0.0 ms` / `3.8 ms` relative drift) on `Shenava-Rizeh` only; **BLOCKED** for final acceptance because:
+- **`P02-12` (Word-level timestamp accuracy):** **`BLOCKED`** — Native Rizeh verifies token onsets only, not per-token durations or word end boundaries. The controlled offset probe establishes relative repeatability only; **BLOCKED** for word-level cut acceptance because:
   1. Real human word-boundary ground-truth (`Praat/TextGrid`) `P90/P95` error is **`NOT_AVAILABLE`**;
   2. CTC absolute emission-lag calibration is **`NOT_RUN`**;
   3. English/multilingual word-level timestamp path (`whisper-large-v3-turbo` + aligner or `whisper.cpp`) is **`NOT_RUN`**.
