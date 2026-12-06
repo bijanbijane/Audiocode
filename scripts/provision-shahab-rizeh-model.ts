@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   const expectedNotice = SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice + '\n';
   if (fs.existsSync(noticePath)) {
     const existingNotice = fs.readFileSync(noticePath, 'utf8');
-    if (!existingNotice.includes(SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamModelId)) {
+    if (!existingNotice.includes(SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice)) {
       throw new Error('SHAHAB_RIZEH_EXISTING_NOTICE_CONFLICT');
     }
   } else {
