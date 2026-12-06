@@ -514,7 +514,7 @@ def run_exp2(exp1_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             "within_tier_overlap_count": val["within_tier_overlap_count"],
         })
 
-    # C. Persian Alignment Audit (Shenava-Rizeh Native CTC token/word coverage on 25 FA clips)
+    # C. Persian Token-Onset Audit (Shenava-Rizeh native CTC word-onset coverage reconstructed from BPE token peaks)
     fa_details = exp1_data["shenava_rizeh_fa_25"]["sample_details"]
     fa_total_words = 0
     fa_ts_words = 0
