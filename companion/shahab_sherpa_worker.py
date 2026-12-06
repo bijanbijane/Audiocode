@@ -120,6 +120,7 @@ def main() -> int:
             tokens = list(getattr(result, "tokens", ()) or ())
             timestamps = list(getattr(result, "timestamps", ()) or ())
             durations = list(getattr(result, "durations", ()) or ())
+            # Sherpa's ys_log_probs are token-level scores parallel to result.tokens, not frame×vocabulary logits.
             ys_log_probs = list(getattr(result, "ys_log_probs", ()) or ())
 
             emit({
