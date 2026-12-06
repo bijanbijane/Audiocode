@@ -761,3 +761,15 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 - **CI evidence on implementation head `d15ad357a3c80d923f237a7850fe89c4b721db4e`:** the SHAHAB timestamp regression step, TypeScript compilation, production build, browser E2E, real Rizeh inference, Browser-to-Companion inference, Vitest, reliability/fault-injection, E2E quality gates, Level-5 CEP/supply-chain checks, native runtime provisioning for macOS arm64/Intel and Windows x64, native binary-format checks, and cross-target unsigned installer/update package integrity all passed in runs `47627191591` and `47627191584`.
 - **Remaining verification:** the dedicated `Phase1CB_1CC_StreamingAndTimeline.test.ts` real native-streaming test is not currently invoked by the workflows, so the real native streaming path remains unverified. No human-gold Persian alignment corpus exists; no word-boundary accuracy claim is made.
 - **Release boundary:** this change does not authorize deployment, signing, or release publication. The formal physical-host, signing, and public-release gates remain separate.
+
+## 25. Real native streaming acceptance (2026-12-06)
+
+- **Verified commit:** `c7835f400dcdfbceee3eb636f4c8fb3a199f7ec6`.
+- **Workflow:** AVAPARDAZ Quality & Release Gates run `47629503724`, job `146019395914`.
+- **Fail-closed test activation:** CI set `AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING=1`; missing model/audio fixtures cannot be treated as a successful skip.
+- **Real offline Rizeh inference:** passed, 1 test / 0 failures / 0 skips.
+- **Native streaming:** passed 1C-B-01 real Persian speech streaming, 1C-B-02 48 kHz stereo Float32 and odd/variable chunk handling, and 1C-B-03 cancellation.
+- **Canonical timeline:** TC-01..TC-20 passed, including live recognizer integration, partial/final isolation, duplicate/out-of-order handling, honest WORD/SEGMENT granularity, and 60-minute zero-drift timeline.
+- **Combined Phase1CB/1CC TAP summary:** 5 passed / 0 failed / 0 skipped. The real 1C-B-01 streaming test completed in approximately 4.87 seconds on the CI runner; this is test execution duration, not a measured real-time factor.
+- **Remaining limitations:** human-annotated Persian word-boundary accuracy is still unavailable. This CI evidence is Linux-runner acceptance and does not replace physical-host runtime validation on Windows/macOS or a human-gold alignment evaluation.
+- **Other model profile:** explicit Koochik Browser-to-Companion inference remains skipped in this workflow because its separate model fixture is not provisioned in this job; do not infer Koochik acceptance from the Rizeh result.
