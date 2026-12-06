@@ -273,7 +273,7 @@ export function createSmartAudioEditHttpRouter(options?: {
           available: rt.available,
           shahabLoaded: rt.shahabLoaded,
           binaryAvailable: Boolean(rt.binaryPath),
-          integrityVerified: rt.installedModels.some((model) => model.modelId === SHAHAB_FA_LITE_MANIFEST.modelId && model.integrityVerified),
+          integrityVerified: rt.installedModels.some((model) => model.modelId === SHAHAB_FA_LITE_MANIFEST.provenance.upstreamModelId && model.integrityVerified),
           offlineOnlyEnforced: true,
           cpuThreads: rt.cpuThreads,
           lastMetrics: rt.lastMetrics,
