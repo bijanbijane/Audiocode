@@ -152,6 +152,7 @@ export interface SherpaJsonOutput {
   timestamps?: number[];
   durations?: number[];
   tokens?: string[];
+  /** Sherpa token log probabilities parallel to emitted tokens; not frame-by-vocabulary CTC scores. */
   ysLogProbs?: number[];
 }
 
