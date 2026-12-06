@@ -19,13 +19,13 @@ async function main(): Promise<void> {
   const licenseSource = path.resolve('licenses/Apache-2.0.txt');
   if (!fs.existsSync(licenseSource)) throw new Error('SHAHAB_RIZEH_APACHE_LICENSE_SOURCE_MISSING');
   const licenseText = fs.readFileSync(licenseSource, 'utf8');
-  if (!licenseText.startsWith('Apache License\\nVersion 2.0') || !licenseText.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION')) {
+  if (!licenseText.startsWith('Apache License\nVersion 2.0') || !licenseText.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION')) {
     throw new Error('SHAHAB_RIZEH_APACHE_LICENSE_TEXT_INVALID');
   }
   const licensePath = path.join(artifacts.rootDir, 'LICENSE');
   if (fs.existsSync(licensePath)) {
     const existingLicense = fs.readFileSync(licensePath, 'utf8');
-    if (!existingLicense.startsWith('Apache License\\nVersion 2.0') || !existingLicense.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION')) {
+    if (!existingLicense.startsWith('Apache License\nVersion 2.0') || !existingLicense.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION')) {
       throw new Error('SHAHAB_RIZEH_EXISTING_LICENSE_CONFLICT');
     }
   } else {
@@ -33,7 +33,7 @@ async function main(): Promise<void> {
   }
 
   const noticePath = path.join(artifacts.rootDir, 'NOTICE');
-  const expectedNotice = SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice + '\\n';
+  const expectedNotice = SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice + '\n';
   if (fs.existsSync(noticePath)) {
     const existingNotice = fs.readFileSync(noticePath, 'utf8');
     if (!existingNotice.includes(SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamModelId)) {
@@ -70,7 +70,7 @@ async function main(): Promise<void> {
     },
   };
   const modelManifestPath = path.join(artifacts.rootDir, 'model-manifest.json');
-  const serializedModelManifest = JSON.stringify(modelManifest, null, 2) + '\\n';
+  const serializedModelManifest = JSON.stringify(modelManifest, null, 2) + '\n';
   if (fs.existsSync(modelManifestPath)) {
     if (fs.readFileSync(modelManifestPath, 'utf8') !== serializedModelManifest) {
       throw new Error('SHAHAB_RIZEH_EXISTING_MODEL_MANIFEST_CONFLICT');
