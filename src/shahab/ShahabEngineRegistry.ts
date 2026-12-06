@@ -5,8 +5,8 @@ export type ShahabEngineExecutionStatus =
   | 'RUNTIME_UNAVAILABLE';
 
 export interface ShahabEngineFallbackRecord {
-  readonly source: 'SHAHAB_ZIPFORMER_TRANSDUCER' | 'SHAHAB_KOOCHIK_CTC';
-  readonly destination: 'SHAHAB_ZIPFORMER_TRANSDUCER' | 'SHAHAB_KOOCHIK_CTC' | 'NONE';
+  readonly source: 'SHAHAB_ZIPFORMER_TRANSDUCER' | 'SHAHAB_RIZEH_CTC' | 'SHAHAB_KOOCHIK_CTC';
+  readonly destination: 'SHAHAB_ZIPFORMER_TRANSDUCER' | 'SHAHAB_RIZEH_CTC' | 'SHAHAB_KOOCHIK_CTC' | 'NONE';
   readonly reason: string;
   readonly outcome: 'NOT_REQUESTED' | 'SUCCEEDED' | 'FAILED';
 }
@@ -23,7 +23,7 @@ export interface ShahabEngineIdentity {
     | 'SHERPA_NATIVE_CLI';
   readonly capabilities: readonly string[];
   readonly executionStatus: ShahabEngineExecutionStatus;
-  readonly fallbackPolicy: 'ZIPFORMER_EXPERIMENTAL_ONLY' | 'KOOCHIK_PRIMARY';
+  readonly fallbackPolicy: 'ZIPFORMER_EXPERIMENTAL_ONLY' | 'RIZEH_PRIMARY' | 'KOOCHIK_EXPLICIT';
   readonly fallback: ShahabEngineFallbackRecord;
 }
 
@@ -54,9 +54,11 @@ export class ShahabEngineRegistry {
 
 export function createCanonicalShahabEngineRegistry(params?: {
   readonly zipformerModelAvailable?: boolean;
+  readonly rizehNativeAvailable?: boolean;
   readonly koochikNativeAvailable?: boolean;
 }): ShahabEngineRegistry {
   const zipformerAvailable = params?.zipformerModelAvailable === true;
+  const rizehAvailable = params?.rizehNativeAvailable === true;
   const koochikAvailable = params?.koochikNativeAvailable === true;
   const fallbackOutcome: ShahabEngineFallbackRecord['outcome'] = 'NOT_REQUESTED';
 
@@ -73,25 +75,42 @@ export function createCanonicalShahabEngineRegistry(params?: {
     fallbackPolicy: 'ZIPFORMER_EXPERIMENTAL_ONLY',
     fallback: {
       source: 'SHAHAB_ZIPFORMER_TRANSDUCER',
-      destination: koochikAvailable ? 'SHAHAB_KOOCHIK_CTC' : 'NONE',
-      reason: 'Zipformer parity is not established; normal Studio execution prefers the verified Koochik native CTC path.',
+      destination: rizehAvailable ? 'SHAHAB_RIZEH_CTC' : 'NONE',
+      reason: 'Zipformer parity is not established; normal Persian execution prefers the approved lightweight Shenava-Rizeh native CTC path.',
       outcome: fallbackOutcome,
     },
   });
   registry.register({
     engineId: 'SHAHAB',
     displayName: 'SHAHAB Persian ASR',
+    modelId: 'Reza2kn/Shenava-Rizeh',
+    modelVersion: '1.0.0-rizeh-int8',
+    modelHash: '6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d',
+    runtimeTarget: 'NATIVE_COMPANION_CPU',
+    capabilities: ['FASTCONFORMER_CTC', 'INT8', 'OFFLINE', 'NATIVE_COMPANION'],
+    executionStatus: rizehAvailable ? 'AVAILABLE' : 'MODEL_NOT_AVAILABLE',
+    fallbackPolicy: 'RIZEH_PRIMARY',
+    fallback: {
+      source: 'SHAHAB_RIZEH_CTC',
+      destination: 'NONE',
+      reason: 'Shenava-Rizeh INT8 is the approved lightweight Persian v1 default; larger models require explicit selection.',
+      outcome: 'NOT_REQUESTED',
+    },
+  });
+  registry.register({
+    engineId: 'SHAHAB',
+    displayName: 'SHAHAB Persian ASR — Quality Profile',
     modelId: 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
     modelVersion: '1.0.0-koochik-ctc',
     modelHash: null,
     runtimeTarget: 'NATIVE_COMPANION_CPU',
-    capabilities: ['FASTCONFORMER_CTC', 'OFFLINE', 'NATIVE_COMPANION'],
-    executionStatus: koochikAvailable ? 'AVAILABLE' : 'RUNTIME_UNAVAILABLE',
-    fallbackPolicy: 'KOOCHIK_PRIMARY',
+    capabilities: ['FASTCONFORMER_CTC', 'FP32', 'OFFLINE', 'NATIVE_COMPANION', 'EXPLICIT_SELECTION_ONLY'],
+    executionStatus: koochikAvailable ? 'AVAILABLE' : 'MODEL_NOT_AVAILABLE',
+    fallbackPolicy: 'KOOCHIK_EXPLICIT',
     fallback: {
       source: 'SHAHAB_KOOCHIK_CTC',
       destination: 'NONE',
-      reason: 'Koochik is the normal native Studio model; no cloud or undocumented fallback is permitted.',
+      reason: 'Koochik remains a separately selectable quality profile and is not the automatic lightweight Persian default.',
       outcome: 'NOT_REQUESTED',
     },
   });
