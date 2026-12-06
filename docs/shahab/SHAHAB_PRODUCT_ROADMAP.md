@@ -30,23 +30,25 @@
 
 ### 3.1 Model selection and runtime divergence
 
-**Baseline observation at the original audit HEAD:**
+**Historical baseline at the original audit HEAD:**
 
-- Browser installation is implemented in `src/lifecycle/BrowserPersianModelInstaller.ts` and provisions Shenava-Rizeh INT8 into OPFS through the local model artifact API.
-- Native model discovery in `src/asr-core/LocalSherpaNeuralEngine.ts` recognizes Shenava-Rizeh as `AVP_MODEL_LITE` and has pinned size/hash provenance:
+- Browser installation already provisioned Shenava-Rizeh INT8 into OPFS through the local model artifact API.
+- The default server manifest and release installer still pointed to Shenava-Koochik FP32, creating a split model identity and an oversized v1 package.
+
+**Current implementation state:**
+
+- Native model discovery recognizes Shenava-Rizeh as `AVP_MODEL_LITE` and uses pinned artifact provenance:
   - `model.int8.onnx`: 38,183,269 bytes, SHA-256 `6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d`
   - `tokens.txt`: 12,236 bytes, SHA-256 `8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954`
-- The default server smart-edit route in `src/workflow/SmartAudioEditHttpRouter.ts` constructs `ShahabLocalAsrRuntime` with `SHAHAB_FA_LITE_MANIFEST`.
-- The current `SHAHAB_FA_LITE_MANIFEST` in `src/asr-core/ShahabModelManifest.ts` points to Shenava-Koochik FP32, not Shenava-Rizeh INT8: `model.onnx`, 458,819,249 bytes, with a different SHA-256.
-- Therefore, the browser path and default server path do not currently share the same model identity or artifact contract.
+- `SHAHAB_FA_LITE_MANIFEST`, native Persian model routing, and the server runtime identity now select Shenava-Rizeh INT8.
+- The release packager now treats Shenava-Rizeh as the sole Persian model in the v1 installer payload; Koochik remains outside the installer package.
+- The installer build now requires verified model weights, vocabulary, license, attribution notice, and model manifest. CI is being updated to provision and verify these artifacts before cross-target packaging.
 
-**Required remediation:**
+**Remaining verification:**
 
-- Unify model selection policy around the approved lightweight Persian baseline without breaking explicit quality/experimental profiles.
-- Update model identity, version, quantization, artifact manifest, installer/provisioning, runtime selection, diagnostics, and tests as one coherent change.
-- Preserve the existing Koochik quality candidate only if it remains an explicitly separate profile; do not silently make it the v1 lightweight default.
-- Verify actual inference through the intended product route before claiming the model is active.
-
+- The latest Rizeh-only installer build and release-package integrity run must pass.
+- Real Shenava-Rizeh inference through the intended product route is not yet verified.
+- Keep word-level timestamps disabled unless native acoustic timing evidence is validated on real audio.
 ### 3.2 Alignment capability
 
 **Observed in source and reports:**
