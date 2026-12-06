@@ -66,8 +66,8 @@ export const AVAPARDAZ_BETA_RELEASE_IDENTITY = Object.freeze({
   pluginVersion: '1.0.0',
   companionVersion: '1.0.0',
   asrCoreVersion: '2.0.0',
-  nativeRuntimeVersion: 'sherpa-onnx-v2.0.3',
-  modelId: 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
+  nativeRuntimeVersion: 'sherpa-onnx-v2.0.2',
+  modelId: 'Reza2kn/Shenava-Rizeh',
   modelVersion: '1.0.0',
   ipcProtocolVersion: '1.0.0',
   extensionBundleId: 'ir.avapardaz.audition.cep',
@@ -548,7 +548,7 @@ export function evaluateInstalledFirstRunStatus(params: {
     };
   }
 
-  // 5. Check the primary Koochik model first, retaining the smaller Rizeh INT8 fallback.
+  // 5. Check the approved lightweight Rizeh default first; retain Koochik as a separate fallback profile.
   const koochikModelOnnxPath = path.join(layout.shahabKoochikModelDir, 'model.onnx');
   const koochikTokensPath = path.join(layout.shahabKoochikModelDir, 'tokens.txt');
   const koochikPresent = fs.existsSync(koochikModelOnnxPath) && fs.existsSync(koochikTokensPath);
@@ -557,14 +557,13 @@ export function evaluateInstalledFirstRunStatus(params: {
   const rizehTokensPath = path.join(layout.shenavaModelDir, 'tokens.txt');
   const rizehPresent = fs.existsSync(rizehModelOnnxPath) && fs.existsSync(rizehTokensPath);
   const rizehVerified = rizehPresent && verifyModelFilesIntegrity([rizehModelOnnxPath, rizehTokensPath]);
-  const selectedModelId = koochikVerified
-    ? 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx'
-    : rizehVerified
-      ? 'Reza2kn/Shenava-Rizeh'
+  const selectedModelId = rizehVerified
+    ? 'Reza2kn/Shenava-Rizeh'
+    : koochikVerified
+      ? 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx'
       : null;
   const modelInstalled = koochikPresent || rizehPresent;
   const modelIntegrityVerified = selectedModelId !== null;
-  const selectedModelDirectory = koochikVerified ? layout.shahabKoochikModelDir : layout.shenavaModelDir;
 
   if (!modelInstalled) {
     return {
@@ -580,7 +579,7 @@ export function evaluateInstalledFirstRunStatus(params: {
       tempSpaceAvailable: true,
       userMessageFa: 'مدل تشخیص گفتار فارسی روی سیستم نصب نشده است.',
       remediationStepsFa: [
-        'بسته مدل اصلی فارسی Shenava Koochik را نصب کنید؛ در صورت نیاز، مدل سبک‌تر Shenava-Rizeh نیز به‌عنوان جایگزین پشتیبانی می‌شود.',
+        'مدل پایه فارسی Shenava-Rizeh INT8 را نصب کنید؛ Shenava Koochik گزینه کیفیتی جداگانه است.',
       ],
       details: { shahabKoochikModelDir: layout.shahabKoochikModelDir, shenavaModelDir: layout.shenavaModelDir },
     };
@@ -908,10 +907,10 @@ export class AvapardazProductionInstaller {
         fs.existsSync(existingRizehOnnx) &&
         fs.existsSync(existingRizehTokens) &&
         verifyModelFilesIntegrity([existingRizehOnnx, existingRizehTokens]);
-      let selectedInstalledModelId = existingKoochikHealthy
-        ? 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx'
-        : existingRizehHealthy
-          ? 'Reza2kn/Shenava-Rizeh'
+      let selectedInstalledModelId = existingRizehHealthy
+        ? 'Reza2kn/Shenava-Rizeh'
+        : existingKoochikHealthy
+          ? 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx'
           : null;
 
       if (!params.skipModelInstall && params.sources.modelDir) {
@@ -930,13 +929,13 @@ export class AvapardazProductionInstaller {
           );
         }
 
-        const selectedSourceModelId = candidateKoochikValid
-          ? 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx'
-          : 'Reza2kn/Shenava-Rizeh';
-        const selectedSourceModelDir = candidateKoochikValid
-          ? layout.shahabKoochikModelDir
-          : layout.shenavaModelDir;
-        const alreadyHealthy = candidateKoochikValid ? existingKoochikHealthy : existingRizehHealthy;
+        const selectedSourceModelId = candidateRizehValid
+          ? 'Reza2kn/Shenava-Rizeh'
+          : 'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx';
+        const selectedSourceModelDir = candidateRizehValid
+          ? layout.shenavaModelDir
+          : layout.shahabKoochikModelDir;
+        const alreadyHealthy = candidateRizehValid ? existingRizehHealthy : existingKoochikHealthy;
 
         if (params.failMidInstallAfterStep === 'MODEL') {
           throw new Error('SIMULATED_MID_INSTALL_INTERRUPTION_AT_MODEL');
@@ -960,9 +959,9 @@ export class AvapardazProductionInstaller {
           status: 'COMPLETED',
           messageFa: alreadyHealthy
             ? `مدل سالم ${selectedSourceModelId} شناسایی و بدون کپی مجدد حفظ شد.`
-            : candidateKoochikValid
-              ? 'مدل اصلی فارسی Shenava Koochik FP32 با بررسی SHA-256 نصب شد.'
-              : 'مدل جایگزین سبک‌تر Shenava-Rizeh INT8 با بررسی SHA-256 نصب شد.',
+            : candidateRizehValid
+              ? 'مدل پایه فارسی Shenava-Rizeh INT8 با بررسی SHA-256 نصب شد.'
+              : 'مدل جایگزین کیفیتی Shenava Koochik FP32 با بررسی SHA-256 نصب شد؛ Rizeh در صورت نیاز اولویت دارد.',
         });
       } else {
         wizardSteps.push({
@@ -2185,10 +2184,10 @@ export function runCleanEnvironmentInstalledVerification(params: {
   const koochikTokens = path.join(layout.shahabKoochikModelDir, 'tokens.txt');
   const rizehModel = path.join(layout.shenavaModelDir, 'model.int8.onnx');
   const rizehTokens = path.join(layout.shenavaModelDir, 'tokens.txt');
-  const selectedModel = fs.existsSync(koochikModel) && fs.existsSync(koochikTokens)
-    ? { modelPath: koochikModel, tokensPath: koochikTokens, modelType: 'nemo_ctc' as const }
-    : fs.existsSync(rizehModel) && fs.existsSync(rizehTokens)
-      ? { modelPath: rizehModel, tokensPath: rizehTokens, modelType: 'nemo_ctc' as const }
+  const selectedModel = fs.existsSync(rizehModel) && fs.existsSync(rizehTokens)
+    ? { modelPath: rizehModel, tokensPath: rizehTokens, modelType: 'nemo_ctc' as const }
+    : fs.existsSync(koochikModel) && fs.existsSync(koochikTokens)
+      ? { modelPath: koochikModel, tokensPath: koochikTokens, modelType: 'nemo_ctc' as const }
       : null;
 
   const runtimeLibraryCandidates = [
