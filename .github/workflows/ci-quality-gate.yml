@@ -334,7 +334,6 @@ jobs:
               AVAPARDAZ_TARGET_ARCH="$target_arch" \
               AVAPARDAZ_SHERPA_RUNTIME_TARGET="$target_id" \
               AVAPARDAZ_SHERPA_RUNTIME_DIR="${RUNNER_TEMP}/native-runtime/$target_id" \
-              AVAPARDAZ_SHERPA_KOOCHIK_MODEL_DIR="${RUNNER_TEMP}/koochik-model" \
               node scripts/build-release-installer.mjs \
                 --outdir="${RUNNER_TEMP}/avapardaz-release-packages/$target_id"
           }
