@@ -150,5 +150,6 @@ test('native streaming SHERPA rejects incomplete, non-finite, non-monotonic, and
   assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32] }), []);
   assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32, Number.NaN] }), []);
   assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, timestamps: [0.6, 0.1] }), []);
+  assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.8, 0.28] }), []);
   assert.deepEqual(buildStreamingWordsFromSherpaTokens({ ...base, durations: [0.32, 9] }), []);
 });
