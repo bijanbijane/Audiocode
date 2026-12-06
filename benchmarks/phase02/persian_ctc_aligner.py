@@ -328,23 +328,20 @@ class ShenavaCTCAligner:
         Expanded state sequence: [blk, t0, blk, t1, blk, ..., t_{L-1}, blk] (length S = 2L + 1).
         Returns per-token (start_frame, end_frame_exclusive, mean_logprob).
         """
+        if not isinstance(logprobs, np.ndarray) or logprobs.ndim != 2:
+            raise ValueError("CTC_ALIGNMENT_INVALID_LOGPROB_MATRIX")
         T, V = logprobs.shape
         L = len(token_ids)
-        if L == 0 or T == 0:
+        if L == 0:
             return []
-
-        # If target token sequence exceeds available frames (rare ultra-short clip),
-        # fall back to proportional monotonic allocation so we never crash.
-        if L > T:
-            step = T / float(L)
-            return [
-                (
-                    min(T - 1, int(math.floor(i * step))),
-                    max(min(T, int(math.ceil((i + 1) * step))), min(T - 1, int(math.floor(i * step))) + 1),
-                    float(logprobs[min(T - 1, int(math.floor(i * step))), token_ids[i]]),
-                )
-                for i in range(L)
-            ]
+        if T == 0 or V == 0 or L > T:
+            raise ValueError("CTC_ALIGNMENT_INSUFFICIENT_ACOUSTIC_FRAMES")
+        if not np.isfinite(logprobs).all():
+            raise ValueError("CTC_ALIGNMENT_NON_FINITE_LOGPROBS")
+        if self.blank_id < 0 or self.blank_id >= V:
+            raise ValueError("CTC_ALIGNMENT_BLANK_ID_OUT_OF_RANGE")
+        if any(not isinstance(tid, (int, np.integer)) or tid < 0 or tid >= V for tid in token_ids):
+            raise ValueError("CTC_ALIGNMENT_TOKEN_ID_OUT_OF_RANGE")
 
         S = 2 * L + 1
         states = np.full(S, self.blank_id, dtype=np.int32)
@@ -393,8 +390,7 @@ class ShenavaCTCAligner:
         # Terminate at either final blank (S-1) or final token (S-2)
         cur_s = S - 1 if dp[T - 1, S - 1] >= dp[T - 1, S - 2] else S - 2
         if dp[T - 1, cur_s] <= neg_inf / 2.0:
-            # Degenerate fallback: pick highest reachable state
-            cur_s = int(np.argmax(dp[T - 1]))
+            raise ValueError("CTC_ALIGNMENT_NO_VALID_VITERBI_PATH")
 
         path = np.empty(T, dtype=np.int32)
         for t in range(T - 1, -1, -1):
@@ -412,11 +408,7 @@ class ShenavaCTCAligner:
                 f_end = int(frames[-1]) + 1
                 score = float(np.mean(logprobs[frames, token_ids[i]]))
             else:
-                # Interpolate strictly monotonically from neighbor if a token got skipped
-                prev_end = token_spans[-1][1] if token_spans else 0
-                f_start = min(T - 1, prev_end)
-                f_end = min(T, f_start + 1)
-                score = float(logprobs[f_start, token_ids[i]])
+                raise ValueError("CTC_ALIGNMENT_TOKEN_STATE_NOT_VISITED")
             token_spans.append((f_start, f_end, score))
         return token_spans
 
