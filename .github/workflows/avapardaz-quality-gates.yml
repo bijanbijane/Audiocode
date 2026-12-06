@@ -105,6 +105,8 @@ jobs:
         env:
           AVAPARDAZ_REQUIRE_REAL_SHAHAB_RIZEH: '1'
         run: bun run tsx --test src/asr-core/ShenavaRizehRealInference.test.ts
+      - name: Run real Browser-to-Companion inference using the default Rizeh profile
+        run: bun run tsx --test src/host-bridge/companion/__tests__/CompanionStreamingAudioSource.test.ts
       - name: Download and verify pinned Persian Zipformer assets
         run: node scripts/download-persian-zipformer-assets.mjs
       - name: Download and verify pinned Silero VAD v5 asset
