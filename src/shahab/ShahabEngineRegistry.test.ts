@@ -131,3 +131,23 @@ test('SHAHAB model integrity cache invalidates same-size tampering with restored
     fs.rmSync(modelDir, { recursive: true, force: true });
   }
 });
+
+
+test('Koochik remains explicit and cannot substitute for missing Rizeh v1', () => {
+  const registry = createCanonicalShahabEngineRegistry({
+    zipformerModelAvailable: false,
+    rizehNativeAvailable: false,
+    koochikNativeAvailable: true,
+  });
+
+  const rizeh = registry.get('Reza2kn/Shenava-Rizeh', '1.0.0-rizeh-int8');
+  assert.equal(rizeh.executionStatus, 'MODEL_NOT_AVAILABLE');
+  assert.equal(rizeh.fallbackPolicy, 'RIZEH_PRIMARY');
+
+  const koochik = registry.get(
+    'Reza2kn/Shenava-Koochik-v1.0-sherpa-onnx',
+    '1.0.0-koochik-ctc',
+  );
+  assert.equal(koochik.executionStatus, 'AVAILABLE');
+  assert.equal(koochik.fallbackPolicy, 'KOOCHIK_EXPLICIT');
+});
