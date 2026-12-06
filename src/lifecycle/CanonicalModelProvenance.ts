@@ -5,6 +5,7 @@ import {
   validateModelPathSegment,
 } from './ModelRepositoryContracts';
 import { IncrementalSha256 } from '../utils/StreamingSha256';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE } from '../asr-core/ShenavaRizehModelProvenance.mjs';
 
 export const CANONICAL_MODEL_MANIFEST_SCHEMA_VERSION = '2.0.0' as const;
 export const PERSIAN_NORMALIZATION_CONTRACT_VERSION = '1.2.0-avp-fa' as const;
@@ -160,9 +161,9 @@ const FORBIDDEN_LICENSES = new Set(['CC-BY-NC-4.0', 'CC-BY-NC-SA-4.0', 'UNDECLAR
 export const CANONICAL_PERSIAN_ASR_CATALOG: readonly CanonicalModelManifest[] = Object.freeze([
   Object.freeze<CanonicalModelManifest>({
     schemaVersion: CANONICAL_MODEL_MANIFEST_SCHEMA_VERSION,
-    modelId: 'shenava-rizen-fa-fastconformer-int8',
-    version: '1.0.0',
-    displayName: 'Reza2kn/Shenava-Rizeh v1.0 (NeMo FastConformer CTC INT8)',
+    modelId: SHENAVA_RIZEH_MODEL_PROVENANCE.modelId,
+    version: SHENAVA_RIZEH_MODEL_PROVENANCE.version,
+    displayName: SHENAVA_RIZEH_MODEL_PROVENANCE.displayName,
     profileId: 'AVP_MODEL_LITE',
     architecture: 'FASTCONFORMER_CTC',
     quantization: 'INT8',
@@ -170,17 +171,17 @@ export const CANONICAL_PERSIAN_ASR_CATALOG: readonly CanonicalModelManifest[] = 
     onnxOpset: 17,
     artifacts: [
       {
-        filename: 'model.int8.onnx',
+        filename: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].filename,
         role: 'weights',
-        byteLength: 38_183_269,
-        sha256Hex: '6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d',
+        byteLength: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].expectedBytes,
+        sha256Hex: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].sha256Hex,
         required: true,
       },
       {
-        filename: 'tokens.txt',
+        filename: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].filename,
         role: 'vocabulary',
-        byteLength: 12_236,
-        sha256Hex: '8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954',
+        byteLength: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].expectedBytes,
+        sha256Hex: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].sha256Hex,
         required: true,
       },
     ],
@@ -231,15 +232,15 @@ export const CANONICAL_PERSIAN_ASR_CATALOG: readonly CanonicalModelManifest[] = 
       browserPackagingNote: 'Fits within 384 MiB WASM budget; requires model.int8.onnx + tokens.txt imported into OPFS.',
     },
     licensing: {
-      spdxLicense: 'Apache-2.0',
+      spdxLicense: SHENAVA_RIZEH_MODEL_PROVENANCE.licenseSpdx,
       commercialUsePermitted: true,
       redistributionPermitted: true,
       attributionRequired: true,
-      attributionNotice: 'Reza2kn/Shenava-Rizeh (Apache-2.0); NVIDIA NeMo FastConformer architecture.',
+      attributionNotice: SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice,
     },
     provenance: {
-      originRepository: 'Reza2kn/Shenava-Rizeh',
-      upstreamRevisionSha: '14ca75f0c5c6',
+      originRepository: SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamModelId,
+      upstreamRevisionSha: SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamRevisionSha,
       provenanceRecordRef: 'docs/AVAPARDAZ/MODEL-PROVENANCE.md#L21-L22',
       checksumAlgorithm: 'SHA-256',
       authenticityStatus: 'UNSIGNED_CHECKSUM_ONLY',
