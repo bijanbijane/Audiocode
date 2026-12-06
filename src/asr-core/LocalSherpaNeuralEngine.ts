@@ -23,6 +23,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { assertNativeBinaryArchitecture } from './NativeBinaryArchitecture.mjs';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE } from './ShenavaRizehModelProvenance.mjs';
 import { resolveAvapardazReleaseTarget } from './NativeReleaseTargets.mjs';
 import {
   ALLOWED_MODEL_DOWNLOAD_HOSTS,
@@ -200,12 +201,12 @@ export const KNOWN_MODEL_ARTIFACT_PROVENANCE: Readonly<
   Record<string, { readonly expectedBytes: number; readonly sha256Hex: string }>
 > = {
   'model.int8.onnx': {
-    expectedBytes: 38_183_269,
-    sha256Hex: '6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d',
+    expectedBytes: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].expectedBytes,
+    sha256Hex: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].sha256Hex,
   },
   'tokens.txt': {
-    expectedBytes: 12_236,
-    sha256Hex: '8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954',
+    expectedBytes: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].expectedBytes,
+    sha256Hex: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].sha256Hex,
   },
   'turbo-encoder.int8.onnx': {
     expectedBytes: 674_716_297,
