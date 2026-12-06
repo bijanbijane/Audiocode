@@ -662,7 +662,6 @@ const docsMap = {
 1. **Sherpa-ONNX Runtime**: Apache License 2.0 (k2-fsa / Next-gen Kaldi).
 2. **ONNX Runtime**: MIT License (Microsoft Corporation).
 3. **Primary Persian ASR Model (\`Reza2kn/Shenava-Rizeh\`)**: NeMo FastConformer-CTC INT8, Apache License 2.0; bundled with upstream LICENSE and SHA-256 verification.
-4. **Optional Persian ASR fallback (\`Reza2kn/Shenava-Rizeh\`)**: NeMo FastConformer-CTC INT8, subject to availability in the build environment.
 5. **React / Vite / TypeScript / Lucide Icons**: MIT License.
 `,
 };
