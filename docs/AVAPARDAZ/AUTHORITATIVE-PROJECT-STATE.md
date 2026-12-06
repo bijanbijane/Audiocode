@@ -773,3 +773,32 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 - **Combined Phase1CB/1CC TAP summary:** 5 passed / 0 failed / 0 skipped. The real 1C-B-01 streaming test completed in approximately 4.87 seconds on the CI runner; this is test execution duration, not a measured real-time factor.
 - **Remaining limitations:** human-annotated Persian word-boundary accuracy is still unavailable. This CI evidence is Linux-runner acceptance and does not replace physical-host runtime validation on Windows/macOS or a human-gold alignment evaluation.
 - **Other model profile:** explicit Koochik Browser-to-Companion inference remains skipped in this workflow because its separate model fixture is not provisioned in this job; do not infer Koochik acceptance from the Rizeh result.
+
+---
+
+## 26. Real Shenava-Rizeh timing granularity and CI qualification (2026-12-06)
+
+### ۲۶.۱. نتیجهٔ اجرای واقعی inference
+
+در commit `fc49a1771ff60938f14d0ab2985db6b966d31e53`، تست واقعی inference مدل pinned Shenava-Rizeh گزارش تشخیصی بدون متن صوت یا transcript ثبت کرد:
+
+```json
+{"timestampGranularity":"SEGMENT","timedTokenCount":0,"sampleRate":16000,"totalSourceSamples":231456,"audioDurationSec":14.466}
+```
+
+نتیجهٔ معتبر: مسیر واقعی آفلاین Rizeh برای fixture شانزده‌کیلوهرتز با طول ۱۴٫۴۶۶ ثانیه، زمان‌بندی سطح قطعه تولید کرده و هیچ توکن مستقلِ زمان‌دار تحویل نداده است. بنابراین موفقیت inference به معنی پشتیبانی Word Timestamp نیست.
+
+### ۲۶.۲. شواهد CI روی commit فوق
+
+- AVAPARDAZ run [47632608069](https://github.com/bijanbijane/Audiocode/actions/runs/47632608069): هر سه Job سطح ۱، سطح ۲ تا ۴ و سطح ۵ موفق.
+- Job سطح ۲ تا ۴، شناسهٔ `146029154343`: provision مدل و runtime، inference واقعی Rizeh، native streaming/timeline، Browser-to-Companion با پروفایل Rizeh، inference واقعی VAD/WeSpeaker/Zipformer و مجموعهٔ ۳۰ تست P0 همگی موفق.
+- Architecture Governance run [47632608057](https://github.com/bijanbijane/Audiocode/actions/runs/47632608057): هر ۹ Job موفق؛ شامل TypeScript، Vitest، reliability/fault injection، production build و release manifest، بررسی فرمت باینری، provisioning runtimeهای native و cross-target unsigned package build.
+- تست parser مخصوص Intel در Job مربوط به Apple Silicon به‌صورت conditional skip اجرا نشد؛ تست مستقل macOS Intel همان parser را با موفقیت اجرا کرد.
+
+### ۲۶.۳. تصمیم محصول و محدودیت‌ها
+
+- سطح timestamp مدل پیش‌فرض Rizeh برابر **SEGMENT** باقی می‌ماند. این اجرا مجوز فعال‌سازی یا ادعای `supportsNativeWordTimestamps` نیست.
+- ساخت مرز واژه از ابتدا/انتهای segment، onset توکن یا padding ثابت ممنوع است.
+- گام بعدی بررسی دسترسی runtime به frame-level CTC log probabilities و تبدیل معتبر آن به قرارداد T×V aligner است؛ آرایهٔ flat فعلی `ysLogProbs` به‌تنهایی چنین قراردادی را اثبات نمی‌کند.
+- ادعای دقت مرزبندی فارسی نیازمند مجموعهٔ انسانی gold و گزارش حداقل MAE و P95 است.
+- این CIها استقرار production، انتشار عمومی، ارتقای قابلیت مدل یا پذیرش فیزیکی Windows/macOS را تأیید نمی‌کنند.
