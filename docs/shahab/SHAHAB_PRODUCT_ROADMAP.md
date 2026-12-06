@@ -222,7 +222,7 @@ Reproduce and diagnose the frozen Bun lockfile installation failure in an actual
 | Latest GitHub Actions | QUEUED | Runs for the current code baseline have not started; no pass is claimed |
 | Human-gold word-boundary accuracy | UNAVAILABLE | No approved human-annotated Persian alignment corpus established |
 
-**Next action:** wait for the current `main` quality and architecture runs to execute; investigate any first failure before making further changes. Do not publish production-readiness or word-level timestamp claims until real inference and alignment evidence support them.
+**Checkpoint note:** this table records an earlier pre-inference checkpoint; its `PENDING` and `QUEUED` labels are historical and are superseded by the implementation and CI evidence in Section 10.6.
 
 
 ## 10.6 Streaming token timing integrity (2026-12-06)
@@ -248,6 +248,7 @@ The native streaming bridge currently supplies BPE token text and token onset ti
 | TypeScript compilation | PASSED | Architecture Governance run `47627191584` |
 | Vitest, reliability/fault-injection, and E2E quality gates | PASSED | Architecture Governance run `47627191584` |
 | Production Web build and release manifest checks | PASSED | Both applicable CI workflows |
+| Cross-target unsigned installer/update package build | PASSED | Architecture Governance run `47627191584`; three target packages built and their embedded manifests, hashes, component integrity, and installer syntax verified |
 | Real Rizeh inference and Browser-to-Companion route | PASSED | AVAPARDAZ Quality & Release Gates run `47627191591` |
 | `Phase1CB_1CC_StreamingAndTimeline.test.ts` real native-streaming execution | NOT VERIFIED | The test expectations were corrected, but this test file is not invoked by the current CI workflows |
 | Human-gold Persian word-boundary accuracy | UNAVAILABLE | No approved human-annotated alignment corpus |
