@@ -13,7 +13,7 @@ export interface ShahabEngineFallbackRecord {
 
 export interface ShahabEngineIdentity {
   readonly engineId: 'SHAHAB';
-  readonly displayName: 'SHAHAB Persian ASR';
+  readonly displayName: string;
   readonly modelId: string;
   readonly modelVersion: string;
   readonly modelHash: string | null;
