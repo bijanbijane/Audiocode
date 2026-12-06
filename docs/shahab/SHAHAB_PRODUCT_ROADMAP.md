@@ -3,8 +3,8 @@
 **Date:** 2026-12-06  
 **Repository:** `bijanbijane/Audiocode`  
 **Target branch:** `main`  
-**Baseline HEAD:** `ed50b692f439f46f87e6377fc6b997001ed5a309`  
-**Status:** Phase 0 investigation — partially verified  
+**Implementation baseline HEAD:** `d15ad357a3c80d923f237a7850fe89c4b721db4e`  
+**Status:** Streaming timestamp integrity correction — implementation verified by CI; real native streaming acceptance pending  
 **Scope:** SHAHAB / شهاب, Persian-first local ASR and acoustic synchronization
 
 ## 1. Product decisions
@@ -223,3 +223,33 @@ Reproduce and diagnose the frozen Bun lockfile installation failure in an actual
 | Human-gold word-boundary accuracy | UNAVAILABLE | No approved human-annotated Persian alignment corpus established |
 
 **Next action:** wait for the current `main` quality and architecture runs to execute; investigate any first failure before making further changes. Do not publish production-readiness or word-level timestamp claims until real inference and alignment evidence support them.
+
+
+## 10.6 Streaming token timing integrity (2026-12-06)
+
+### Root cause
+
+The native streaming bridge currently supplies BPE token text and token onset timestamps, but does not supply a complete per-token duration array. The streaming recognizer previously inferred each word end from the next token onset or fixed minimum/terminal padding, then exposed those spans as `WORD`. Those endpoints were estimates, not native acoustic boundaries, and contradicted the project's zero-fabrication timestamp policy.
+
+### Implementation
+
+- `RawSherpaJsonResult` now models optional native token durations.
+- `buildStreamingWordsFromSherpaTokens` requires tokens, timestamps, and durations with matching lengths.
+- Every timestamp/duration pair must be finite, positive where applicable, monotonic, and contained by the active window.
+- Overlapping word spans are rejected rather than shifted to manufacture a non-overlapping timeline.
+- If durations are absent or invalid, the helper returns no word spans; the event therefore remains `SEGMENT` while raw BPE tokens and onset metadata remain available for diagnostics.
+- The real-streaming integration assertion was corrected to require empty word spans and `SEGMENT` granularity when the runtime does not provide native durations.
+
+### Verification
+
+| Check | Result | Evidence / boundary |
+|---|---|---|
+| Streaming timestamp helper regressions | PASSED | `shahabWordTiming.test.ts` in AVAPARDAZ Quality & Release Gates run `47627191591` |
+| TypeScript compilation | PASSED | Architecture Governance run `47627191584` |
+| Vitest, reliability/fault-injection, and E2E quality gates | PASSED | Architecture Governance run `47627191584` |
+| Production Web build and release manifest checks | PASSED | Both applicable CI workflows |
+| Real Rizeh inference and Browser-to-Companion route | PASSED | AVAPARDAZ Quality & Release Gates run `47627191591` |
+| `Phase1CB_1CC_StreamingAndTimeline.test.ts` real native-streaming execution | NOT VERIFIED | The test expectations were corrected, but this test file is not invoked by the current CI workflows |
+| Human-gold Persian word-boundary accuracy | UNAVAILABLE | No approved human-annotated alignment corpus |
+
+**Acceptance boundary:** this correction prevents unsupported word boundaries from reaching the canonical streaming timeline. It does not add forced alignment or establish word-boundary accuracy. Keep Rizeh streaming output at segment granularity until the native streaming runtime actually supplies validated token durations or a separately validated aligner is integrated.
