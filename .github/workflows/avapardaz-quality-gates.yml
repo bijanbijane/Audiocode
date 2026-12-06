@@ -25,6 +25,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Run SHAHAB model identity, registry, Companion readiness and timestamp regressions
         run: bun run tsx --test src/asr-core/__tests__/shahabWordTiming.test.ts src/shahab/ShahabEngineRegistry.test.ts src/asr-core/NativeCompanionAsrRuntimeAdapter.test.ts
+      - name: Run FastConformer ONNX tensor contract regressions
+        run: bun run tsx --test src/ai-engine/asr/UnifiedOnnxPersianAsrEngine.test.ts
       - name: Run focused VAD & speaker embedding regression suites
         run: |
           bun run tsx --test \
