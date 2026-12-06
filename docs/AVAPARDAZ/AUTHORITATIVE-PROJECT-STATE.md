@@ -797,12 +797,12 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 
 ### ۲۶.۳. تصمیم محصول و محدودیت‌ها
 
-- سطح timestamp مدل پیش‌فرض Rizeh برابر **SEGMENT** باقی می‌ماند. این اجرا مجوز فعال‌سازی یا ادعای `supportsNativeWordTimestamps` نیست.
-- ساخت مرز واژه از ابتدا/انتهای segment، onset توکن یا padding ثابت ممنوع است.
-- گام بعدی بررسی دسترسی runtime به frame-level CTC log probabilities و تبدیل معتبر آن به قرارداد T×V aligner است؛ آرایهٔ flat فعلی `ysLogProbs` به‌تنهایی چنین قراردادی را اثبات نمی‌کند.
-- ادعای دقت مرزبندی فارسی نیازمند مجموعهٔ انسانی gold و گزارش حداقل MAE و P95 است.
+- این نتیجه مشخصاً مربوط به **Native Sherpa Rizeh** است: سطح timestamp آن در اجرای واقعی **SEGMENT** باقی می‌ماند و `supportsNativeWordTimestamps` برای این runtime نباید فعال شود.
+- مسیر جداگانهٔ **Browser ONNX** در محصول وجود دارد: `BrowserOnnxAsrRuntimeAdapter` از طریق Studio worker و `UnifiedOnnxPersianAsrEngine` خروجی فریم‌محور `logprobs` را به `PersianCtcPrefixBeamSearchDecoder.decodeWithWordTimestamps` می‌دهد و در صورت وجود span، DTO را `WORD` اعلام می‌کند. این زمان‌بندی recognition-driven است، نه forced alignment متن اصلاح‌شده؛ اجرای واقعی همین مسیر با artifact pinned Rizeh و دقت آن هنوز تأیید نشده است.
+- در درخواست عادی Studio، `App.tsx` مقدار `preferNativeCompanionWhenReady: true` می‌دهد؛ resolver در صورت آماده‌بودن Native آن را انتخاب می‌کند و Browser فقط fallback نصب‌شده است. مسیر نمونه به‌صورت صریح `BROWSER_ONLY` است.
+- ساخت مرز واژه از ابتدا/انتهای segment، onset توکن یا padding ثابت در مسیر Native ممنوع است. `ysLogProbs` نیز token confidence است و frame score نیست.
+- ادعای دقت مرزبندی فارسی در هر دو مسیر نیازمند مجموعهٔ انسانی gold و گزارش حداقل MAE و P95 است.
 - این CIها استقرار production، انتشار عمومی، ارتقای قابلیت مدل یا پذیرش فیزیکی Windows/macOS را تأیید نمی‌کنند.
-
 
 ---
 
@@ -811,24 +811,24 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 ### ۲۷.۱. ردیابی داده و قرارداد upstream
 
 - قرارداد دقیق tag **Sherpa-ONNX v2.0.2** در `sherpa-onnx/c-api/c-api.h` می‌گوید `ys_log_probs` احتمال لگاریتمی توکن‌های خروجی و موازی با `tokens_arr` است؛ C API نیز به تعداد tokenهای خروجی (`count`) مقدار کپی می‌کند. این داده frame×vocabulary نیست.
-- `companion/shahab_sherpa_worker.py` مقدار `result.ys_log_probs` را به scalarهای `ysLogProbs` تبدیل می‌کند و `LocalSherpaNeuralEngine.ts` آن را به‌صورت `number[]` نگه می‌دارد؛ هیچ ماتریس فریم‌محوری از این مسیر ساخته نمی‌شود.
-- `ShahabAlignmentEngine.ts` فقط evidence ورودی با `logProbsPerFrame`، frame stride، blank ID، نگاشت vocabulary و هویت مدل را مصرف می‌کند. تولید این evidence در مسیر production مربوط به Rizeh پیدا نشد.
-- یک مسیر آزمایشی مستقل در `benchmarks/phase02/persian_ctc_aligner.py` وجود دارد که مدل ONNX ریزه را مستقیماً با ONNX Runtime اجرا و خروجی نخست را به‌صورت `[T_out, V]` مصرف می‌کند؛ واژگان BPE از `tokens.txt` برای CTC Viterbi استفاده می‌شود. این ابزار benchmark/annotation است، نه اتصال جاری محصول.
-- `DynamicLengthBatchedCtcRunner.ts` نیز tensor خروجی `logprobs` را مصرف می‌کند؛ جست‌وجوی call-site فقط نمونه‌سازی تستی را نشان داد و اتصال production آن به `ShahabAlignmentEngine` مشاهده نشد.
-- قرارداد فعلی `CtcLogProbEvidence.charToVocabId` نویسه‌محور است، اما مدل Rizeh از BPE token ID استفاده می‌کند. اتصال مستقیم این دو قرارداد بدون آداپتور token-aware معتبر نیست.
-- اختلاف timing باقی است: `CanonicalModelProvenance.ts` ضریب subsampling را ۴× (۴۰ms) ثبت کرده، اما benchmark و سند Phase-02 مقدار ۸× (۸۰ms) را به‌کار می‌برند؛ `DynamicLengthBatchedCtcRunner` نیز پیش‌فرض ۴× دارد. این اختلاف باید با metadata و خروجی واقعی مدل pinned حل شود.
+- `companion/shahab_sherpa_worker.py` مقدار `result.ys_log_probs` را به scalarهای `ysLogProbs` تبدیل می‌کند و `LocalSherpaNeuralEngine.ts` آن را به‌صورت `number[]` نگه‌داری می‌کند؛ هیچ ماتریس فریم‌محوری از این مسیر ساخته نمی‌شود.
+- مسیر production جداگانهٔ Browser ONNX وجود دارد: `BrowserOnnxAsrRuntimeAdapter` → `StudioAsrWorkerClient` → `UnifiedOnnxPersianAsrEngine`، که خروجی `logprobs` فریم‌محور را به CTC decoder می‌دهد و word spanهای recognition-driven تولید می‌کند. Adapter در صورت وجود span، granularity را `WORD` ثبت می‌کند. این مسیر forced alignment متن اصلاح‌شده نیست.
+- `App.tsx` در `AUTO_LOCAL`، Native Companion را در صورت آماده‌بودن مقدم می‌کند؛ Browser ONNX fallback نصب‌شده است. مسیر نمونهٔ وب `BROWSER_ONLY` را انتخاب می‌کند. CI واقعی Rizeh که در بخش ۲۶ ثبت شد مسیر Native Sherpa را آزمایش کرده؛ تست Browser ONNX موجود از مدل synthetic FastConformer استفاده می‌کند، نه artifact pinned ریزه. اجرای Browser-WASM با Rizeh واقعی هنوز تأیید نشده است.
+- ابزار `benchmarks/phase02/persian_ctc_aligner.py` مسیر مستقل benchmark/annotation برای اجرای مستقیم ONNX و BPE Viterbi است. `DynamicLengthBatchedCtcRunner.ts` نیز tensor فریم‌محور مصرف می‌کند، اما call-site اجرایی آن در جست‌وجوی مخزن فقط تست‌ها بود؛ هیچ‌کدام به `ShahabAlignmentEngine` متصل نیستند.
+- قرارداد فعلی `CtcLogProbEvidence.charToVocabId` نویسه‌محور است، اما خروجی Rizeh BPE token ID دارد. برای SHAHAB Forced Alignment به DTO token-aware و نگاشت BPE-to-word معتبر نیاز است؛ word spanهای Browser به‌تنهایی handoff به این SDK نیستند.
+- اختلاف timing باقی است: `CanonicalModelProvenance.ts` ضریب subsampling را ۴× (۴۰ms) ثبت کرده، اما benchmark و سند Phase-02 مقدار ۸× (۸۰ms) را به‌کار می‌برند؛ `DynamicLengthBatchedCtcRunner` نیز پیش‌فرض ۴× دارد. مسیر `UnifiedOnnxPersianAsrEngine` نسبت را از تعداد فریم ورودی/خروجی تخمین می‌زند، اما خروجی `encoded_len` را در این مسیر مصرف نمی‌کند؛ قرارداد stride و طول خروجی برای مدل pinned باید با اجرای واقعی Browser-WASM بررسی شود.
 - comment قدیمی `ShahabCtcLogProbProvider` اصلاح شد. در benchmark aligner، fallbackهای تقسیم متناسب و interpolation برای مسیر Viterbi ناممکن حذف و تست‌های regression اضافه شدند؛ اما workflowهای CI فعلی فایل unittest پایتون را اجرا نمی‌کنند، بنابراین این تست‌ها هنوز اجرا نشده‌اند.
 
 ### ۲۷.۲. تصمیم ایمنی و صحت
 
-`ysLogProbs` هرگز نباید به‌عنوان frame score استفاده شود. مسیر مستقیم ONNX برای تولید evidence فریم‌محور امیدوارکننده است، اما قرارداد خروجی، timing ۴×/۸×، معنای BPE در alignment و اتصال محصول باید پیش از استفاده اثبات شوند. تا آن زمان رفتار صادقانهٔ SEGMENT حفظ می‌شود.
+`ysLogProbs` هرگز نباید به‌عنوان frame score استفاده شود. Native Sherpa در fixture واقعی SEGMENT است؛ Browser ONNX در کد محصول word spanهای recognition-driven تولید می‌کند، اما اجرای مدل pinned Rizeh در Browser-WASM و دقت انسانی آن تأیید نشده است. قابلیت forced-alignment در SDK شهاب هنوز به runtime متصل نیست.
 
 ### ۲۷.۳. معیار ورود به پیاده‌سازی
 
-1. بررسی گراف ONNX و session واقعی مدل pinned Rizeh: نام/رتبه/شکل/dtype ورودی و خروجی، metadata، اندازه و ترتیب vocabulary، blank ID و تعداد واقعی فریم روی fixture معلوم.
-2. حل اختلاف subsampling چهاربرابر و هشت‌برابر با شواهد مدل و حذف ثابت زمانی تأییدنشده.
+1. اجرای مدل pinned Rizeh از مسیر واقعی Browser-WASM و ثبت نام/رتبه/شکل/dtype ورودی و خروجی، طول خروجی، metadata، اندازه و ترتیب vocabulary، blank ID و frame stride.
+2. حل اختلاف subsampling چهاربرابر و هشت‌برابر و بررسی اثر خروجی `encoded_len` که اکنون مصرف نمی‌شود.
 3. تعریف DTO نسخه‌دار token-aware برای CTC با BPE token ID، frame stride، blank ID، hash/ترتیب vocabulary، provenance مدل و پوشش صوت.
 4. fail-closed برای alignment ناممکن؛ تست کوتاهی صوت، توکن‌های تکراری مجاور، token ID نامعتبر، امتیاز غیرمتناهی و ناسازگاری transcript/vocabulary.
-5. تست integration با runtime واقعی و مدل pinned و اتصال فقط evidence تأییدشده به SDK شهاب؛ در غیر این صورت حفظ زمان‌بندی SEGMENT.
+5. تست integration با runtime واقعی و مدل pinned و اتصال فقط evidence تأییدشده به SDK شهاب؛ در غیر این صورت حفظ زمان‌بندی SEGMENT در Native.
 
-قرارداد `ys_log_probs` در نسخهٔ pinned اثبات شده است؛ مسیر آزمایشی ONNX از روی source بررسی شده ولی به محصول متصل نیست و قرارداد زمانی واقعی مدل هنوز نیازمند تأیید است. قابلیت Word Timestamp فعال نشده است.
+قرارداد `ys_log_probs` در نسخهٔ pinned اثبات شده است. Native Sherpa در fixture واقعی SEGMENT است؛ Browser ONNX در کد محصول word spanهای recognition-driven تولید می‌کند، اما اجرای مدل pinned Rizeh در Browser-WASM و دقت انسانی آن تأیید نشده است. قابلیت forced-alignment در SDK شهاب هنوز به runtime متصل نیست.
