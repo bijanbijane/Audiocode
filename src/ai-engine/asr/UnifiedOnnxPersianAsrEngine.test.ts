@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   OrtRuntimeProvider,
+  OrtTensorLike,
   UnifiedOnnxPersianAsrEngine,
 } from './UnifiedOnnxPersianAsrEngine';
 
@@ -58,3 +59,73 @@ test('Section 99: UnifiedOnnxPersianAsrEngine executes FastConformer-CTC and Whi
   const bpeToken = conformerEngine.encodeUtf8StringToWhisperBpeToken('می‌گوید');
   assert.ok(bpeToken.length > 0);
 });
+
+test('Section 99: FastConformer CTC fails closed on missing or malformed logprobs tensors', async () => {
+  const cases: Array<{ outputs: Record<string, OrtTensorLike>; error: string }> = [
+    {
+      outputs: {
+        auxiliary: { type: 'float32', data: new Float32Array(30), dims: [1, 5, 6] },
+      },
+      error: 'FASTCONFORMER_LOGPROBS_OUTPUT_MISSING',
+    },
+    {
+      outputs: {
+        logprobs: { type: 'float32', data: new Float32Array(30), dims: [5, 6] },
+      },
+      error: 'FASTCONFORMER_LOGPROBS_OUTPUT_INVALID_SHAPE',
+    },
+    {
+      outputs: {
+        logprobs: { type: 'float32', data: new Float32Array(35), dims: [1, 5, 7] },
+      },
+      error: 'FASTCONFORMER_LOGPROBS_VOCABULARY_SIZE_MISMATCH',
+    },
+    {
+      outputs: {
+        logprobs: { type: 'float32', data: new Float32Array(29), dims: [1, 5, 6] },
+      },
+      error: 'FASTCONFORMER_LOGPROBS_OUTPUT_DATA_LENGTH_MISMATCH',
+    },
+    {
+      outputs: {
+        logprobs: { type: 'int32', data: new Int32Array(30), dims: [1, 5, 6] },
+      },
+      error: 'FASTCONFORMER_LOGPROBS_OUTPUT_INVALID_TYPE',
+    },
+    {
+      outputs: {
+        logprobs: { type: 'float32', data: new Float32Array(60), dims: [2, 5, 6] },
+      },
+      error: 'FASTCONFORMER_LOGPROBS_OUTPUT_INVALID_SHAPE',
+    },
+  ];
+
+  for (const testCase of cases) {
+    const mockOrtProvider: OrtRuntimeProvider = {
+      createTensor: (type, data, dims) => ({ type, data, dims }),
+      createSession: async () => ({
+        run: async () => testCase.outputs,
+      }),
+    };
+    const engine = new UnifiedOnnxPersianAsrEngine(
+      mockOrtProvider,
+      'FASTCONFORMER_CTC',
+      {
+        modelId: 'fastconformer-fa',
+        modelVersion: '1.2.0',
+        ctcVocabulary: ['<blk>', ' ', 'س', 'ل', 'ا', 'م'],
+      },
+    );
+
+    await engine.loadModels({
+      encoderModelBytesOrPath: 'fastconformer.onnx',
+      executionProviders: ['cpu'],
+    });
+
+    await assert.rejects(
+      engine.transcribeWindow(new Float32Array(8000)),
+      { message: testCase.error },
+    );
+  }
+});
+
