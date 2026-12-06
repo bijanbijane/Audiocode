@@ -35,7 +35,7 @@
   - `tokens.txt`: `12,236 B` (SHA-256: `8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954`)
 - **Capabilities Verified**:
   - Real-time `PARTIAL` and `FINAL` event emission with monotonic sequence numbers (`seq`).
-  - Real BPE subword-to-word timestamp reconstruction (`buildStreamingWordsFromSherpaTokens`).
+  - Raw BPE token onset metadata is retained; Rizeh streaming word spans are emitted only when complete native token durations are available. Onset-only output remains segment-level.
   - Odd-byte / sub-frame remainder buffering (`frameRemainder`), multi-rate resampling (`16k`, `44.1k`, `48k`), Mono/Stereo, `PCM16` and `PCM32_FLOAT`.
   - Backpressure governance (`WAIT_DRAIN` and `REJECT_OVERLOAD`), duplicate `chunkId` idempotency, mid-stream `cancel()`, and separate Node.js vs Native C++ child process RSS tracking (`/proc/<pid>/status` `VmRSS`).
 
@@ -49,7 +49,7 @@
 - **Provisional vs Committed Isolation**: `PARTIAL` events update only `provisionalSegment` and never mutate `finalSegments`.
 - **Idempotency & Ordering Guards**: Rejects `DUPLICATE_EVENT_ID`, `STALE_SEQUENCE_ID`, `OUT_OF_ORDER_UTTERANCE`, `STALE_PARTIAL_AFTER_FINAL`, `SESSION_ID_MISMATCH`, and `INVALID_SAMPLE_BOUNDS`.
 - **Boundary Overlap Deduplication**: Merges duplicate words inside the chunk overlap tolerance window (`12,800` samples = 800 ms) while preserving genuine speaker repetitions (`من من`, `می‌خواهیم می‌خواهیم`).
-- **Honest Granularity**: Marks `WORD` granularity only when real token timestamps exist; marks `SEGMENT` (`wordTimestampsAvailable: false`, `words: []`) when absent.
+- **Honest Granularity**: Marks `WORD` only when complete native token timing boundaries are available; Rizeh streaming currently remains `SEGMENT` (`wordTimestampsAvailable: false`, `words: []`) because its native bridge supplies token onsets without acoustic end durations.
 - **Consumer Adapters**: `toTranscriptDocument()`, `toAvapardazTranscriptResult()`, `toLocalTranscriptionResult()`, `toCoreTranscriptionResult()`.
 
 ---
@@ -94,3 +94,14 @@
 - **Atomic Update & Auto-Rollback**: Active session update deferral (`UPDATE_DEFERRED_ACTIVE_SESSION`), corrupt SHA-256 rejection (`UPDATE_HASH_MISMATCH`), automatic rollback on post-update health check failure (`UPDATE_FAILED_ROLLED_BACK`), and 100% preservation of `user-data/`.
 - **Safe Uninstaller**: `STANDARD` mode removes binaries/runtime while preserving `user-data/`; `COMPLETE` mode requires explicit `confirmDeleteUserData: true`.
 - **Privacy-Safe Beta Diagnostics & Feedback**: Telemetry disabled by default (`telemetryEnabledByDefault: false`, `autoUploadPermitted: false`), consent-gated diagnostic export with automatic redaction of transcript text, audio paths, and tokens, plus structured local feedback records (`FB-...`).
+
+
+---
+
+## 8. Streaming timestamp integrity correction (2026-12-06)
+
+A subsequent source-level review found that the earlier Phase 1C-B handoff overstated word-boundary support: the native Rizeh streaming bridge exposes BPE token onsets but no per-token acoustic durations. Earlier end-boundary reconstruction used neighboring token starts and fixed padding, so those estimates were not valid native word boundaries.
+
+The streaming recognizer now fails closed: without a complete, valid native duration array, it publishes no word spans and reports `SEGMENT` granularity. Raw BPE tokens and onset metadata remain available. The old claim of verified BPE subword-to-word timestamp reconstruction is superseded by this correction.
+
+The real native streaming and canonical timeline suite is now part of the model-provisioned CI path, with `AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING=1` so missing fixtures fail rather than silently skip. Its result must be read from the matching GitHub Actions run before this path is marked verified.
