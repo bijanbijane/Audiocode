@@ -215,6 +215,11 @@ These values are specific to the model, runtime, normalization/scoring protocol,
 
 The evaluated Koochik weights are upstream model artifacts; AVAPARDAZ does not claim to have trained or fine-tuned them. The report records pinned artifact sizes and SHA-256 digests.
 
+
+### Current lightweight Persian default (v1)
+
+As of the SHAHAB roadmap decision on **2026-12-06**, the default lightweight Persian model is **`Reza2kn/Shenava-Rizeh` INT8** (38,183,269-byte ONNX weights; Apache-2.0). The larger Koochik FP32 evaluation above remains a separate quality candidate and historical benchmark; its results must not be presented as the current lightweight default or mixed with Rizeh benchmark figures. The native selector, first-run readiness checks, Companion sample identity, and release model manifest are being aligned to this decision. If the Rizeh artifact is not installed and verified, the product must not claim the lightweight profile is ready.
+
 ### Do not mix benchmark reports
 
 Older project records describe other models and smaller FLEURS experiments, including Shenava-Rizeh and Whisper Turbo. Those results use different datasets, model versions, environments, and scoring protocols. Do not combine their WER/CER/RTF values with the 2026-11-26 Koochik evaluation as if they were one benchmark run.
