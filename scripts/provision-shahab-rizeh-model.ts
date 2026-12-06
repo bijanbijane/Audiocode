@@ -23,9 +23,25 @@ async function main(): Promise<void> {
     throw new Error('SHAHAB_RIZEH_APACHE_LICENSE_TEXT_INVALID');
   }
   const licensePath = path.join(artifacts.rootDir, 'LICENSE');
-  fs.copyFileSync(licenseSource, licensePath);
+  if (fs.existsSync(licensePath)) {
+    const existingLicense = fs.readFileSync(licensePath, 'utf8');
+    if (!existingLicense.startsWith('Apache License\\nVersion 2.0') || !existingLicense.includes('TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION')) {
+      throw new Error('SHAHAB_RIZEH_EXISTING_LICENSE_CONFLICT');
+    }
+  } else {
+    fs.copyFileSync(licenseSource, licensePath);
+  }
+
   const noticePath = path.join(artifacts.rootDir, 'NOTICE');
-  fs.writeFileSync(noticePath, SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice + '\n', 'utf8');
+  const expectedNotice = SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice + '\\n';
+  if (fs.existsSync(noticePath)) {
+    const existingNotice = fs.readFileSync(noticePath, 'utf8');
+    if (!existingNotice.includes(SHENAVA_RIZEH_MODEL_PROVENANCE.upstreamModelId)) {
+      throw new Error('SHAHAB_RIZEH_EXISTING_NOTICE_CONFLICT');
+    }
+  } else {
+    fs.writeFileSync(noticePath, expectedNotice, 'utf8');
+  }
 
   const modelManifest = {
     schemaVersion: 1,
@@ -53,7 +69,15 @@ async function main(): Promise<void> {
       sha256Hex: crypto.createHash('sha256').update(fs.readFileSync(noticePath)).digest('hex'),
     },
   };
-  fs.writeFileSync(path.join(artifacts.rootDir, 'model-manifest.json'), JSON.stringify(modelManifest, null, 2) + '\n', 'utf8');
+  const modelManifestPath = path.join(artifacts.rootDir, 'model-manifest.json');
+  const serializedModelManifest = JSON.stringify(modelManifest, null, 2) + '\\n';
+  if (fs.existsSync(modelManifestPath)) {
+    if (fs.readFileSync(modelManifestPath, 'utf8') !== serializedModelManifest) {
+      throw new Error('SHAHAB_RIZEH_EXISTING_MODEL_MANIFEST_CONFLICT');
+    }
+  } else {
+    fs.writeFileSync(modelManifestPath, serializedModelManifest, 'utf8');
+  }
   process.stdout.write(JSON.stringify({
     status: 'verified',
     modelId: modelManifest.modelId,
