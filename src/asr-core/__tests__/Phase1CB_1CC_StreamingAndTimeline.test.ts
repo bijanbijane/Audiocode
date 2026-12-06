@@ -283,7 +283,10 @@ describe('Phase 1C-C: StreamingTranscriptAssembler & Canonical Timeline (TC-01..
 
     // Check all 4 consumer adapters
     const doc = assembler.toTranscriptDocument();
-    assert.ok(doc.tokens.length > 5);
+    assert.equal(doc.rawText, canonical.rawText);
+    assert.equal(doc.normalizedText, canonical.normalizedText);
+    assert.equal(doc.timestampGranularity, 'SEGMENT');
+    assert.deepEqual(doc.tokens, [], 'TranscriptDocument must not fabricate token timing when only segment boundaries exist');
 
     const avpResult = assembler.toAvapardazTranscriptResult();
     assert.strictEqual(avpResult.segments.length, canonical.finalSegments.length);
