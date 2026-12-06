@@ -250,7 +250,19 @@ The native streaming bridge currently supplies BPE token text and token onset ti
 | Production Web build and release manifest checks | PASSED | Both applicable CI workflows |
 | Cross-target unsigned installer/update package build | PASSED | Architecture Governance run `47627191584`; three target packages built and their embedded manifests, hashes, component integrity, and installer syntax verified |
 | Real Rizeh inference and Browser-to-Companion route | PASSED | AVAPARDAZ Quality & Release Gates run `47627191591` |
-| `Phase1CB_1CC_StreamingAndTimeline.test.ts` real native-streaming execution | NOT VERIFIED | The test expectations were corrected, but this test file is not invoked by the current CI workflows |
+| `Phase1CB_1CC_StreamingAndTimeline.test.ts` real native-streaming execution | PASSED | AVAPARDAZ Quality & Release Gates run `47629503724`, job `146019395914`: `AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING=1`, native fixtures provisioned, 1C-B-01/02/03 and TC-01..20 all passed (5 tests, 0 skipped) |
 | Human-gold Persian word-boundary accuracy | UNAVAILABLE | No approved human-annotated alignment corpus |
 
 **Acceptance boundary:** this correction prevents unsupported word boundaries from reaching the canonical streaming timeline. It does not add forced alignment or establish word-boundary accuracy. Keep Rizeh streaming output at segment granularity until the native streaming runtime actually supplies validated token durations or a separately validated aligner is integrated.
+### Real native-streaming acceptance update
+
+The previous verification row above has been superseded by the completed CI evidence on `c7835f400dcdfbceee3eb636f4c8fb3a199f7ec6`:
+
+- Workflow: [AVAPARDAZ Quality & Release Gates run 47629503724](https://github.com/bijanbijane/Audiocode/actions/runs/47629503724)
+- Job: `146019395914` — Level 2–4 Real ORT Offline, DSP, Workflow, Linguistic, IPC & Security Suites
+- The job explicitly set `AVAPARDAZ_REQUIRE_NATIVE_SHERPA_STREAMING=1`; the test's skip guard therefore could not silently skip a missing native runtime or fixture.
+- Real Persian WAV streaming 1C-B-01 passed in about 4.87 seconds; format/chunk handling 1C-B-02 and cancellation 1C-B-03 passed.
+- Canonical timeline tests TC-01..TC-20 passed. Combined TAP result: **5 passed, 0 failed, 0 skipped**.
+- The adjacent real offline Rizeh inference test also passed (1 passed, 0 failed, 0 skipped).
+
+The native streaming acceptance gap is therefore closed for the tested Linux CI runtime and pinned Persian fixtures. Physical-host acceptance on Windows/macOS remains a separate validation scope; this does not establish human-gold word-boundary accuracy.
