@@ -278,7 +278,7 @@ The privacy-safe diagnostic emitted by the real offline inference test reports:
 {"timestampGranularity":"SEGMENT","timedTokenCount":0,"sampleRate":16000,"totalSourceSamples":231456,"audioDurationSec":14.466}
 ```
 
-This is direct evidence that the pinned Shenava-Rizeh CPU inference route currently returns segment-level timing and zero independently timed tokens for the provisioned 14.466-second fixture. The real inference test passed, but it does **not** validate word-level timestamps. The native streaming test also explicitly passed its segment-only behavior when native token durations are unavailable.
+This is direct evidence that the pinned Shenava-Rizeh Native Sherpa route returned segment-level timing and zero complete timed word spans for the provisioned 14.466-second fixture. It does not mean raw BPE token onsets are absent: Phase-02 measured those onsets, but this runtime path does not provide matching token durations/word ends. The real inference test passed, but it does **not** validate word-level timestamps. The native streaming test also explicitly passed its segment-only behavior when native token durations are unavailable.
 
 ### CI evidence on `fc49a1771ff60938f14d0ab2985db6b966d31e53`
 
