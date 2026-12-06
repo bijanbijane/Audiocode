@@ -36,6 +36,21 @@ test('SHAHAB combines SentencePiece continuation tokens and preserves measured a
   ]);
 });
 
+test('SHAHAB rejects non-monotonic, overlapping, and out-of-window native token spans', () => {
+  assert.deepEqual(
+    buildWordTimingsFromTokens(['▁سلام', '▁دنیا'], [0.4, 0.2], [0.1, 0.1], 0, 2),
+    [],
+  );
+  assert.deepEqual(
+    buildWordTimingsFromTokens(['▁سلام', '▁دنیا'], [0.1, 0.2], [0.5, 0.4], 0, 2),
+    [],
+  );
+  assert.deepEqual(
+    buildWordTimingsFromTokens(['▁سلام'], [0.4], [0.3], 0, 0.6),
+    [],
+  );
+});
+
 test('SHAHAB refuses fabricated word timing when native CTC durations are absent or invalid', () => {
   assert.deepEqual(buildWordTimingsFromTokens(['▁سلام'], [0.1], undefined, 0, 10), []);
   assert.deepEqual(buildWordTimingsFromTokens(['▁سلام'], [0.1], [0], 0, 10), []);
