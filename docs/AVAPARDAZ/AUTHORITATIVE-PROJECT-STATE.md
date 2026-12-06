@@ -816,7 +816,7 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 - `App.tsx` در `AUTO_LOCAL`، Native Companion را در صورت آماده‌بودن مقدم می‌کند؛ Browser ONNX fallback نصب‌شده است. مسیر نمونهٔ وب `BROWSER_ONLY` را انتخاب می‌کند. CI واقعی Rizeh که در بخش ۲۶ ثبت شد مسیر Native Sherpa را آزمایش کرده؛ تست Browser ONNX موجود از مدل synthetic FastConformer استفاده می‌کند، نه artifact pinned ریزه. اجرای Browser-WASM با Rizeh واقعی هنوز تأیید نشده است.
 - ابزار `benchmarks/phase02/persian_ctc_aligner.py` مسیر مستقل benchmark/annotation برای اجرای مستقیم ONNX و BPE Viterbi است. `DynamicLengthBatchedCtcRunner.ts` نیز tensor فریم‌محور مصرف می‌کند، اما call-site اجرایی آن در جست‌وجوی مخزن فقط تست‌ها بود؛ هیچ‌کدام به `ShahabAlignmentEngine` متصل نیستند.
 - قرارداد فعلی `CtcLogProbEvidence.charToVocabId` نویسه‌محور است، اما خروجی Rizeh BPE token ID دارد. برای SHAHAB Forced Alignment به DTO token-aware و نگاشت BPE-to-word معتبر نیاز است؛ word spanهای Browser به‌تنهایی handoff به این SDK نیستند.
-- اختلاف timing باقی است: `CanonicalModelProvenance.ts` ضریب subsampling را ۴× (۴۰ms) ثبت کرده، اما benchmark و سند Phase-02 مقدار ۸× (۸۰ms) را به‌کار می‌برند؛ `DynamicLengthBatchedCtcRunner` نیز پیش‌فرض ۴× دارد. مسیر `UnifiedOnnxPersianAsrEngine` نسبت را از تعداد فریم ورودی/خروجی تخمین می‌زند، اما خروجی `encoded_len` را در این مسیر مصرف نمی‌کند؛ قرارداد stride و طول خروجی برای مدل pinned باید با اجرای واقعی Browser-WASM بررسی شود.
+- اختلاف timing باقی است: `CanonicalModelProvenance.ts` ضریب subsampling را ۴× (۴۰ms) ثبت کرده، اما benchmark و سند Phase-02 مقدار ۸× (۸۰ms) را به‌کار می‌برند؛ `DynamicLengthBatchedCtcRunner` نیز پیش‌فرض ۴× دارد. مسیر `UnifiedOnnxPersianAsrEngine` نسبت را از تعداد فریم ورودی/خروجی تخمین می‌زند. manifest مدل Rizeh فقط tensor خروجی `logprobs` را اعلام می‌کند و tensor جداگانه‌ای برای طول معتبر خروجی تعریف نکرده است؛ معنای واقعی تعداد فریم خروجی و stride باید با اجرای Browser-WASM روی مدل pinned بررسی شود.
 - comment قدیمی `ShahabCtcLogProbProvider` اصلاح شد. در benchmark aligner، fallbackهای تقسیم متناسب و interpolation برای مسیر Viterbi ناممکن حذف و تست‌های regression اضافه شدند؛ اما workflowهای CI فعلی فایل unittest پایتون را اجرا نمی‌کنند، بنابراین این تست‌ها هنوز اجرا نشده‌اند.
 
 ### ۲۷.۲. تصمیم ایمنی و صحت
@@ -826,7 +826,7 @@ The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB
 ### ۲۷.۳. معیار ورود به پیاده‌سازی
 
 1. اجرای مدل pinned Rizeh از مسیر واقعی Browser-WASM و ثبت نام/رتبه/شکل/dtype ورودی و خروجی، طول خروجی، metadata، اندازه و ترتیب vocabulary، blank ID و frame stride.
-2. حل اختلاف subsampling چهاربرابر و هشت‌برابر و بررسی اثر خروجی `encoded_len` که اکنون مصرف نمی‌شود.
+2. حل اختلاف subsampling چهاربرابر و هشت‌برابر و اثبات اینکه تعداد فریم `logprobs` فقط فریم‌های معتبر صوت را پوشش می‌دهد؛ وجود tensor جداگانهٔ طول خروجی نباید فرض شود.
 3. تعریف DTO نسخه‌دار token-aware برای CTC با BPE token ID، frame stride، blank ID، hash/ترتیب vocabulary، provenance مدل و پوشش صوت.
 4. fail-closed برای alignment ناممکن؛ تست کوتاهی صوت، توکن‌های تکراری مجاور، token ID نامعتبر، امتیاز غیرمتناهی و ناسازگاری transcript/vocabulary.
 5. تست integration با runtime واقعی و مدل pinned و اتصال فقط evidence تأییدشده به SDK شهاب؛ در غیر این صورت حفظ زمان‌بندی SEGMENT در Native.
