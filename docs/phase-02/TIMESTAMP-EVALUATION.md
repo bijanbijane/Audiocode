@@ -83,7 +83,7 @@ Because smart audio editors must detect and cut accidental speaker repetitions (
 ## 4. Acceptance Status
 
 - **`P02-11` (Repetition preservation):** **`PARTIAL`** — Verified on 1 controlled real-utterance repetition probe for `Shenava-Rizeh` (`14/14` words); natural spontaneous repetitions and `whisper-large-v3-turbo` repetition behavior are `NOT_RUN`.
-- **`P02-12` (Word-level timestamp accuracy):** **`BLOCKED`** — Native Rizeh verifies token onsets only, not per-token durations or word end boundaries. The controlled offset probe establishes relative repeatability only; **BLOCKED** for word-level cut acceptance because:
+- **`P02-12` (Word-level timestamp accuracy):** **`PARTIAL`** — Native Rizeh token onsets and relative repeatability are verified, but it does not emit per-token durations or word end boundaries. **Word-level cut acceptance remains BLOCKED** because:
   1. Real human word-boundary ground-truth (`Praat/TextGrid`) `P90/P95` error is **`NOT_AVAILABLE`**;
   2. CTC absolute emission-lag calibration is **`NOT_RUN`**;
   3. English/multilingual word-level timestamp path (`whisper-large-v3-turbo` + aligner or `whisper.cpp`) is **`NOT_RUN`**.
