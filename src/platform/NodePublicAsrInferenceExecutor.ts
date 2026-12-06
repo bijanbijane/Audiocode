@@ -122,7 +122,7 @@ export class NodePublicAsrInferenceExecutor implements PublicAsrInferenceExecuto
       const status = this.neuralEngine.getStatus();
       const installed =
         status.installedModels.find((m) => m.modelId === modelId) ??
-        status.installedModels.find((m) => m.modelId === SHAHAB_FA_LITE_MANIFEST.modelId);
+        status.installedModels.find((m) => m.modelId === SHAHAB_FA_LITE_MANIFEST.provenance.upstreamModelId);
       if (!installed) {
         return {
           modelId,
