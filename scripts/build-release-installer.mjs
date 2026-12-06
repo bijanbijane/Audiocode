@@ -291,6 +291,10 @@ if (
   || rizehModelManifest.version !== SHENAVA_RIZEH_MODEL_PROVENANCE.version
   || rizehModelManifest.licenseSpdx !== SHENAVA_RIZEH_MODEL_PROVENANCE.licenseSpdx
   || rizehModelManifest.artifacts?.length !== rizehVerification.files.length
+  || rizehVerification.files.some((actual) => {
+    const declared = rizehModelManifest.artifacts.find((item) => item.filename === actual.filename);
+    return !declared || declared.byteLength !== actual.byteLength || declared.sha256Hex !== actual.sha256Hex;
+  })
 ) {
   throw new Error('SHAHAB_RIZEH_MODEL_MANIFEST_MISMATCH');
 }
