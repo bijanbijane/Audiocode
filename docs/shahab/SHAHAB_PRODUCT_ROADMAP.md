@@ -298,22 +298,23 @@ This is direct evidence that the pinned Shenava-Rizeh CPU inference route curren
 
 ## 10.9 CTC evidence handoff audit (2026-12-06)
 
-A source-level trace from the Sherpa worker to SHAHAB alignment confirms that the CTC forced aligner is not connected to the production Rizeh inference route:
+A source-level trace from the pinned Sherpa-ONNX v2.0.2 worker to SHAHAB alignment confirms that the CTC forced aligner is not connected to the production Rizeh inference route:
 
-1. `companion/shahab_sherpa_worker.py` reads `result.ys_log_probs` and serializes each element as a scalar in `ysLogProbs`.
-2. `src/asr-core/LocalSherpaNeuralEngine.ts` declares `ysLogProbs?: number[]`, validates that it is a finite numeric array, and carries it through the worker response. It does not construct frame rows, vocabulary dimensions, a token-to-character vocabulary map, or `CtcLogProbEvidence`.
-3. `src/shahab/ShahabAlignmentEngine.ts` runs `PersianCtcForcedAligner` only when the caller supplies `ctcEvidence` with `logProbsPerFrame: Float32Array[]`, frame stride, blank ID, character-to-vocabulary mapping, and model identity.
-4. Repository search finds production construction of `ctcEvidence` only in controlled speech-preparation fixtures/tests, not in the Rizeh adapter path.
-5. The header comment in `ShahabAlignmentEngine.ts` mentions a `ShahabCtcLogProbProvider` interface, but no such interface or executable provider implementation exists in the file or indexed repository results. Treat that comment as aspirational/stale, not as an implemented integration seam.
+1. `companion/shahab_sherpa_worker.py` reads `result.ys_log_probs` and serializes each element as a scalar in `ysLogProbs`; the pinned Python binding exposes this property as a sequence.
+2. The exact upstream v2.0.2 C API contract in `sherpa-onnx/c-api/c-api.h` documents `ys_log_probs` as **optional token log probabilities parallel to `tokens_arr`**. The C API result-copy path allocates `count` values, where `count` is the emitted token count. This is token-level confidence evidence, not a frame-by-vocabulary CTC acoustic score matrix.
+3. `src/asr-core/LocalSherpaNeuralEngine.ts` declares `ysLogProbs?: number[]`, validates finite scalar values, and carries them through the worker response. It does not create frame rows, vocabulary dimensions, a token-to-character vocabulary map, or `CtcLogProbEvidence`.
+4. `src/shahab/ShahabAlignmentEngine.ts` runs `PersianCtcForcedAligner` only when the caller supplies `ctcEvidence` with `logProbsPerFrame: Float32Array[]`, frame stride, blank ID, character-to-vocabulary mapping, and model identity.
+5. Production construction of `ctcEvidence` was not found on the Rizeh adapter path; existing speech-preparation fixtures/tests do not establish production integration.
+6. The former header reference to `ShahabCtcLogProbProvider` was stale and has been corrected: the module defines an evidence contract and consumes supplied evidence, but does not implement a production provider.
 
-**Decision:** do not reshape the flat `ysLogProbs` array by guessing dimensions, and do not pass it to the CTC Viterbi aligner. Before implementation, establish the exact Sherpa-ONNX binding contract for `ys_log_probs` on the pinned v2.0.2 runtime: dimensionality, frame count, vocabulary width/order, blank ID, normalization semantics (log-softmax vs other score), and correspondence to the emitted token vocabulary. If the binding does not expose a compatible frame-by-vocabulary matrix, a dedicated CTC acoustic model/output adapter is required.
+**Decision:** `ysLogProbs` is definitively unsuitable as input to CTC Viterbi frame alignment. Do not reshape or reinterpret token log probabilities as frame scores. To obtain genuine frame-level evidence, the next implementation must use a verified model output that retains per-frame vocabulary scores (for example, a separately validated ONNX acoustic-output adapter or a Sherpa binding/API extension). Its tensor shape, vocabulary order, blank ID, score semantics, frame stride, and model provenance must be established from the exact pinned model/runtime before wiring it into SHAHAB. If those outputs cannot be exposed reliably, keep honest segment-level timing or acquire a compatible dedicated aligner.
 
 ### Next implementation gate
 
-- Add a versioned, typed CTC evidence DTO with explicit frame count, vocabulary size/order or immutable vocabulary hash, blank ID, frame stride, model ID/revision, and score semantics.
-- Validate matrix rectangularity, finite values, frame/vocabulary bounds, blank/token mapping, audio duration coverage, and model provenance before creating `CtcLogProbEvidence`.
-- Add a real-runtime integration test that proves the output dimensions and mapping against the pinned Rizeh model; synthetic fixtures remain unit tests only.
-- Wire the verified evidence into the SHAHAB alignment request without coupling the transcript editor to Sherpa internals.
-- Reject the evidence and retain honest segment timing whenever any metadata is missing or incompatible.
+- Identify and inspect the pinned Rizeh ONNX graph outputs and tokenizer/vocabulary artifacts; prove which output, if any, contains per-frame vocabulary scores.
+- Define a versioned CTC evidence DTO only after the actual tensor contract is known: frame count, vocabulary size/order or immutable vocabulary hash, blank ID, frame stride, model ID/revision, and score semantics.
+- Validate matrix rectangularity, finite values, frame/vocabulary bounds, blank/token mapping, audio-duration coverage, and model provenance.
+- Add a real-runtime integration test proving output dimensions and mapping against the pinned model; synthetic fixtures remain unit tests only.
+- Wire verified evidence into the SHAHAB alignment request without coupling the transcript editor to Sherpa internals; otherwise preserve segment-level timing.
 
-No production code was changed for this audit because the actual tensor contract is still unverified. No word-timestamp capability is enabled.
+No word-timestamp capability is enabled. The pinned binding contract is now verified; the frame-level acoustic-output contract of the Rizeh ONNX model remains unverified.
