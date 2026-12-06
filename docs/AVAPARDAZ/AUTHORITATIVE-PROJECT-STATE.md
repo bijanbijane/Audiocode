@@ -730,3 +730,21 @@ Artifact manifest ID: `15263232073`. هیچ tarball امضاشده یا producti
 - Clean install، repair، upgrade، rollback و uninstall روی میزبان واقعی.
 
 R0/R6 hosted packaging و CPU gates: **PASS**؛ release trust و physical acceptance: **OPEN**.
+
+
+---
+
+## 23. SHAHAB lightweight Persian v1 model decision (2026-12-06)
+
+This addendum supersedes only earlier statements in this document that describe Shenava-Koochik FP32 as the current primary/default Persian model. Historical Koochik benchmark results and provenance remain valid for that model and must not be relabeled as Rizeh results.
+
+- **Approved v1 default:** `Reza2kn/Shenava-Rizeh`, NeMo FastConformer CTC INT8, Persian-only, Apache-2.0.
+- **Pinned ONNX artifact:** `model.int8.onnx`, 38,183,269 bytes, SHA-256 `6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d`.
+- **Pinned vocabulary:** `tokens.txt`, 12,236 bytes, SHA-256 `8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954`.
+- **Koochik FP32:** retained as a separate explicit quality profile; it is not the automatic lightweight v1 default and is not included in the Rizeh-only v1 installer payload.
+- **Runtime:** Sherpa-ONNX v2.0.2. Linux x64 legacy runtime archive is now pinned to 27,230,798 bytes and SHA-256 `c6725b8994a5e559678f72ddffbf1c14b41fc3f6f650618b98eeb61581b63da2`; the macOS and Windows release targets retain their existing pinned archive manifests.
+- **Readiness behavior:** first-run readiness requires the integrity-verified Rizeh artifacts. A valid Koochik-only installation does not satisfy the lightweight v1 readiness check. The Persian automatic selector fails closed when Rizeh is unavailable; larger models require explicit selection.
+- **Timestamp honesty:** word-level tokens are emitted only when the runtime returns valid native token durations. Segment-only or untimed inference must not be converted into synthetic word boundaries.
+- **Verification boundary:** a real-inference CI smoke test has been added to provision the pinned Rizeh model/runtime and exercise `ShahabLocalAsrRuntime`. Its result remains pending until the latest CI run completes. No production deployment or release publication is authorized by this addendum.
+
+The 2026-12-06 implementation and CI evidence are tracked in `docs/shahab/SHAHAB_PRODUCT_ROADMAP.md`.
