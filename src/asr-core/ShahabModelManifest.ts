@@ -22,6 +22,7 @@ import {
   type LocalNeuralRuntimeStatus,
   type LocalNeuralTranscriptionResult,
 } from './LocalSherpaNeuralEngine';
+import { SHENAVA_RIZEH_MODEL_PROVENANCE } from './ShenavaRizehModelProvenance.mjs';
 import type {
   ShahabAsrEngine,
   ShahabAsrRuntimeMetrics,
@@ -83,15 +84,15 @@ export const SHAHAB_FA_LITE_MANIFEST: ShahabModelManifest = Object.freeze({
   maxArtifactBytes: SHAHAB_MODEL_MAX_SIZE_BYTES,
   files: Object.freeze([
     Object.freeze({
-      filename: 'model.int8.onnx',
-      expectedBytes: 38_183_269,
-      sha256Hex: '6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d',
+      filename: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].filename,
+      expectedBytes: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].expectedBytes,
+      sha256Hex: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[0].sha256Hex,
       required: true,
     }),
     Object.freeze({
-      filename: 'tokens.txt',
-      expectedBytes: 12_236,
-      sha256Hex: '8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954',
+      filename: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].filename,
+      expectedBytes: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].expectedBytes,
+      sha256Hex: SHENAVA_RIZEH_MODEL_PROVENANCE.artifacts[1].sha256Hex,
       required: true,
     }),
   ]),
