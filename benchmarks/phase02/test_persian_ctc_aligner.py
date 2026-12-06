@@ -53,6 +53,29 @@ class TestPersianCTCAligner(unittest.TestCase):
         self.assertEqual((tok_spans[1][0], tok_spans[1][1]), (8, 11))
         self.assertEqual((tok_spans[2][0], tok_spans[2][1]), (14, 18))
 
+    def test_viterbi_rejects_targets_that_cannot_fit_in_available_frames(self):
+        al = _MockCTCAligner()
+        logprobs = np.full((2, 6), -10.0, dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_INSUFFICIENT_ACOUSTIC_FRAMES"):
+            al.viterbi_align_tokens(logprobs, [1, 2, 3])
+
+    def test_viterbi_rejects_repeated_tokens_without_required_blank_frame(self):
+        al = _MockCTCAligner()
+        logprobs = np.full((2, 6), -10.0, dtype=np.float32)
+        logprobs[:, 5] = -0.1
+        logprobs[:, 1] = -0.05
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_NO_VALID_VITERBI_PATH"):
+            al.viterbi_align_tokens(logprobs, [1, 1])
+
+    def test_viterbi_rejects_invalid_vocabulary_ids_and_non_finite_scores(self):
+        al = _MockCTCAligner()
+        logprobs = np.full((4, 6), -10.0, dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_TOKEN_ID_OUT_OF_RANGE"):
+            al.viterbi_align_tokens(logprobs, [6])
+        logprobs[0, 0] = np.nan
+        with self.assertRaisesRegex(ValueError, "CTC_ALIGNMENT_NON_FINITE_LOGPROBS"):
+            al.viterbi_align_tokens(logprobs, [1])
+
     def test_textgrid_export_stamps_unverified_machine_draft_and_validates(self):
         words = [
             {"word": "سلام", "start": 0.16, "end": 0.40},
