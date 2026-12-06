@@ -5972,6 +5972,14 @@ export default function App() {
               activeTab !== 'studio' && (
                 <StudioLabRouterView
                   activeTab={activeTab}
+                  onSelectTab={(tab) => {
+                    setActiveTab(tab);
+                    navigateRoute({
+                      appView: 'studio',
+                      projectId: activePersistedProjectId,
+                      activeTab: tab,
+                    });
+                  }}
                   graphNodes={graphNodes}
                   graphEdges={defaultGraph.edges}
                   sampleRate={project.sampleRate}
