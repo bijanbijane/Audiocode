@@ -56,7 +56,7 @@ async function main(): Promise<void> {
     licenseSpdx: SHENAVA_RIZEH_MODEL_PROVENANCE.licenseSpdx,
     attributionNotice: SHENAVA_RIZEH_MODEL_PROVENANCE.attributionNotice,
     licensing: canonical.licensing,
-    provenance: canonical.provenance,
+    provenance: { ...canonical.provenance, localDistributionAvailability: 'LOCAL_USER_IMPORT_OR_PACK' },
     artifacts: verified.files,
     licenseFile: {
       filename: 'LICENSE',
