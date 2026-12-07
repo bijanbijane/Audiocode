@@ -21,18 +21,47 @@ export class PraatTextGridAndLinguisticExporter {
     tokens: TimedPersianToken[];
     speakerSegments?: SpeakerTimelineSegment[];
     disfluencyIssues?: DetectedSpeechIssue[];
+    alignmentStatusByTokenId?: Readonly<Record<string, string>>;
   }): string {
+    if (!Number.isFinite(params.totalAudioDurationSec) || params.totalAudioDurationSec <= 0) {
+      throw new Error('INVALID_EXPORT_AUDIO_DURATION');
+    }
+
+    for (const t of params.tokens) {
+      if (
+        !Number.isFinite(t.range?.start) ||
+        !Number.isFinite(t.range?.end) ||
+        t.range.start < 0 ||
+        t.range.end < t.range.start
+      ) {
+        throw new Error(`INVALID_EXPORT_TIMESTAMPS:${t.tokenId}`);
+      }
+    }
+
+    const isAcousticWordToken = (t: TimedPersianToken): boolean =>
+      t.timingValid !== false &&
+      t.alignmentPrecision !== 'missing' &&
+      t.alignmentPrecision !== 'segment_only' &&
+      t.alignmentPrecision !== 'distributed_segment' &&
+      t.range.end > t.range.start;
+
+    const acousticWordTokens = params.tokens.filter(isAcousticWordToken);
+
+    if (params.tokens.length > 0 && acousticWordTokens.length === 0) {
+      throw new Error('PRAAT_TEXTGRID_REQUIRES_ACOUSTIC_WORD_ALIGNMENT');
+    }
+
     const xmax = Math.max(
       params.totalAudioDurationSec,
-      params.tokens.length > 0
-        ? TimeMath.flicksToSeconds(params.tokens[params.tokens.length - 1].range.end)
+      acousticWordTokens.length > 0
+        ? TimeMath.flicksToSeconds(acousticWordTokens[acousticWordTokens.length - 1].range.end)
         : 0.01
     );
 
     const tiers: { name: string; intervals: TextGridInterval[] }[] = [];
 
-    // Tier 1: Persian words (with silence gaps filled for strict interval contiguity)
-    const rawWordIntervals = params.tokens.map((t) => ({
+    // Tier 1: Persian words (acoustic word-level tokens ONLY; silence gaps filled for strict contiguity)
+    const rawWordIntervals = acousticWordTokens.map((t) => ({
       xmin: TimeMath.flicksToSeconds(t.range.start),
       xmax: TimeMath.flicksToSeconds(t.range.end),
       text: t.displayText,
@@ -42,7 +71,35 @@ export class PraatTextGridAndLinguisticExporter {
       intervals: this.makeStrictlyContiguousIntervals(rawWordIntervals, xmax),
     });
 
-    // Tier 2: Speaker segments
+    // Tier 2: Explicit per-interval alignment provenance / status (never omits verification state)
+    const rawStatusIntervals = params.tokens
+      .filter((t) => t.range.end > t.range.start)
+      .map((t) => {
+        const xmin = TimeMath.flicksToSeconds(t.range.start);
+        const xmaxTok = TimeMath.flicksToSeconds(t.range.end);
+        const explicit = params.alignmentStatusByTokenId?.[t.tokenId];
+        let text: string;
+        if (explicit) {
+          text = isAcousticWordToken(t) ? explicit : `${explicit}_EXCLUDED_FROM_WORDS`;
+        } else if (isAcousticWordToken(t)) {
+          text = 'ALIGNED';
+        } else if (t.alignmentPrecision === 'segment_only') {
+          text = 'SEGMENT_ONLY_EXCLUDED';
+        } else if (t.alignmentPrecision === 'distributed_segment') {
+          text = 'ESTIMATED_EXCLUDED';
+        } else {
+          text = 'UNALIGNED_EXCLUDED';
+        }
+        return { xmin, xmax: xmaxTok, text };
+      });
+    if (rawStatusIntervals.length > 0) {
+      tiers.push({
+        name: 'alignment_status',
+        intervals: this.makeStrictlyContiguousIntervals(rawStatusIntervals, xmax),
+      });
+    }
+
+    // Tier 3: Speaker segments
     if (params.speakerSegments && params.speakerSegments.length > 0) {
       const rawSpkIntervals = params.speakerSegments.map((s) => ({
         xmin: TimeMath.flicksToSeconds(s.range.start),
@@ -58,7 +115,7 @@ export class PraatTextGridAndLinguisticExporter {
       });
     }
 
-    // Tier 3: Disfluency issues
+    // Tier 4: Disfluency issues
     if (params.disfluencyIssues && params.disfluencyIssues.length > 0) {
       const rawIssueIntervals = params.disfluencyIssues.map((iss) => ({
         xmin: TimeMath.flicksToSeconds(iss.targetRange.start),

@@ -61,10 +61,17 @@ export function buildAlignmentNormalizedForm(original: string): {
   const trimmed = original.trim();
   const isPunctuationOnly = PUNCTUATION_ONLY_RE.test(trimmed);
   // Display preserves Persian ی/ک and ZWNJ cleanly
-  const displayNormalized = trimmed.replace(/ي/g, 'ی').replace(/ك/g, 'ک');
-  // Alignment form strips diacritics & punctuation while mapping Arabic variants for CTC vocab lookup
+  const displayNormalized = trimmed
+    .replace(/\u064A/g, '\u06CC')
+    .replace(/\u0649/g, '\u06CC')
+    .replace(/\u0643/g, '\u06A9');
+  // Alignment form strips diacritics & punctuation while unifying Arabic variants for CTC vocab lookup
   const alignmentNormalized = displayNormalized
+    .replace(/[\u0623\u0625]/g, '\u0627') // أ / إ -> ا
+    .replace(/\u0629/g, '\u0647') // ة -> ه
     .replace(/[\u064b-\u065f\u0670]/g, '')
+    .replace(/\u0640/g, '')
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
     .replace(/[.,!?;:،؛؟«»()\[\]{}"']/g, '')
     .trim();
   const ambiguousMapping =
@@ -76,6 +83,29 @@ export function buildAlignmentNormalizedForm(original: string): {
     isPunctuationOnly,
     ambiguousMapping,
   };
+}
+
+function hasAnyMappedVocabChar(
+  text: string,
+  charToVocabId: ReadonlyMap<string, number>,
+  blankTokenId: number,
+): boolean {
+  for (const ch of text) {
+    const direct = charToVocabId.get(ch);
+    if (direct !== undefined && direct !== blankTokenId) return true;
+    let fallback: string | null = null;
+    if (ch === '\u064A' || ch === '\u0649') fallback = '\u06CC';
+    else if (ch === '\u0643') fallback = '\u06A9';
+    else if (ch === '\u0623' || ch === '\u0625') fallback = '\u0627';
+    else if (ch === '\u0629') fallback = '\u0647';
+    else if (ch === '\u06CC') fallback = '\u064A';
+    else if (ch === '\u06A9') fallback = '\u0643';
+    if (fallback) {
+      const mapped = charToVocabId.get(fallback);
+      if (mapped !== undefined && mapped !== blankTokenId) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -93,6 +123,7 @@ export function runPersianForcedAlignmentContract(params: {
   readonly chunkStartSourceSample?: SourceSamplePosition;
   readonly modelId?: string | null;
   readonly modelVersion?: string | null;
+  readonly blankTokenId?: number;
   readonly allowApproximateFallback?: boolean;
 }): PersianForcedAlignmentOutput {
   const { words } = params;
@@ -131,15 +162,22 @@ export function runPersianForcedAlignmentContract(params: {
     meta: buildAlignmentNormalizedForm(w.text),
   }));
 
+  const safeBlankId =
+    typeof params.blankTokenId === 'number' &&
+    Number.isInteger(params.blankTokenId) &&
+    params.blankTokenId >= 0
+      ? params.blankTokenId
+      : 0;
+
   if (hasGenuineAcousticEvidence && params.logProbsPerFrame && params.charToVocabId) {
-    // Only feed alignable non-punctuation words with characters present in CTC vocabulary
+    // Only feed alignable non-punctuation words with at least one character resolvable in CTC vocabulary
     const alignableInputs = normalizedMeta
       .filter((item) => !item.meta.isPunctuationOnly && item.meta.alignmentNormalized.length > 0)
       .map((item) => ({
         id: item.word.id,
         text: item.meta.alignmentNormalized.replace(/\u200c/g, ''),
       }))
-      .filter((item) => Array.from(item.text).some((ch) => params.charToVocabId!.has(ch)));
+      .filter((item) => hasAnyMappedVocabChar(item.text, params.charToVocabId!, safeBlankId));
 
     const ctcWords =
       alignableInputs.length > 0
@@ -149,6 +187,7 @@ export function runPersianForcedAlignmentContract(params: {
             alignableInputs,
             safeFrameDurationSec,
             0,
+            safeBlankId,
           )
         : [];
 

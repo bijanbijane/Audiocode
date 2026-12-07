@@ -146,3 +146,36 @@ test('PersianCtcForcedAligner tolerates ZWNJ + Arabic Yeh/Kaf and never fabricat
   assert.deepEqual(res.words[1].oovCharacters, ['z', 'z', 'z']);
   assert.ok(res.unalignedWordIds.includes('w_oov'));
 });
+
+test('PersianCtcForcedAligner honors non-zero blankTokenId, log-softmax normalizes positive logits, and marks partial OOV DEGRADED', () => {
+  // Vocab uses index 4 as Blank token instead of 0!
+  const vocab = new Map<string, number>([
+    ['س', 0],
+    ['ل', 1],
+    ['ا', 2],
+    ['م', 3],
+  ]);
+  const blankId = 4;
+  const plan = [blankId, 0, 1, 2, 3, blankId];
+  const rawPosLogits = plan.map((id) => {
+    const f = new Float32Array(5).fill(-3.0);
+    f[id] = 7.0; // positive raw logit
+    return f;
+  });
+
+  const res = PersianCtcForcedAligner.alignPersianWordsAndCharacters(
+    rawPosLogits,
+    vocab,
+    [{ id: 'w_partial', text: 'سلامQ' }],
+    0.02,
+    0,
+    blankId,
+  );
+
+  assert.equal(res.words.length, 1);
+  assert.equal(res.words[0].aligned, true);
+  assert.equal(res.words[0].alignmentStatus, 'DEGRADED');
+  assert.deepEqual(res.words[0].oovCharacters, ['Q']);
+  assert.ok(res.words[0].acousticConfidence > 0.5 && res.words[0].acousticConfidence <= 0.99);
+});
+

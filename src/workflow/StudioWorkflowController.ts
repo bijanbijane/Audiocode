@@ -33,6 +33,18 @@ import {
 } from '../runtime/memory/MemoryBudgetManager';
 import { sanitizeExportFilename } from '../security/LocalPrivacyPolicy';
 import { flicksToSeconds } from '../engine/timebase';
+import {
+  AlignmentInvalidationEvent,
+  AlignmentRequestInput,
+  AlignmentResult,
+  HamtaAlignmentEngine,
+} from '../hamta/HamtaAlignmentEngine';
+import {
+  buildStudioTokensFromHamtaResult,
+  mergeShahabAsrTokensWithHamta,
+  reconcileUserEditedTokensPreservingAcousticTiming,
+} from '../hamta/HamtaStudioAdapter';
+import { isGenuineAcousticWordToken } from '../utils/exportProjection';
 
 export type LocalAsrLifecycleState =
   | 'MODEL_NOT_INSTALLED'
@@ -63,6 +75,27 @@ export type ExportArtifactStatus =
   | 'SAVED_OR_DOWNLOADED'
   | 'FAILED';
 
+export type HamtaLifecycleStatus =
+  | 'IDLE'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'DEGRADED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export interface HamtaWorkflowState {
+  readonly status: HamtaLifecycleStatus;
+  readonly backendMode: AlignmentResult['backendMode'] | null;
+  readonly effectiveGranularity: AlignmentResult['effectiveGranularity'] | null;
+  readonly lastResult: AlignmentResult | null;
+  readonly activeTrackId: string | null;
+  readonly progressPct: number | null;
+  readonly message: string;
+  readonly preservedValidTimingWarning: string | null;
+  readonly pendingRealignmentTokenIds: readonly string[];
+  readonly updatedAtMs: number | null;
+}
+
 export interface SourceAudioMetadataSummary {
   readonly sourceAudioId: string;
   readonly sourceAudioHash: string;
@@ -89,7 +122,12 @@ export interface TranscriptSegmentRecord {
   readonly editedText: string;
   readonly normalizedText: string;
   readonly tokenIds: readonly string[];
-  readonly alignmentQuality: 'FORCED_ALIGNED' | 'ASR_TIMESTAMP' | 'ESTIMATED' | 'MISSING';
+  readonly alignmentQuality:
+    | 'FORCED_ALIGNED'
+    | 'ASR_TIMESTAMP'
+    | 'SEGMENT_ANCHORED'
+    | 'ESTIMATED'
+    | 'MISSING';
   readonly alignmentConfidence: number | null;
 }
 
@@ -156,6 +194,22 @@ export interface StudioWorkflowState {
   readonly memoryPressure: MemoryPressureLevel;
   readonly memoryAccountedBytes: number;
   readonly memoryHardLimitBytes: number;
+  readonly hamtaState: HamtaWorkflowState;
+}
+
+function createIdleHamtaState(): HamtaWorkflowState {
+  return {
+    status: 'IDLE',
+    backendMode: null,
+    effectiveGranularity: null,
+    lastResult: null,
+    activeTrackId: null,
+    progressPct: null,
+    message: 'همتا آماده دریافت متن و شواهد آکوستیک است.',
+    preservedValidTimingWarning: null,
+    pendingRealignmentTokenIds: [],
+    updatedAtMs: null,
+  };
 }
 
 /** Groups word tokens into coherent sentence/speaker transcript segments while preserving raw text */
@@ -177,13 +231,29 @@ export function buildTranscriptSegmentsFromTokens(
     const last = bucket[bucket.length - 1];
     const rawText = bucket.map((t) => t.originalText).join(' ');
     const normalizedText = bucket.map((t) => t.displayText).join(' ');
+    const allTimingInvalid = bucket.every((t) => t.timingValid === false);
     const alignSources = new Set(bucket.map((t) => t.alignmentSource));
     let alignmentQuality: TranscriptSegmentRecord['alignmentQuality'] = 'ESTIMATED';
-    if (alignSources.has('ForcedAlignment')) alignmentQuality = 'FORCED_ALIGNED';
-    else if (alignSources.has('ASR')) alignmentQuality = 'ASR_TIMESTAMP';
-    else if (alignSources.size === 0) alignmentQuality = 'MISSING';
+    if (allTimingInvalid && bucket.some((t) => t.alignmentGranularity === 'SEGMENT_LEVEL' || t.alignmentSource === 'SegmentAnchored')) {
+      alignmentQuality = 'SEGMENT_ANCHORED';
+    } else if (allTimingInvalid || alignSources.size === 0) {
+      alignmentQuality = 'MISSING';
+    } else if (alignSources.has('ForcedAlignment')) {
+      alignmentQuality = 'FORCED_ALIGNED';
+    } else if (alignSources.has('ASR')) {
+      alignmentQuality = 'ASR_TIMESTAMP';
+    }
 
-    const confs = bucket.map((t) => t.confidence).filter((c) => Number.isFinite(c));
+    const confs = bucket
+      .filter(
+        (t) =>
+          t.confidenceAvailable !== false &&
+          t.timingValid !== false &&
+          t.alignmentSource !== 'Estimated' &&
+          t.alignmentSource !== 'SegmentAnchored',
+      )
+      .map((t) => t.confidence)
+      .filter((c) => Number.isFinite(c) && c > 0);
     const avgConf =
       confs.length > 0
         ? Number((confs.reduce((a, b) => a + b, 0) / confs.length).toFixed(3))
@@ -303,7 +373,14 @@ export function exportTranscriptContent(params: {
   }
 
   if (params.format === 'srt') {
-    const blocks = params.version.segments.map(
+    const validTimedSegments = params.version.segments.filter(
+      (s) =>
+        s.alignmentQuality !== 'MISSING' &&
+        Number.isFinite(s.startSec) &&
+        Number.isFinite(s.endSec) &&
+        s.endSec > s.startSec,
+    );
+    const blocks = validTimedSegments.map(
       (s, idx) =>
         `${idx + 1}\n${formatSrtTimestamp(s.startSec)} --> ${formatSrtTimestamp(s.endSec)}\n${pickText(s)}\n`,
     );
@@ -324,7 +401,11 @@ export function exportTranscriptContent(params: {
         kind: params.version.kind,
         layer: params.layer,
         createdAtMs: params.version.createdAtMs,
-        segments: params.version.segments,
+        segments: params.version.segments.map((s) => ({
+          ...s,
+          timingReliable:
+            s.alignmentQuality === 'FORCED_ALIGNED' || s.alignmentQuality === 'ASR_TIMESTAMP',
+        })),
       },
       null,
       2,
@@ -397,11 +478,14 @@ export class StudioWorkflowController {
   private readonly budget: MemoryBudgetManager;
   private readonly renderEngine: AudioRenderEngine;
   private readonly projectStore: LocalProjectIndexStore | null;
+  private readonly hamtaEngine: HamtaAlignmentEngine;
   private readonly listeners = new Set<(next: StudioWorkflowState) => void>();
 
   private activeEventAbort: AbortController | null = null;
   private activeRenderAbort: AbortController | null = null;
   private activeAsrAbort: AbortController | null = null;
+  private activeHamtaAbort: AbortController | null = null;
+  private hamtaRequestSeq = 0;
   private activeRenderArtifact: RenderOutputArtifact | null = null;
   private pauseRenderRequested = false;
   private disposed = false;
@@ -410,6 +494,7 @@ export class StudioWorkflowController {
     readonly memoryBudgetManager?: MemoryBudgetManager;
     readonly renderEngine?: AudioRenderEngine;
     readonly projectStore?: LocalProjectIndexStore | null;
+    readonly hamtaEngine?: HamtaAlignmentEngine;
     readonly initialLocale?: WorkflowLocale;
     readonly initialTheme?: 'dark' | 'light';
   }) {
@@ -417,6 +502,7 @@ export class StudioWorkflowController {
     this.renderEngine =
       options?.renderEngine ?? new AudioRenderEngine({ memoryBudgetManager: this.budget });
     this.projectStore = options?.projectStore ?? null;
+    this.hamtaEngine = options?.hamtaEngine ?? new HamtaAlignmentEngine();
 
     const memSnap = this.budget.getSnapshot();
     const recentProjects = this.projectStore?.loadRecent() ?? [];
@@ -457,7 +543,12 @@ export class StudioWorkflowController {
       memoryPressure: memSnap.pressureLevel,
       memoryAccountedBytes: memSnap.accountedBytes,
       memoryHardLimitBytes: memSnap.hardLimitBytes,
+      hamtaState: createIdleHamtaState(),
     };
+  }
+
+  public getHamtaEngine(): HamtaAlignmentEngine {
+    return this.hamtaEngine;
   }
 
   public getState(): StudioWorkflowState {
@@ -612,6 +703,7 @@ export class StudioWorkflowController {
       exportSavedFileName: null,
       exportError: null,
       recentProjects,
+      hamtaState: createIdleHamtaState(),
     });
   }
 
@@ -1196,6 +1288,324 @@ export class StudioWorkflowController {
     });
   }
 
+  public setHamtaProgress(params: {
+    readonly status?: HamtaLifecycleStatus;
+    readonly progressPct?: number | null;
+    readonly message: string;
+    readonly activeTrackId?: string | null;
+  }): void {
+    if (this.disposed) return;
+    this.setState({
+      hamtaState: {
+        ...this.state.hamtaState,
+        status: params.status ?? 'RUNNING',
+        progressPct:
+          typeof params.progressPct === 'number' && Number.isFinite(params.progressPct)
+            ? Math.max(0, Math.min(100, Math.round(params.progressPct)))
+            : this.state.hamtaState.progressPct,
+        message: params.message,
+        activeTrackId:
+          params.activeTrackId !== undefined
+            ? params.activeTrackId
+            : this.state.hamtaState.activeTrackId,
+        updatedAtMs: Date.now(),
+      },
+    });
+  }
+
+  public cancelHamtaAlignment(): void {
+    this.hamtaRequestSeq += 1;
+    if (this.activeHamtaAbort) {
+      this.activeHamtaAbort.abort();
+      this.activeHamtaAbort = null;
+    }
+    if (this.state.hamtaState.status === 'RUNNING') {
+      this.setState({
+        hamtaState: {
+          ...this.state.hamtaState,
+          status: 'CANCELLED',
+          progressPct: null,
+          message: 'فرایند هم‌ترازی همتا (HAMTA) لغو شد.',
+          updatedAtMs: Date.now(),
+        },
+      });
+    }
+  }
+
+  public invalidateHamtaCache(
+    reason: AlignmentInvalidationEvent['reason'] = 'TRANSCRIPT_REVISION_CHANGED',
+    detail?: string,
+  ): AlignmentInvalidationEvent {
+    return this.hamtaEngine.invalidateCache(reason, undefined, detail);
+  }
+
+  public markTokensEditedByUser(params: {
+    readonly previousTokens: readonly PersianWordToken[];
+    readonly updatedTokens: readonly PersianWordToken[];
+    readonly reason?: string;
+  }): {
+    readonly tokens: PersianWordToken[];
+    readonly invalidatedTokenIds: string[];
+    readonly preservedOrthographicIds: string[];
+  } {
+    const reconciled = reconcileUserEditedTokensPreservingAcousticTiming(params);
+    if (reconciled.invalidatedTokenIds.length === 0) {
+      return reconciled;
+    }
+
+    this.invalidateHamtaCache('TRANSCRIPT_REVISION_CHANGED', 'کاربر متن واژه را ویرایش کرد.');
+    const existingPending = new Set(this.state.hamtaState.pendingRealignmentTokenIds);
+    for (const id of reconciled.invalidatedTokenIds) {
+      existingPending.add(id);
+    }
+    this.setState({
+      hamtaState: {
+        ...this.state.hamtaState,
+        pendingRealignmentTokenIds: [...existingPending],
+        message: `${existingPending.size} واژه پس از ویرایش نیازمند هم‌ترازی مجدد با صوت است.`,
+        updatedAtMs: Date.now(),
+      },
+    });
+    return reconciled;
+  }
+
+  public async alignTrackWithHamta(params: {
+    readonly trackId: string;
+    readonly speakerName: string;
+    readonly request: AlignmentRequestInput;
+    readonly previousTrackTokens?: readonly PersianWordToken[];
+    readonly shahabTokens?: readonly PersianWordToken[];
+    readonly allowSegmentNavigationMarkers?: boolean;
+    readonly allowDegradeAcousticToSegmentMarkers?: boolean;
+    readonly abortSignal?: AbortSignal;
+    readonly nowMs?: number;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly cancelled: boolean;
+    readonly preservedPreviousTiming: boolean;
+    readonly tokens: PersianWordToken[];
+    readonly result: AlignmentResult | null;
+    readonly errorMessage?: string;
+  }> {
+    const prevTokens = params.previousTrackTokens ? [...params.previousTrackTokens] : [];
+    if (this.disposed) {
+      return {
+        ok: false,
+        cancelled: true,
+        preservedPreviousTiming: false,
+        tokens: prevTokens,
+        result: null,
+        errorMessage: 'Controller disposed',
+      };
+    }
+
+    this.activeHamtaAbort?.abort();
+    const abortCtrl = new AbortController();
+    this.activeHamtaAbort = abortCtrl;
+    const reqSeq = ++this.hamtaRequestSeq;
+    const gen = this.state.sessionGeneration;
+
+    const onExternalAbort = () => abortCtrl.abort();
+    if (params.abortSignal) {
+      if (params.abortSignal.aborted) {
+        abortCtrl.abort();
+      } else {
+        params.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const nowMs =
+      typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) && params.nowMs >= 0
+        ? Math.trunc(params.nowMs)
+        : Date.now();
+
+    const isCancelledOrStale = (): boolean =>
+      this.disposed ||
+      gen !== this.state.sessionGeneration ||
+      reqSeq !== this.hamtaRequestSeq ||
+      abortCtrl.signal.aborted;
+
+    try {
+      if (isCancelledOrStale()) {
+        return {
+          ok: false,
+          cancelled: true,
+          preservedPreviousTiming: false,
+          tokens: prevTokens,
+          result: null,
+        };
+      }
+
+      this.setState({
+        hamtaState: {
+          ...this.state.hamtaState,
+          status: 'RUNNING',
+          activeTrackId: params.trackId,
+          progressPct: 15,
+          preservedValidTimingWarning: null,
+          message: 'در حال تحلیل شواهد آکوستیک و هم‌ترازی با موتور همتا (HAMTA)...',
+          updatedAtMs: nowMs,
+        },
+      });
+
+      const result = this.hamtaEngine.submitAlignment(params.request);
+
+      if (isCancelledOrStale()) {
+        return {
+          ok: false,
+          cancelled: true,
+          preservedPreviousTiming: false,
+          tokens: prevTokens,
+          result: null,
+        };
+      }
+
+      const previousHasAcoustic = prevTokens.some(isGenuineAcousticWordToken);
+      const isMismatchOrEmpty =
+        result.mismatchSuspected ||
+        (result.coverage.alignedSegmentCount === 0 && result.coverage.alignedWordCount === 0);
+      const isWordOrTokenLevel =
+        result.effectiveGranularity === 'WORD_LEVEL' ||
+        result.effectiveGranularity === 'TOKEN_LEVEL';
+
+      if (isMismatchOrEmpty && !params.shahabTokens?.length) {
+        const reasonText =
+          result.mismatchReasons[0] ??
+          'موتور همتا (HAMTA) فعالیت گفتاری مطابقی در فایل صوتی تشخیص نداد.';
+        const preservedWarning = previousHasAcoustic
+          ? 'زمان‌بندی آکوستیک معتبر قبلی به‌دلیل عدم تطابق یا نبود گفتار دست‌نخورده حفظ شد.'
+          : null;
+        this.setState({
+          hamtaState: {
+            ...this.state.hamtaState,
+            status: 'FAILED',
+            backendMode: result.backendMode,
+            effectiveGranularity: result.effectiveGranularity,
+            lastResult: result,
+            activeTrackId: params.trackId,
+            progressPct: null,
+            preservedValidTimingWarning: preservedWarning,
+            message: reasonText,
+            updatedAtMs: Date.now(),
+          },
+        });
+        return {
+          ok: false,
+          cancelled: false,
+          preservedPreviousTiming: previousHasAcoustic,
+          tokens: prevTokens,
+          result,
+          errorMessage: reasonText,
+        };
+      }
+
+      if (
+        previousHasAcoustic &&
+        !params.shahabTokens?.length &&
+        !params.allowDegradeAcousticToSegmentMarkers &&
+        !isWordOrTokenLevel
+      ) {
+        const preservedWarning =
+          'شواهد واژگانی (CTC/Transducer) در دسترس نبود؛ زمان‌بندی دقیق واژگانی قبلی بدون تنزل به سطح قطعه حفظ شد.';
+        this.setState({
+          hamtaState: {
+            ...this.state.hamtaState,
+            status: 'DEGRADED',
+            backendMode: result.backendMode,
+            effectiveGranularity: result.effectiveGranularity,
+            lastResult: result,
+            activeTrackId: params.trackId,
+            progressPct: 100,
+            preservedValidTimingWarning: preservedWarning,
+            message: preservedWarning,
+            updatedAtMs: Date.now(),
+          },
+        });
+        return {
+          ok: true,
+          cancelled: false,
+          preservedPreviousTiming: true,
+          tokens: prevTokens,
+          result,
+        };
+      }
+
+      const nextTokens =
+        params.shahabTokens && params.shahabTokens.length > 0
+          ? mergeShahabAsrTokensWithHamta({
+              shahabTokens: params.shahabTokens,
+              hamtaResult: result,
+            })
+          : buildStudioTokensFromHamtaResult({
+              hamtaResult: result,
+              trackId: params.trackId,
+              speakerName: params.speakerName,
+              allowSegmentNavigationMarkers: params.allowSegmentNavigationMarkers ?? true,
+            });
+
+      const prevTrackIds = new Set(prevTokens.map((t) => t.id));
+      const remainingPending = this.state.hamtaState.pendingRealignmentTokenIds.filter(
+        (id) => !prevTrackIds.has(id),
+      );
+      const nextStatus: HamtaLifecycleStatus = isWordOrTokenLevel ? 'COMPLETED' : 'DEGRADED';
+
+      this.setState({
+        hamtaState: {
+          ...this.state.hamtaState,
+          status: nextStatus,
+          backendMode: result.backendMode,
+          effectiveGranularity: result.effectiveGranularity,
+          lastResult: result,
+          activeTrackId: params.trackId,
+          progressPct: 100,
+          preservedValidTimingWarning: null,
+          pendingRealignmentTokenIds: remainingPending,
+          message:
+            result.confidenceSummary?.summaryNoticeFa ??
+            (isWordOrTokenLevel
+              ? `هم‌ترازی واژگانی کامل شد (${result.coverage.alignedWordCount} واژه).`
+              : `لنگرگذاری سطح قطعه انجام شد (${result.coverage.alignedSegmentCount} قطعه).`),
+          updatedAtMs: Date.now(),
+        },
+      });
+
+      return {
+        ok: true,
+        cancelled: false,
+        preservedPreviousTiming: false,
+        tokens: nextTokens,
+        result,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!isCancelledOrStale()) {
+        this.setState({
+          hamtaState: {
+            ...this.state.hamtaState,
+            status: 'FAILED',
+            activeTrackId: params.trackId,
+            progressPct: null,
+            message: msg,
+            updatedAtMs: Date.now(),
+          },
+        });
+      }
+      return {
+        ok: false,
+        cancelled: abortCtrl.signal.aborted,
+        preservedPreviousTiming: prevTokens.some(isGenuineAcousticWordToken),
+        tokens: prevTokens,
+        result: null,
+        errorMessage: msg,
+      };
+    } finally {
+      params.abortSignal?.removeEventListener('abort', onExternalAbort);
+      if (this.activeHamtaAbort === abortCtrl) {
+        this.activeHamtaAbort = null;
+      }
+    }
+  }
+
   public cancelAllInFlightOperations(): void {
     this.activeEventAbort?.abort();
     this.activeEventAbort = null;
@@ -1203,6 +1613,9 @@ export class StudioWorkflowController {
     this.activeRenderAbort = null;
     this.activeAsrAbort?.abort();
     this.activeAsrAbort = null;
+    this.hamtaRequestSeq += 1;
+    this.activeHamtaAbort?.abort();
+    this.activeHamtaAbort = null;
     this.pauseRenderRequested = false;
   }
 
@@ -1225,6 +1638,7 @@ export class StudioWorkflowController {
       memoryPressure: memSnap.pressureLevel,
       memoryAccountedBytes: memSnap.accountedBytes,
       memoryHardLimitBytes: memSnap.hardLimitBytes,
+      hamtaState: createIdleHamtaState(),
     };
     this.listeners.clear();
   }

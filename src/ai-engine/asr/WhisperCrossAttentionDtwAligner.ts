@@ -151,55 +151,63 @@ export class WhisperCrossAttentionDtwAligner {
       }
     }
 
-    // 6. Group BPE tokens into full Persian words by leading whitespace
+    // 6. Group BPE / SentencePiece tokens into full Persian words by leading whitespace or U+2581 ('▁')
     const words: RawWordPrediction[] = [];
     let currentWordStr = '';
     let wordStartFrame = validFrames;
     let wordEndFrame = 0;
+    let wordHasGenuineFrames = false;
     let probSum = 0;
     let pieceCount = 0;
     let prevWordEndSec = 0;
 
     const flushWord = () => {
-      const clean = currentWordStr.trim();
-      if (clean.length > 0 && pieceCount > 0) {
+      const clean = currentWordStr.replace(/\u2581/g, ' ').trim();
+      if (
+        clean.length > 0 &&
+        pieceCount > 0 &&
+        wordHasGenuineFrames &&
+        wordEndFrame > wordStartFrame
+      ) {
         const rawStartSec = Math.min(maxAudioSec, wordStartFrame * this.ENCODER_FRAME_DURATION_SEC);
         const startSec = Math.max(prevWordEndSec, rawStartSec);
-        const rawEndSec = Math.min(
-          maxAudioSec,
-          Math.max(wordEndFrame * this.ENCODER_FRAME_DURATION_SEC, startSec + this.ENCODER_FRAME_DURATION_SEC),
-        );
-        const endSec = Math.max(startSec, rawEndSec);
-        prevWordEndSec = endSec;
-        const safeProb = probSum / pieceCount;
-        words.push({
-          word: clean,
-          relativeStartSec: Number(startSec.toFixed(3)),
-          relativeEndSec: Number(endSec.toFixed(3)),
-          probability: Number(
-            (Number.isFinite(safeProb) ? Math.max(0, Math.min(1, safeProb)) : 0).toFixed(3),
-          ),
-        });
+        const rawEndSec = Math.min(maxAudioSec, wordEndFrame * this.ENCODER_FRAME_DURATION_SEC);
+        if (rawEndSec > startSec) {
+          prevWordEndSec = rawEndSec;
+          const safeProb = probSum / pieceCount;
+          words.push({
+            word: clean,
+            relativeStartSec: Number(startSec.toFixed(3)),
+            relativeEndSec: Number(rawEndSec.toFixed(3)),
+            probability: Number(
+              (Number.isFinite(safeProb) ? Math.max(0, Math.min(1, safeProb)) : 0).toFixed(3),
+            ),
+          });
+        }
       }
       currentWordStr = '';
       wordStartFrame = validFrames;
       wordEndFrame = 0;
+      wordHasGenuineFrames = false;
       probSum = 0;
       pieceCount = 0;
     };
 
     for (let i = 0; i < N; i++) {
       const piece = tokens[i].decodedUtf8Piece;
-      if (/^\s/.test(piece) && currentWordStr.trim().length > 0) {
+      const startsNewWord = /^\s/.test(piece) || piece.startsWith('\u2581');
+      if (startsNewWord && currentWordStr.replace(/\u2581/g, ' ').trim().length > 0) {
         flushWord();
       }
 
-      const sF = tokenStartFrame[i] < validFrames ? tokenStartFrame[i] : Math.min(validFrames - 1, Math.round(prevWordEndSec / this.ENCODER_FRAME_DURATION_SEC));
-      const eF = tokenEndFrame[i] > sF ? tokenEndFrame[i] : Math.min(validFrames, sF + 1);
-
+      const hasTokenFrames =
+        tokenStartFrame[i] < validFrames && tokenEndFrame[i] > tokenStartFrame[i];
       currentWordStr += piece;
-      if (sF < wordStartFrame) wordStartFrame = sF;
-      if (eF > wordEndFrame) wordEndFrame = eF;
+      if (hasTokenFrames) {
+        wordHasGenuineFrames = true;
+        if (tokenStartFrame[i] < wordStartFrame) wordStartFrame = tokenStartFrame[i];
+        if (tokenEndFrame[i] > wordEndFrame) wordEndFrame = tokenEndFrame[i];
+      }
       probSum += Number.isFinite(tokens[i].probability) ? tokens[i].probability : 0;
       pieceCount++;
     }

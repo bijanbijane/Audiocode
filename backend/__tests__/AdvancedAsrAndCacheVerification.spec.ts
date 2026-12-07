@@ -228,4 +228,83 @@ describe('Section 124: Advanced Persian ASR Core & Backend Cache Verification Su
     expect(alignedTokens[2].timingValid).toBe(true);
     expect(alignedTokens[2].range.end).toBeGreaterThan(alignedTokens[2].range.start);
   });
+
+  it('6. WhisperPlusCtcTwoStageAligner preserves missing tokens on unalignable segments, enforces cross-segment monotonicity, and supports MEL_AUDIO_SIGNAL', async () => {
+    const charVocab = new Map<string, number>([
+      ['<blk>', 0],
+      ['س', 1],
+      ['ل', 2],
+      ['ا', 3],
+      ['م', 4],
+    ]);
+
+    const observedFeedKeys: string[][] = [];
+    const mockOrt: OrtRuntimeProvider = {
+      createTensor: (type, data, dims) => ({ type, data, dims }) as OrtTensorLike,
+      createSession: async (): Promise<OrtSessionLike> => ({
+        run: async (feeds) => {
+          observedFeedKeys.push(Object.keys(feeds));
+          const T = 35;
+          const V = 5;
+          const logits = new Float32Array(T * V).fill(-10);
+          // Emit 'س ل ا م' at frames 20..23 (0.40s..0.48s into slice) so it lands cleanly inside the segment
+          const seq = new Array<number>(T).fill(0);
+          seq[20] = 1;
+          seq[21] = 2;
+          seq[22] = 3;
+          seq[23] = 4;
+          for (let t = 0; t < T; t++) {
+            logits[t * V + seq[t]] = 6.0;
+          }
+          return {
+            logprobs: { type: 'float32', dims: [1, T, V], data: logits },
+          };
+        },
+      }),
+    };
+
+    const aligner = new WhisperPlusCtcTwoStageAligner(mockOrt, charVocab, 0.02, {
+      inputKind: 'MEL_AUDIO_SIGNAL',
+    });
+    await aligner.loadCtcAlignerModel('ctc_mel', ['cpu']);
+
+    const tokens = await aligner.reAlignWhisperSegments(new Float32Array(32000), [
+      {
+        segmentId: 'seg_bad',
+        startSec: Number.NaN,
+        endSec: 0.2,
+        rawTextFa: 'حذف',
+        avgConfidence: 0.9,
+      },
+      {
+        segmentId: 'seg_ok_1',
+        startSec: 0.2,
+        endSec: 0.6,
+        rawTextFa: 'سلام',
+        avgConfidence: 0.9,
+      },
+      {
+        segmentId: 'seg_ok_2',
+        startSec: 0.45,
+        endSec: 0.9,
+        rawTextFa: 'سلام',
+        avgConfidence: 0.9,
+      },
+    ]);
+
+    // No silent segment drops: 3 tokens preserved in order
+    expect(tokens).toHaveLength(3);
+    expect(tokens[0].displayText).toBe('حذف');
+    expect(tokens[0].timingValid).toBe(false);
+    expect(tokens[0].alignmentPrecision).toBe('missing');
+
+    // Cross-segment monotonic cursor: seg_ok_2 must not start before seg_ok_1 ends
+    expect(tokens[1].timingValid).toBe(true);
+    expect(tokens[2].timingValid).toBe(true);
+    expect(tokens[2].range.start).toBeGreaterThanOrEqual(tokens[1].range.end);
+
+    // MEL_AUDIO_SIGNAL tensor names verified
+    expect(observedFeedKeys.length).toBeGreaterThan(0);
+    expect(observedFeedKeys[0]).toEqual(['audio_signal', 'length']);
+  });
 });

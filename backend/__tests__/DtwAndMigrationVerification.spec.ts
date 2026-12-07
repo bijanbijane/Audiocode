@@ -43,6 +43,50 @@ describe('Whisper Cross-Attention DTW, Idempotent SQL Migrations & Cron Daemon S
     expect(words[1].relativeEndSec).toBeLessThanOrEqual(2.02);
   });
 
+  it('1b. WhisperCrossAttentionDtwAligner supports SentencePiece ▁ word boundaries and refuses to fabricate 20ms for zero-frame tokens', () => {
+    const tokens: WhisperTokenWithLogProb[] = [
+      { tokenId: 10, decodedUtf8Piece: '\u2581کتاب', probability: 0.92 },
+      { tokenId: 11, decodedUtf8Piece: 'هایم', probability: 0.88 },
+      { tokenId: 12, decodedUtf8Piece: '\u2581زیبا', probability: 0.9 },
+    ];
+    const totalEncFrames = 100;
+    const head1 = new Float32Array(tokens.length * totalEncFrames).fill(0.001);
+    for (let f = 5; f < 25; f++) head1[0 * totalEncFrames + f] = 0.85;
+    for (let f = 25; f < 40; f++) head1[1 * totalEncFrames + f] = 0.85;
+    for (let f = 50; f < 80; f++) head1[2 * totalEncFrames + f] = 0.85;
+
+    const words = WhisperCrossAttentionDtwAligner.alignTokensAndGroupWords({
+      tokens,
+      crossAttentionHeads: [head1],
+      totalEncoderFramesPerRow: totalEncFrames,
+      actualAudioSamples16k: 16000 * 2,
+      medianFilterWidth: 3,
+    });
+
+    expect(words.map((w) => w.word)).toEqual(['کتابهایم', 'زیبا']);
+    expect(words[0].relativeEndSec).toBeLessThanOrEqual(words[1].relativeStartSec + 0.05);
+
+    // When validFrames is smaller than token count (or all heads are empty zeros with N > validFrames so some tokens receive 0 frames),
+    // zero-frame trailing tokens must not be given a fake 20ms window
+    const starvedTokens: WhisperTokenWithLogProb[] = Array.from({ length: 10 }, (_, idx) => ({
+      tokenId: idx + 1,
+      decodedUtf8Piece: `\u2581کلمه${idx + 1}`,
+      probability: 0.9,
+    }));
+    const tinyHead = new Float32Array(starvedTokens.length * 100).fill(0.1);
+    const tinyWords = WhisperCrossAttentionDtwAligner.alignTokensAndGroupWords({
+      tokens: starvedTokens,
+      crossAttentionHeads: [tinyHead],
+      totalEncoderFramesPerRow: 100,
+      actualAudioSamples16k: 640, // only 2 encoder frames for 10 words!
+      medianFilterWidth: 1,
+    });
+    expect(tinyWords.length).toBeLessThanOrEqual(2);
+    for (const w of tinyWords) {
+      expect(w.relativeEndSec).toBeLessThanOrEqual(0.041);
+    }
+  });
+
   it('2. DatabaseMigrationRunner applies pending SQL files once on one pinned connection and rejects tampered applied SQL checksums', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'paudio_mig_'));
     const mig1Path = path.join(tmpDir, '001_init.sql');

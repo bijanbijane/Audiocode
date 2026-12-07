@@ -251,7 +251,8 @@ export interface AlignedWordItem {
   normalizedToken: string;
   startSec: number | null;
   endSec: number | null;
-  alignmentStatus: 'ALIGNED' | 'UNALIGNED';
+  alignmentStatus: 'ALIGNED' | 'APPROXIMATE' | 'UNALIGNED';
+  timingPrecision?: 'WORD_CTC' | 'APPROXIMATE_ENVELOPE' | 'UNALIGNED';
   confidence: number | null;
   speakerId?: string;
   sourceTranscriptVersion: number;
@@ -265,6 +266,7 @@ export interface AlignmentResultPayload {
   sourceTranscriptArtifactId: string;
   sourceTranscriptVersion: number;
   alignedCount: number;
+  approximateCount?: number;
   unalignedCount: number;
   words: AlignedWordItem[];
   provenance: { modelId: string; modelVersion: string; algorithm: 'CTC_VITERBI_OR_ENERGY_SNAP' };

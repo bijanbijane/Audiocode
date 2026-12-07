@@ -89,6 +89,91 @@ describe('Speaker Turn Alignment, Enterprise API Quota & Watchdog Supervisor Sui
     expect(turns[1].turnDisplayTextFa).toBe('ممنونم');
   });
 
+  it('1b. SpeakerTurnBoundaryWordAligner refuses to snap timingValid=false tokens and merges short flanked interruptions', () => {
+    const tokens = [
+      PersianTextNormalizer.createToken({
+        tokenId: 't1',
+        trackId: 'trk1',
+        originalText: 'سلام',
+        startFlicks: 0,
+        endFlicks: TimeMath.secondsToFlicks(0.4),
+        confidence: 0.95,
+        timingValid: true,
+      }),
+      PersianTextNormalizer.createToken({
+        tokenId: 't2',
+        trackId: 'trk1',
+        originalText: 'آره',
+        startFlicks: TimeMath.secondsToFlicks(0.45),
+        endFlicks: TimeMath.secondsToFlicks(0.6), // 150ms interruption
+        confidence: 0.92,
+        timingValid: true,
+      }),
+      PersianTextNormalizer.createToken({
+        tokenId: 't3',
+        trackId: 'trk1',
+        originalText: 'خوبم',
+        startFlicks: TimeMath.secondsToFlicks(0.65),
+        endFlicks: TimeMath.secondsToFlicks(1.1),
+        confidence: 0.95,
+        timingValid: true,
+      }),
+      PersianTextNormalizer.createToken({
+        tokenId: 't4',
+        trackId: 'trk1',
+        originalText: 'نامشخص',
+        startFlicks: 0,
+        endFlicks: 0,
+        confidence: 0,
+        timingValid: false,
+      }),
+    ];
+
+    const diarizationSegments: SpeakerTimelineSegment[] = [
+      {
+        segmentId: 's1',
+        trackId: 'trk1',
+        speakerId: 'SPEAKER_1',
+        classification: 'PRIMARY_SPEECH',
+        range: { start: 0, end: TimeMath.secondsToFlicks(0.42) },
+        confidence: 0.95,
+        manuallyVerifiedByUser: false,
+      },
+      {
+        segmentId: 's2',
+        trackId: 'trk1',
+        speakerId: 'SPEAKER_2',
+        classification: 'PRIMARY_SPEECH',
+        range: { start: TimeMath.secondsToFlicks(0.43), end: TimeMath.secondsToFlicks(0.62) },
+        confidence: 0.9,
+        manuallyVerifiedByUser: false,
+      },
+      {
+        segmentId: 's3',
+        trackId: 'trk1',
+        speakerId: 'SPEAKER_1',
+        classification: 'PRIMARY_SPEECH',
+        range: { start: TimeMath.secondsToFlicks(0.63), end: TimeMath.secondsToFlicks(1.2) },
+        confidence: 0.95,
+        manuallyVerifiedByUser: false,
+      },
+    ];
+
+    const res = SpeakerTurnBoundaryWordAligner.alignTokensToSpeakerTurns(
+      tokens,
+      diarizationSegments,
+      { mergeShortInterruptionsUnderMs: 250 },
+    );
+
+    const invalidTok = res.attributedTokens.find((t) => t.tokenId === 't4');
+    expect(invalidTok?.assignedSpeakerId).toBe('UNKNOWN_SPEAKER');
+    expect(invalidTok?.attributionConfidence).toBe(0);
+
+    // The 150ms interruption by SPEAKER_2 flanked by SPEAKER_1 must merge into SPEAKER_1's turn
+    expect(res.turns[0].speakerId).toBe('SPEAKER_1');
+    expect(res.turns[0].tokens.map((t) => t.tokenId)).toEqual(['t1', 't2', 't3']);
+  });
+
   it('2. EnterpriseApiKeyAndQuotaManager hashes keys with SHA-256, checks scopes, and enforces atomic PostgreSQL quota', async () => {
     let storedHash = '';
     let usedSec = 0;

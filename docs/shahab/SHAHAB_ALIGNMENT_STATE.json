@@ -1,10 +1,11 @@
 {
-  "missionId": "SHAHAB-025",
-  "generatedAtUtc": "2026-11-21T20:53:23.309Z",
-  "contractVersion": "1.0.0",
+  "missionId": "SHAHAB-025 / HAMTA-REFACTOR",
+  "generatedAtUtc": "2026-12-06T00:00:00.000Z",
+  "contractVersion": "2.0.0",
   "capabilities": {
-    "contractVersion": "1.0.0",
-    "inspectedAtUtc": "2026-11-21T20:53:23.310Z",
+    "engineId": "HAMTA",
+    "contractVersion": "2.0.0",
+    "inspectedAtUtc": "2026-12-06T00:00:00.000Z",
     "activeAsrModelId": "ramin-mahmoodi/persian-zipformer-asr",
     "activeAsrModelRevision": "0408facbcf3f670121def48e0802c395c225d150",
     "activeAsrArchitecture": "zipformer2 pruned_transducer_stateless7 (RNN-T, 1024 BPE)",
@@ -115,9 +116,9 @@
     ],
     "limitations": [
       "Active SHAHAB ASR model is an RNN-T transducer (40ms frame stride); emission frames are decoder emission times, not exact acoustic phoneme boundaries.",
-      "No standalone Persian CTC/phoneme forced-alignment ONNX checkpoint is bundled in models/persian-ctc-aligner/; SEPARATE_ALIGNER_REQUIRED for production phoneme-exact word timing.",
-      "No human-annotated Persian word-boundary ground-truth dataset is bundled in the workspace; real-world Persian word-boundary MAE remains NOT_MEASURED until gold annotations are ingested.",
-      "When only PCM audio + transcript are supplied without CTC log-probs or transducer emission frames, SHAHAB-025 anchors real speech segments via acoustic VAD and leaves internal words honestly TIMING_UNAVAILABLE (never fabricating proportional splits)."
+      "No standalone Persian CTC/phoneme forced-alignment ONNX checkpoint is bundled on disk; SEPARATE_ALIGNER_REQUIRED for production phoneme-exact word timing by HAMTA.",
+      "No human-annotated Persian word-boundary ground-truth dataset is bundled in datasets/phase02/dataset_summary_v2.json (PERSIAN_WORD_ALIGNMENT_GOLD: 0); real-world Persian word-boundary MAE remains NOT_MEASURED until gold annotations are ingested.",
+      "When only PCM audio + transcript are supplied without CTC log-probs or transducer emission frames, HAMTA anchors real speech segments via acoustic VAD and leaves internal words honestly TIMING_UNAVAILABLE / SegmentAnchored (never fabricating proportional splits or Praat word tiers)."
     ],
     "recommendedNextStep": "Acquire a permissively licensed Persian/multilingual CTC acoustic model (e.g. Wav2Vec2-CTC / MMS-FA ONNX) and evaluate boundary MAE/P95 against a human-annotated Persian forced-alignment corpus."
   },

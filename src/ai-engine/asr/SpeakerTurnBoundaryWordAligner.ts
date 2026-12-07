@@ -61,28 +61,41 @@ export class SpeakerTurnBoundaryWordAligner {
       .sort((a, b) => a.range.start - b.range.start);
 
     const attributedTokens: SpeakerAttributedToken[] = tokens.map((tok) => {
-      const rawStart = Number.isFinite(tok.range.start) ? tok.range.start : 0;
-      const rawEnd = Number.isFinite(tok.range.end) ? Math.max(rawStart, tok.range.end) : rawStart;
+      if (
+        tok.timingValid === false ||
+        !Number.isFinite(tok.range.start) ||
+        !Number.isFinite(tok.range.end) ||
+        tok.range.end <= tok.range.start
+      ) {
+        return {
+          ...tok,
+          assignedSpeakerId: 'UNKNOWN_SPEAKER',
+          attributionConfidence: 0,
+          isOverlappingSpeech: false,
+          competingSpeakerIds: [],
+        };
+      }
+
+      const rawStart = tok.range.start;
+      const rawEnd = tok.range.end;
       const tokDur = Math.max(1, rawEnd - rawStart);
       const overlapBySpeaker = new Map<SpeakerId, number>();
       let explicitlyMarkedOverlap = false;
 
-      if (tok.timingValid !== false && rawEnd > rawStart) {
-        for (const seg of validSpeechSegments) {
-          if (seg.range.end <= rawStart) continue;
-          if (seg.range.start >= rawEnd) break;
+      for (const seg of validSpeechSegments) {
+        if (seg.range.end <= rawStart) continue;
+        if (seg.range.start >= rawEnd) break;
 
-          const overlap =
-            Math.min(rawEnd, seg.range.end) -
-            Math.max(rawStart, seg.range.start);
-          if (overlap > 0) {
-            overlapBySpeaker.set(
-              seg.speakerId,
-              (overlapBySpeaker.get(seg.speakerId) ?? 0) + overlap,
-            );
-            if (seg.classification === 'OVERLAPPING_SPEECH') {
-              explicitlyMarkedOverlap = true;
-            }
+        const overlap =
+          Math.min(rawEnd, seg.range.end) -
+          Math.max(rawStart, seg.range.start);
+        if (overlap > 0) {
+          overlapBySpeaker.set(
+            seg.speakerId,
+            (overlapBySpeaker.get(seg.speakerId) ?? 0) + overlap,
+          );
+          if (seg.classification === 'OVERLAPPING_SPEECH') {
+            explicitlyMarkedOverlap = true;
           }
         }
       }
@@ -109,15 +122,15 @@ export class SpeakerTurnBoundaryWordAligner {
         };
       }
 
-      // If no direct overlap exists, snap to the nearest valid speech segment within maxNearestSegmentSnapMs
+      // If no direct overlap exists on a valid-timed token, snap within maxNearestSegmentSnapMs
       let nearestSpeaker: SpeakerId = 'UNKNOWN_SPEAKER';
       let minDist = maxSnapFlicks + 1;
 
       for (const seg of validSpeechSegments) {
         const dist =
-          tok.range.end <= seg.range.start
-            ? seg.range.start - tok.range.end
-            : tok.range.start - seg.range.end;
+          rawEnd <= seg.range.start
+            ? seg.range.start - rawEnd
+            : rawStart - seg.range.end;
         if (dist >= 0 && dist < minDist) {
           minDist = dist;
           nearestSpeaker = seg.speakerId;
@@ -141,6 +154,8 @@ export class SpeakerTurnBoundaryWordAligner {
       const next = attributedTokens[i + 1];
 
       if (
+        curr.timingValid !== false &&
+        prev.assignedSpeakerId !== 'UNKNOWN_SPEAKER' &&
         prev.assignedSpeakerId === next.assignedSpeakerId &&
         curr.assignedSpeakerId !== prev.assignedSpeakerId &&
         !curr.isOverlappingSpeech &&
@@ -155,39 +170,80 @@ export class SpeakerTurnBoundaryWordAligner {
     }
 
     // 3. Aggregate contiguous same-speaker tokens into discrete SpeakerTurns
-    const turns: AlignedSpeakerTurn[] = [];
-    let currentTurnTokens: SpeakerAttributedToken[] = [];
+    const buildTurns = (items: readonly SpeakerAttributedToken[]): AlignedSpeakerTurn[] => {
+      const built: AlignedSpeakerTurn[] = [];
+      let currentTurnTokens: SpeakerAttributedToken[] = [];
 
-    const flushTurn = () => {
-      if (currentTurnTokens.length === 0) return;
-      const speakerId = currentTurnTokens[0].assignedSpeakerId;
-      turns.push({
-        turnIndex: turns.length,
-        speakerId,
-        range: {
-          start: currentTurnTokens[0].range.start,
-          end: currentTurnTokens[currentTurnTokens.length - 1].range.end,
-        },
-        tokens: currentTurnTokens,
-        turnDisplayTextFa: currentTurnTokens.map((t) => t.displayText).join(' '),
-        containsOverlappingSpeech: currentTurnTokens.some(
-          (t) => t.isOverlappingSpeech,
-        ),
-      });
-      currentTurnTokens = [];
+      const flushTurn = () => {
+        if (currentTurnTokens.length === 0) return;
+        const speakerId = currentTurnTokens[0].assignedSpeakerId;
+        built.push({
+          turnIndex: built.length,
+          speakerId,
+          range: {
+            start: currentTurnTokens[0].range.start,
+            end: currentTurnTokens[currentTurnTokens.length - 1].range.end,
+          },
+          tokens: currentTurnTokens,
+          turnDisplayTextFa: currentTurnTokens.map((t) => t.displayText).join(' '),
+          containsOverlappingSpeech: currentTurnTokens.some(
+            (t) => t.isOverlappingSpeech,
+          ),
+        });
+        currentTurnTokens = [];
+      };
+
+      for (const tok of items) {
+        if (
+          currentTurnTokens.length > 0 &&
+          currentTurnTokens[0].assignedSpeakerId !== tok.assignedSpeakerId
+        ) {
+          flushTurn();
+        }
+        currentTurnTokens.push(tok);
+      }
+      flushTurn();
+      return built;
     };
 
-    for (const tok of attributedTokens) {
-      if (
-        currentTurnTokens.length > 0 &&
-        currentTurnTokens[0].assignedSpeakerId !== tok.assignedSpeakerId
-      ) {
-        flushTurn();
+    const mergeUnderMs = options?.mergeShortInterruptionsUnderMs;
+    if (typeof mergeUnderMs === 'number' && Number.isFinite(mergeUnderMs) && mergeUnderMs > 0) {
+      const minInterruptionFlicks = TimeMath.secondsToFlicks(mergeUnderMs / 1000);
+      let mergedAny = true;
+      while (mergedAny) {
+        mergedAny = false;
+        const rawTurns = buildTurns(attributedTokens);
+        for (let tIdx = 1; tIdx < rawTurns.length - 1; tIdx++) {
+          const prevTurn = rawTurns[tIdx - 1];
+          const midTurn = rawTurns[tIdx];
+          const nextTurn = rawTurns[tIdx + 1];
+          const midDur = Math.max(0, midTurn.range.end - midTurn.range.start);
+          const allTokensValid = midTurn.tokens.every((t) => t.timingValid !== false);
+          if (
+            allTokensValid &&
+            prevTurn.speakerId !== 'UNKNOWN_SPEAKER' &&
+            prevTurn.speakerId === nextTurn.speakerId &&
+            midTurn.speakerId !== prevTurn.speakerId &&
+            !midTurn.containsOverlappingSpeech &&
+            midDur < minInterruptionFlicks
+          ) {
+            const targetIds = new Set(midTurn.tokens.map((t) => t.tokenId));
+            for (let k = 0; k < attributedTokens.length; k++) {
+              if (targetIds.has(attributedTokens[k].tokenId)) {
+                attributedTokens[k] = {
+                  ...attributedTokens[k],
+                  assignedSpeakerId: prevTurn.speakerId,
+                };
+              }
+            }
+            mergedAny = true;
+            break;
+          }
+        }
       }
-      currentTurnTokens.push(tok);
     }
-    flushTurn();
 
+    const turns = buildTurns(attributedTokens);
     return { attributedTokens, turns };
   }
 }

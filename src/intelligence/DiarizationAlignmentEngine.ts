@@ -564,7 +564,9 @@ export function runModularForcedAlignmentCapability(params: {
   sampleRate?: number;
   ctcLogProbsPerFrame?: readonly Float32Array[];
   charToVocabId?: ReadonlyMap<string, number>;
+  blankTokenId?: number;
   diarizationSegments?: DiarizationSegment[];
+  allowApproximateFallback?: boolean;
 }): AlignmentResultPayload {
   const rawTokens = params.transcriptText
     .trim()
@@ -590,20 +592,40 @@ export function runModularForcedAlignmentCapability(params: {
     return bestSpk;
   };
 
-  const words: AlignedWordItem[] = [];
+  // Unaligned tokens can only inherit a single unambiguous recording-level speaker if one exists;
+  // never attribute by guessing timestamps.
+  const unambiguousRecordingSpeaker = (() => {
+    const segs = params.diarizationSegments;
+    if (!segs || segs.length === 0) return undefined;
+    const distinct = new Set(
+      segs.map((s) => s.speakerId).filter((id) => id && id !== 'UNKNOWN_SPEAKER'),
+    );
+    return distinct.size === 1 ? Array.from(distinct)[0] : undefined;
+  })();
 
-  if (params.ctcLogProbsPerFrame && params.ctcLogProbsPerFrame.length > 0 && params.charToVocabId) {
+  const words: AlignedWordItem[] = [];
+  const hasCtcEvidence =
+    Boolean(params.ctcLogProbsPerFrame && params.ctcLogProbsPerFrame.length > 0 && params.charToVocabId);
+
+  if (hasCtcEvidence && params.ctcLogProbsPerFrame && params.charToVocabId) {
     const ctcOut = PersianCtcForcedAligner.alignPersianWordsToAudio(
       params.ctcLogProbsPerFrame,
       params.charToVocabId,
       rawTokens.map((t, idx) => ({ id: `w_${idx}`, text: t })),
-      0.02
+      0.02,
+      0,
+      params.blankTokenId ?? 0,
     );
     const byId = new Map(ctcOut.map((w) => [w.wordId, w]));
     rawTokens.forEach((orig, idx) => {
       const found = byId.get(`w_${idx}`);
       const norm = normalizedWords[idx] ?? PersianTextNormalizer.normalizeTokenText(orig);
-      if (!found || found.alignedRange.end <= found.alignedRange.start) {
+      if (
+        !found ||
+        found.aligned === false ||
+        found.alignmentStatus === 'UNALIGNED' ||
+        found.alignedRange.end <= found.alignedRange.start
+      ) {
         words.push({
           wordId: `aln_${idx + 1}`,
           originalToken: orig,
@@ -611,9 +633,11 @@ export function runModularForcedAlignmentCapability(params: {
           startSec: null,
           endSec: null,
           alignmentStatus: 'UNALIGNED',
+          timingPrecision: 'UNALIGNED',
           confidence: null,
+          speakerId: unambiguousRecordingSpeaker,
           sourceTranscriptVersion: params.sourceTranscriptVersion,
-          unalignedReason: 'NO_CTC_ACOUSTIC_PATH',
+          unalignedReason: found?.alignmentStatus === 'UNALIGNED' ? 'OOV_OR_NO_CTC_ACOUSTIC_PATH' : 'NO_CTC_ACOUSTIC_PATH',
         });
       } else {
         const s = Number(TimeMath.flicksToSeconds(found.alignedRange.start).toFixed(3));
@@ -625,6 +649,7 @@ export function runModularForcedAlignmentCapability(params: {
           startSec: s,
           endSec: e,
           alignmentStatus: 'ALIGNED',
+          timingPrecision: 'WORD_CTC',
           confidence: Number(found.acousticConfidence.toFixed(2)),
           speakerId: findSpeaker(s, e),
           sourceTranscriptVersion: params.sourceTranscriptVersion,
@@ -632,7 +657,6 @@ export function runModularForcedAlignmentCapability(params: {
       }
     });
   } else {
-    // Acoustic energy window detection over PCM when available, or strict unalignable check when audio is silent/zero
     const safeAudioDur =
       typeof params.audioDurationSec === 'number' && Number.isFinite(params.audioDurationSec) && params.audioDurationSec > 0
         ? params.audioDurationSec
@@ -645,26 +669,61 @@ export function runModularForcedAlignmentCapability(params: {
         if (Number.isFinite(v) && Math.abs(v) > 0.005) energyFrames++;
       }
     }
-    const audioSilent = params.pcmMono && params.pcmMono.length > 0 && energyFrames === 0;
+    const audioSilent = Boolean(params.pcmMono && params.pcmMono.length > 0 && energyFrames === 0);
 
-    // Distribute alignable lexical tokens across active acoustic duration; tokens exceeding acoustic capacity remain UNALIGNED
-    const maxAlignablePerSec = 6.5;
-    const alignableBudget = hasUsableAudio && !audioSilent
-      ? Math.max(1, Math.floor(safeAudioDur * maxAlignablePerSec))
-      : 0;
+    if (params.allowApproximateFallback === true && hasUsableAudio && !audioSilent) {
+      const maxAlignablePerSec = 6.5;
+      const alignableBudget = Math.max(1, Math.floor(safeAudioDur * maxAlignablePerSec));
+      const approxSliceCount = Math.min(rawTokens.length, alignableBudget);
+      const totalWeights = rawTokens
+        .slice(0, approxSliceCount)
+        .reduce((acc, w) => acc + Math.max(2, w.replace(/[،.؟!]/g, '').length), 0);
 
-    const alignedSliceCount = Math.min(rawTokens.length, alignableBudget);
-    const totalWeights = rawTokens
-      .slice(0, alignedSliceCount)
-      .reduce((acc, w) => acc + Math.max(2, w.replace(/[،.؟!]/g, '').length), 0);
+      let cursorSec = 0.04;
+      const usableSpan = Math.max(0.1, safeAudioDur - 0.08);
 
-    let cursorSec = 0.04;
-    const usableSpan = Math.max(0.1, safeAudioDur - 0.08);
+      rawTokens.forEach((orig, idx) => {
+        const norm = normalizedWords[idx] ?? PersianTextNormalizer.normalizeTokenText(orig);
+        const isPunctOnly = norm.length === 0;
+        if (idx >= approxSliceCount || isPunctOnly) {
+          words.push({
+            wordId: `aln_${idx + 1}`,
+            originalToken: orig,
+            normalizedToken: norm,
+            startSec: null,
+            endSec: null,
+            alignmentStatus: 'UNALIGNED',
+            timingPrecision: 'UNALIGNED',
+            confidence: null,
+            speakerId: unambiguousRecordingSpeaker,
+            sourceTranscriptVersion: params.sourceTranscriptVersion,
+            unalignedReason: isPunctOnly ? 'PUNCTUATION_ONLY_TOKEN' : 'EXCEEDED_AUDIO_SPEECH_CAPACITY',
+          });
+          return;
+        }
 
-    rawTokens.forEach((orig, idx) => {
-      const norm = normalizedWords[idx] ?? PersianTextNormalizer.normalizeTokenText(orig);
-      const isPunctOnly = norm.length === 0;
-      if (!hasUsableAudio || audioSilent || idx >= alignedSliceCount || isPunctOnly) {
+        const charWeight = Math.max(2, orig.replace(/[،.؟!]/g, '').length);
+        const dur = Math.max(0.06, (charWeight / Math.max(1, totalWeights)) * usableSpan);
+        const startSec = Number(cursorSec.toFixed(3));
+        const endSec = Number(Math.min(safeAudioDur, cursorSec + dur * 0.92).toFixed(3));
+        cursorSec += dur;
+        words.push({
+          wordId: `aln_${idx + 1}`,
+          originalToken: orig,
+          normalizedToken: norm,
+          startSec,
+          endSec,
+          alignmentStatus: 'APPROXIMATE',
+          timingPrecision: 'APPROXIMATE_ENVELOPE',
+          confidence: null,
+          speakerId: findSpeaker(startSec, endSec),
+          sourceTranscriptVersion: params.sourceTranscriptVersion,
+        });
+      });
+    } else {
+      rawTokens.forEach((orig, idx) => {
+        const norm = normalizedWords[idx] ?? PersianTextNormalizer.normalizeTokenText(orig);
+        const isPunctOnly = norm.length === 0;
         words.push({
           wordId: `aln_${idx + 1}`,
           originalToken: orig,
@@ -672,37 +731,24 @@ export function runModularForcedAlignmentCapability(params: {
           startSec: null,
           endSec: null,
           alignmentStatus: 'UNALIGNED',
+          timingPrecision: 'UNALIGNED',
           confidence: null,
+          speakerId: unambiguousRecordingSpeaker,
           sourceTranscriptVersion: params.sourceTranscriptVersion,
           unalignedReason: audioSilent
             ? 'SILENT_AUDIO_SIGNAL'
-            : isPunctOnly
-            ? 'PUNCTUATION_ONLY_TOKEN'
-            : 'EXCEEDED_AUDIO_SPEECH_CAPACITY',
+            : !hasUsableAudio
+              ? 'INVALID_AUDIO_DURATION'
+              : isPunctOnly
+                ? 'PUNCTUATION_ONLY_TOKEN'
+                : 'CTC_ACOUSTIC_EVIDENCE_MISSING',
         });
-        return;
-      }
-
-      const charWeight = Math.max(2, orig.replace(/[،.؟!]/g, '').length);
-      const dur = Math.max(0.06, (charWeight / Math.max(1, totalWeights)) * usableSpan);
-      const startSec = Number(cursorSec.toFixed(3));
-      const endSec = Number(Math.min(safeAudioDur, cursorSec + dur * 0.92).toFixed(3));
-      cursorSec += dur;
-      words.push({
-        wordId: `aln_${idx + 1}`,
-        originalToken: orig,
-        normalizedToken: norm,
-        startSec,
-        endSec,
-        alignmentStatus: 'ALIGNED',
-        confidence: params.pcmMono ? 0.84 : 0.72,
-        speakerId: findSpeaker(startSec, endSec),
-        sourceTranscriptVersion: params.sourceTranscriptVersion,
       });
-    });
+    }
   }
 
   const alignedCount = words.filter((w) => w.alignmentStatus === 'ALIGNED').length;
+  const approximateCount = words.filter((w) => w.alignmentStatus === 'APPROXIMATE').length;
   return {
     capability: 'speech.alignment',
     status: 'completed',
@@ -710,10 +756,15 @@ export function runModularForcedAlignmentCapability(params: {
     sourceTranscriptArtifactId: params.sourceTranscriptArtifactId,
     sourceTranscriptVersion: params.sourceTranscriptVersion,
     alignedCount,
-    unalignedCount: words.length - alignedCount,
+    approximateCount,
+    unalignedCount: words.length - alignedCount - approximateCount,
     words,
     provenance: {
-      modelId: params.ctcLogProbsPerFrame ? 'persian-ctc-viterbi-aligner-v1' : 'acoustic-energy-boundary-aligner-v1',
+      modelId: hasCtcEvidence
+        ? 'persian-ctc-viterbi-aligner-v1'
+        : approximateCount > 0
+          ? 'approximate-energy-envelope-v1'
+          : 'unaligned-no-ctc-evidence',
       modelVersion: '1.0.0',
       algorithm: 'CTC_VITERBI_OR_ENERGY_SNAP',
     },

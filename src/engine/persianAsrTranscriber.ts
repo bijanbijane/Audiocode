@@ -841,6 +841,26 @@ export function shiftTokensAndRecommendationsByOffset(params: {
   };
 }
 
+function mapTokenPrecision(
+  tok: PersianWordToken,
+): TimedPersianToken['alignmentPrecision'] {
+  if (tok.alignmentPrecision === 'segment_anchored') return 'segment_only';
+  if (
+    tok.alignmentPrecision === 'ctc_frame_aligned' ||
+    tok.alignmentPrecision === 'forced_aligned' ||
+    tok.alignmentPrecision === 'model_timestamps' ||
+    tok.alignmentPrecision === 'distributed_segment' ||
+    tok.alignmentPrecision === 'missing'
+  ) {
+    return tok.alignmentPrecision;
+  }
+  return tok.alignmentSource === 'SegmentAnchored'
+    ? 'segment_only'
+    : tok.alignmentSource === 'Estimated'
+      ? 'distributed_segment'
+      : 'model_timestamps';
+}
+
 function toTimedPersianTokens(tokens: readonly PersianWordToken[]): TimedPersianToken[] {
   return tokens.map((tok) => {
     const startFlicks = tok.range?.startFlicks ?? 0;
@@ -856,7 +876,10 @@ function toTimedPersianTokens(tokens: readonly PersianWordToken[]): TimedPersian
         end: endFlicks as Flicks,
       },
       confidence: tok.confidence,
-      isFillerOrDisfluency: Boolean(tok.isDisfluency),
+      isDisfluency: Boolean(tok.isDisfluency),
+      hasTrailingEzafeRisk: Boolean(tok.hasTrailingEzafeRisk),
+      alignmentPrecision: mapTokenPrecision(tok),
+      timingValid: tok.timingValid,
     };
   });
 }
@@ -1110,13 +1133,76 @@ function formatSubtitleTime(sec: number, separator: ',' | '.'): string {
   return `${pad2(hours)}:${pad2(mins)}:${pad2(secs)}${separator}${pad3(millis)}`;
 }
 
+function validateTokenTimestampsForExport(tokens: readonly PersianWordToken[]): void {
+  for (const tok of tokens) {
+    const startFlicks = tok.range?.startFlicks;
+    const endFlicks = tok.range?.endFlicks;
+    if (
+      !Number.isFinite(startFlicks) ||
+      !Number.isFinite(endFlicks) ||
+      startFlicks < 0 ||
+      endFlicks < startFlicks
+    ) {
+      throw new Error(`INVALID_EXPORT_TIMESTAMPS:${tok.id}`);
+    }
+  }
+}
+
+function isTokenAcousticallyWordTimed(tok: PersianWordToken): boolean {
+  if (tok.timingValid === false) return false;
+  if (tok.alignmentSource === 'Estimated' || tok.alignmentSource === 'SegmentAnchored') {
+    return false;
+  }
+  if (
+    tok.alignmentGranularity === 'SEGMENT_LEVEL' ||
+    tok.alignmentGranularity === 'TIMING_UNAVAILABLE'
+  ) {
+    return false;
+  }
+  if (
+    tok.alignmentPrecision === 'missing' ||
+    tok.alignmentPrecision === 'segment_anchored' ||
+    tok.alignmentPrecision === 'distributed_segment'
+  ) {
+    return false;
+  }
+  return tok.range.endFlicks > tok.range.startFlicks;
+}
+
+export interface SubtitleExportValidationOptions {
+  readonly allowApproximateSubtitles?: boolean;
+}
+
 /**
  * Groups synchronized PersianWordTokens into readable subtitle cues (up to 6 words or 3.8s per cue)
  * and exports standard SRT format synchronized with the edited audio timeline.
  */
-export function exportTranscriptToSrt(tokens: readonly PersianWordToken[]): string {
+export function exportTranscriptToSrt(
+  tokens: readonly PersianWordToken[],
+  options?: SubtitleExportValidationOptions,
+): string {
   const activeTokens = tokens.filter((t) => !t.isCrosstalkSuppressed);
   if (activeTokens.length === 0) return '';
+  validateTokenTimestampsForExport(activeTokens);
+
+  const acousticTimedTokens = activeTokens.filter(isTokenAcousticallyWordTimed);
+  const hasApproximateTokens = activeTokens.some(
+    (t) => !isTokenAcousticallyWordTimed(t),
+  );
+  const usableTokens = options?.allowApproximateSubtitles
+    ? activeTokens.filter(
+        (t) =>
+          t.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
+          t.alignmentPrecision !== 'missing' &&
+          t.range.endFlicks > t.range.startFlicks,
+      )
+    : !hasApproximateTokens && acousticTimedTokens.length > 0
+      ? acousticTimedTokens
+      : [];
+
+  if (usableTokens.length === 0) {
+    throw new Error('SUBTITLE_REQUIRES_TIMED_TOKENS_OR_EXPLICIT_CONFIRMATION');
+  }
 
   const cues: { startSec: number; endSec: number; speaker: string; text: string }[] = [];
   let batch: PersianWordToken[] = [];
@@ -1134,7 +1220,7 @@ export function exportTranscriptToSrt(tokens: readonly PersianWordToken[]): stri
     batch = [];
   };
 
-  for (const tok of activeTokens) {
+  for (const tok of usableTokens) {
     if (batch.length === 0) {
       batch.push(tok);
       continue;
@@ -1168,8 +1254,11 @@ export function exportTranscriptToSrt(tokens: readonly PersianWordToken[]): stri
 /**
  * Exports synchronized Persian transcript to WebVTT format.
  */
-export function exportTranscriptToVtt(tokens: readonly PersianWordToken[]): string {
-  const srt = exportTranscriptToSrt(tokens);
+export function exportTranscriptToVtt(
+  tokens: readonly PersianWordToken[],
+  options?: SubtitleExportValidationOptions,
+): string {
+  const srt = exportTranscriptToSrt(tokens, options);
   if (!srt) return 'WEBVTT\n\n';
   const vttBody = srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
   return `WEBVTT\n\n${vttBody}\n`;
@@ -1184,12 +1273,29 @@ export function exportTranscriptToPraatTextGrid(
   totalDurationSec: number,
 ): string {
   const activeTokens = tokens.filter((t) => !t.isCrosstalkSuppressed);
-  const timed = toTimedPersianTokens(activeTokens);
-  const disfluencyIssues = PersianDisfluencyEngine.analyzeTranscript(timed, 420, 880);
+  validateTokenTimestampsForExport(activeTokens);
+  const acousticWordTokens = activeTokens.filter(isTokenAcousticallyWordTimed);
+  if (acousticWordTokens.length === 0) {
+    throw new Error('PRAAT_TEXTGRID_REQUIRES_ACOUSTIC_WORD_ALIGNMENT');
+  }
+  const timedAll = toTimedPersianTokens(activeTokens);
+  const timedAcoustic = toTimedPersianTokens(acousticWordTokens);
+  const alignmentStatusByTokenId: Record<string, string> = {};
+  for (const tok of activeTokens) {
+    alignmentStatusByTokenId[tok.id] =
+      tok.alignmentStatus ??
+      (isTokenAcousticallyWordTimed(tok)
+        ? 'ALIGNED'
+        : tok.alignmentSource === 'SegmentAnchored'
+          ? 'SEGMENT_ONLY'
+          : 'UNALIGNED');
+  }
+  const disfluencyIssues = PersianDisfluencyEngine.analyzeTranscript(timedAcoustic, 420, 880);
   return PraatTextGridAndLinguisticExporter.exportToPraatTextGrid({
     totalAudioDurationSec: Math.max(0.5, totalDurationSec),
-    tokens: timed,
+    tokens: timedAll,
     disfluencyIssues,
+    alignmentStatusByTokenId,
   });
 }
 

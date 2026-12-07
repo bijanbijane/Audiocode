@@ -94,6 +94,7 @@ export class PersianCtcForcedAligner {
     words: readonly { id: string; text: string }[],
     frameDurationSec = 0.02,
     chunkStartOffsetFlicks: Flicks = 0,
+    blankTokenId = PersianCtcForcedAligner.BLANK_TOKEN_ID,
   ): ForcedAlignedWord[] {
     return this.alignPersianWordsAndCharacters(
       logProbsPerFrame,
@@ -101,7 +102,59 @@ export class PersianCtcForcedAligner {
       words,
       frameDurationSec,
       chunkStartOffsetFlicks,
+      blankTokenId,
     ).words;
+  }
+
+  /**
+   * Normalizes a single CTC frame vector into valid log-probabilities `[-30, 0]`,
+   * applying numerically stable log-softmax if positive unnormalized logits (> 0.001) are detected,
+   * while mapping non-finite entries to NEG_INF without throwing or inventing probability 1.0.
+   */
+  private static normalizeFrameToLogProbs(
+    frame: Float32Array | undefined,
+    negInf: number,
+  ): Float32Array {
+    if (!frame || frame.length === 0) {
+      return new Float32Array(0);
+    }
+    let hasPositiveLogits = false;
+    let maxFinite = -Infinity;
+    for (let i = 0; i < frame.length; i++) {
+      const v = frame[i];
+      if (Number.isFinite(v)) {
+        if (v > 0.001) hasPositiveLogits = true;
+        if (v > maxFinite) maxFinite = v;
+      }
+    }
+
+    const out = new Float32Array(frame.length);
+    if (!Number.isFinite(maxFinite)) {
+      out.fill(negInf);
+      return out;
+    }
+
+    if (hasPositiveLogits) {
+      let sumExp = 0;
+      for (let i = 0; i < frame.length; i++) {
+        const v = frame[i];
+        if (Number.isFinite(v)) {
+          sumExp += Math.exp(v - maxFinite);
+        }
+      }
+      const logZ = maxFinite + Math.log(Math.max(sumExp, 1e-12));
+      for (let i = 0; i < frame.length; i++) {
+        const v = frame[i];
+        out[i] = Number.isFinite(v) ? Math.max(negInf, Math.min(0, v - logZ)) : negInf;
+      }
+      return out;
+    }
+
+    for (let i = 0; i < frame.length; i++) {
+      const v = frame[i];
+      out[i] = Number.isFinite(v) ? Math.max(negInf, Math.min(0, v)) : negInf;
+    }
+    return out;
   }
 
   /**
@@ -114,6 +167,7 @@ export class PersianCtcForcedAligner {
     words: readonly { id: string; text: string }[],
     frameDurationSec = 0.02,
     chunkStartOffsetFlicks: Flicks = 0,
+    blankTokenId = PersianCtcForcedAligner.BLANK_TOKEN_ID,
   ): ForcedAlignmentResult {
     const numFrames = logProbsPerFrame.length;
     if (
@@ -131,6 +185,10 @@ export class PersianCtcForcedAligner {
     }
     const safeOffsetFlicks: Flicks =
       Number.isFinite(chunkStartOffsetFlicks) ? Math.round(chunkStartOffsetFlicks) : 0;
+    const resolvedBlankId =
+      Number.isInteger(blankTokenId) && blankTokenId >= 0
+        ? blankTokenId
+        : this.BLANK_TOKEN_ID;
 
     // 1. Flatten characters while preserving original surface text & tracking OOV / ZWNJ handling
     const flatChars: { char: string; vocabId: number; wordIndex: number }[] = [];
@@ -143,7 +201,7 @@ export class PersianCtcForcedAligner {
         if (IGNORED_ALIGNMENT_CHARS.has(ch) || DIACRITIC_RE.test(ch) || /\s/.test(ch)) {
           continue;
         }
-        const vocabId = lookupVocabIdForPersianChar(ch, charToVocabId, this.BLANK_TOKEN_ID);
+        const vocabId = lookupVocabIdForPersianChar(ch, charToVocabId, resolvedBlankId);
         if (vocabId !== undefined) {
           flatChars.push({ char: ch, vocabId, wordIndex: wIdx });
           wordMappedCount[wIdx]++;
@@ -177,14 +235,17 @@ export class PersianCtcForcedAligner {
     const stateVocabIds = new Int32Array(numStates);
     for (let s = 0; s < numStates; s++) {
       stateVocabIds[s] =
-        s % 2 === 0 ? this.BLANK_TOKEN_ID : flatChars[(s - 1) >> 1].vocabId;
+        s % 2 === 0 ? resolvedBlankId : flatChars[(s - 1) >> 1].vocabId;
     }
 
     const NEG_INF = -1e30;
+    const normalizedFrames: Float32Array[] = logProbsPerFrame.map((frame) =>
+      this.normalizeFrameToLogProbs(frame, NEG_INF),
+    );
     const readSafeLogProb = (frameProbs: Float32Array | undefined, vocabId: number): number => {
       if (!frameProbs || vocabId < 0 || vocabId >= frameProbs.length) return NEG_INF;
       const v = frameProbs[vocabId];
-      return Number.isFinite(v) ? Math.max(NEG_INF, Math.min(0, v)) : NEG_INF;
+      return Number.isFinite(v) ? v : NEG_INF;
     };
 
     let prevScore = new Float64Array(numStates).fill(NEG_INF);
@@ -192,15 +253,15 @@ export class PersianCtcForcedAligner {
     const backPointers = new Int32Array(numFrames * numStates);
 
     // Frame t = 0: only initial Blank (s=0) or first character (s=1) are legal CTC entry states
-    prevScore[0] = readSafeLogProb(logProbsPerFrame[0], stateVocabIds[0]);
+    prevScore[0] = readSafeLogProb(normalizedFrames[0], stateVocabIds[0]);
     if (numStates > 1) {
-      prevScore[1] = readSafeLogProb(logProbsPerFrame[0], stateVocabIds[1]);
+      prevScore[1] = readSafeLogProb(normalizedFrames[0], stateVocabIds[1]);
     }
 
     // 3. Forward Viterbi Trellis Pass
     for (let t = 1; t < numFrames; t++) {
       currScore.fill(NEG_INF);
-      const frameProbs = logProbsPerFrame[t];
+      const frameProbs = normalizedFrames[t];
       const rowOffset = t * numStates;
 
       for (let s = 0; s < numStates; s++) {
@@ -279,9 +340,12 @@ export class PersianCtcForcedAligner {
       if (s % 2 === 1) {
         const charIdx = (s - 1) >> 1;
         const wIdx = flatChars[charIdx].wordIndex;
-        const rawLogP = logProbsPerFrame[t]?.[stateVocabIds[s]];
-        const hasFiniteLogP = Number.isFinite(rawLogP) && (rawLogP as number) > NEG_INF / 2;
-        const prob = hasFiniteLogP ? Math.exp(Math.max(-20, Math.min(0, rawLogP as number))) : 0;
+        const vocabId = stateVocabIds[s];
+        const normLogP = vocabId >= 0 && vocabId < normalizedFrames[t].length
+          ? normalizedFrames[t][vocabId]
+          : NEG_INF;
+        const hasFiniteLogP = Number.isFinite(normLogP) && normLogP > NEG_INF / 2;
+        const prob = hasFiniteLogP ? Math.exp(Math.max(-20, Math.min(0, normLogP))) : 0;
 
         if (t < charStartFrame[charIdx]) charStartFrame[charIdx] = t;
         if (t + 1 > charEndFrame[charIdx]) charEndFrame[charIdx] = t + 1;

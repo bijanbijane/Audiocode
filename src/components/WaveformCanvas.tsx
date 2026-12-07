@@ -17,11 +17,13 @@ import {
 import {
   AudioAsset,
   FlickRange,
+  PersianWordToken,
   RecommendationActionMode,
   SmartRecommendation,
   Track,
 } from '../contracts/v1_2';
 import { selectPeakLevel } from '../engine/peakPyramid';
+import { isGenuineAcousticWordToken } from '../utils/exportProjection';
 import { flicksToSeconds, formatTimecode, secondsToFlicks } from '../engine/timebase';
 import type { WaveformSelectionState } from './AuditionTransportBar';
 import { readCanvasThemePalette, type CanvasThemePalette } from '../utils/canvasThemePalette';
@@ -49,6 +51,7 @@ interface WaveformCanvasProps {
   tracks: Track[];
   assets: Record<string, AudioAsset>;
   pcmSources?: Record<string, Float32Array>;
+  tokens?: readonly PersianWordToken[];
   recommendations: SmartRecommendation[];
   selectedRecId: string | null;
   playheadSec: number;
@@ -90,6 +93,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   tracks,
   assets,
   pcmSources,
+  tokens = [],
   recommendations,
   selectedRecId,
   playheadSec,
@@ -724,6 +728,90 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           ctx.fillRect(sx1 - 2, top + 2, 4, trackHeight - 4);
         }
       }
+
+      // 3b. HAMTA Word / Segment Alignment Strip Overlay along bottom edge of track lane
+      if (!isCompactMobileWaveform && trackHeight >= 54 && tokens.length > 0) {
+        const stripH = 11;
+        const stripY = top + trackHeight - stripH - 1;
+        const viewEndSec = viewStartSec + visibleSec;
+        for (const tok of tokens) {
+          if (tok.trackId !== track.id) continue;
+          const wStartSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
+          const wEndSec = flicksToSeconds(tok.range?.endFlicks ?? 0);
+          if (wEndSec < viewStartSec || wStartSec > viewEndSec) continue;
+
+          const wx0 = Math.max(CANVAS_PAD_X, secToX(wStartSec));
+          const wx1 = Math.min(width - CANVAS_PAD_X, secToX(Math.max(wStartSec, wEndSec)));
+          const segW = wx1 - wx0;
+
+          const isErrorOrNeedsRealign =
+            tok.alignmentStatus === 'ALIGNMENT_FAILED' ||
+            tok.alignmentStatus === 'TRANSCRIPT_MISMATCH_SUSPECTED' ||
+            tok.alignmentStatus === 'OUT_OF_AUDIO_RANGE' ||
+            tok.alignmentProvenance === 'USER_EDITED_NEEDS_REALIGNMENT';
+
+          if (isErrorOrNeedsRealign || (tok.timingValid === false && wEndSec <= wStartSec)) {
+            ctx.fillStyle = colorWithAlpha(palette.danger, 0.9);
+            ctx.fillRect(Math.max(CANVAS_PAD_X, wx0 - 1), stripY, 2.5, stripH);
+            continue;
+          }
+
+          if (segW < 1) continue;
+
+          if (isGenuineAcousticWordToken(tok)) {
+            const isUnderPlayhead = playheadSec >= wStartSec && playheadSec <= wEndSec;
+            ctx.fillStyle = colorWithAlpha(
+              palette.waveStroke,
+              isUnderPlayhead ? 0.36 : 0.16,
+            );
+            ctx.fillRect(wx0, stripY, segW, stripH);
+            ctx.strokeStyle = colorWithAlpha(
+              palette.waveStroke,
+              isUnderPlayhead ? 0.95 : 0.45,
+            );
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(Math.floor(wx0) + 0.5, stripY + 1);
+            ctx.lineTo(Math.floor(wx0) + 0.5, stripY + stripH - 1);
+            ctx.stroke();
+
+            if (segW >= 28 && tok.displayText) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(wx0 + 2, stripY, segW - 4, stripH);
+              ctx.clip();
+              ctx.fillStyle = colorWithAlpha(palette.waveText, isUnderPlayhead ? 0.98 : 0.8);
+              ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+              ctx.textAlign = 'center';
+              ctx.fillText(tok.displayText, wx0 + segW / 2, stripY + stripH - 2);
+              ctx.restore();
+            }
+          } else if (
+            tok.alignmentSource === 'SegmentAnchored' ||
+            tok.alignmentGranularity === 'SEGMENT_LEVEL'
+          ) {
+            ctx.save();
+            ctx.strokeStyle = colorWithAlpha(palette.warning, 0.7);
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([3, 2]);
+            ctx.beginPath();
+            ctx.moveTo(wx0, stripY + stripH - 2);
+            ctx.lineTo(wx1, stripY + stripH - 2);
+            ctx.stroke();
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.strokeStyle = colorWithAlpha(palette.warning, 0.45);
+            ctx.lineWidth = 1;
+            ctx.setLineDash([1.5, 2.5]);
+            ctx.beginPath();
+            ctx.moveTo(wx0, stripY + stripH - 2);
+            ctx.lineTo(wx1, stripY + stripH - 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
     });
 
     // 3c. Markers Overlay in Dedicated Marker Lane (collision-free from audio peaks)
@@ -842,6 +930,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     tracks,
     assets,
     pcmSources,
+    tokens,
     totalClipsCount,
     recommendations,
     selectedRecId,

@@ -206,6 +206,17 @@ export const AlignmentDiagnosticsPanel: React.FC<AlignmentDiagnosticsPanelProps>
         </div>
       )}
 
+      {result.strategyDecision?.downgradedFrom && (
+        <div
+          data-testid="hamta-strategy-downgrade"
+          className="rounded border border-[var(--avp-warning)]/35 bg-[var(--avp-warning-soft)]/50 px-2.5 py-1 text-[10px] text-[var(--avp-text-secondary)]"
+        >
+          {isFa
+            ? `تنزل مسیر از ${formatBackendLabel(result.strategyDecision.downgradedFrom, true)}: ${result.strategyDecision.selectionReasons[0] ?? 'شواهد آکوستیک ناکافی'}`
+            : `Downgraded from ${formatBackendLabel(result.strategyDecision.downgradedFrom, false)}: ${result.strategyDecision.selectionReasons[0] ?? 'Insufficient acoustic evidence'}`}
+        </div>
+      )}
+
       {!compact && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--avp-text-muted)] tabular-nums">
           <span>
@@ -223,6 +234,13 @@ export const AlignmentDiagnosticsPanel: React.FC<AlignmentDiagnosticsPanelProps>
               ? `واژگان نامطمئن/ناهم‌تراز: ${uncertainWords.length}`
               : `Uncertain/Unaligned: ${uncertainWords.length}`}
           </span>
+          {Array.isArray(result.pauses) && result.pauses.length > 0 && (
+            <span>
+              {isFa
+                ? `مکث/سکوت بین واژگان: ${result.pauses.length}`
+                : `Pause Spans: ${result.pauses.length}`}
+            </span>
+          )}
           {result.segments.length > 0 && result.segments[0].acousticRange && onSeekSec && (
             <button
               type="button"

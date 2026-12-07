@@ -436,4 +436,220 @@ test('TranscriptTransformationEngine.revertCandidateById returns all restoredTok
   assert.equal(reverted.document.tokens[1].readableText, 'روم');
 });
 
+test('StudioWorkflowController.alignTrackWithHamta preserves valid previous acoustic word timings when re-alignment fails or downgrades to segment-only', async () => {
+  const ctrl = new StudioWorkflowController();
+  const sr = 16_000;
+  const speechPcm = new Float32Array(sr * 2);
+  for (let i = 3200; i < 25600; i++) {
+    speechPcm[i] = 0.3 * Math.sin((2 * Math.PI * 220 * i) / sr);
+  }
+  const silentPcm = new Float32Array(sr * 2);
+
+  ctrl.openProject({
+    projectId: 'proj_hamta_preserve',
+    projectName: 'HAMTA Preserve Test',
+    sourceAudio: {
+      sourceAudioId: 'src_h_1',
+      sourceAudioHash: 'hash_h_1',
+      fileName: 'speech.wav',
+      format: 'wav',
+      sampleRate: 16000,
+      channelCount: 1,
+      bitDepth: 32,
+      totalSamples: speechPcm.length,
+      durationSec: 2,
+      fileSizeBytes: speechPcm.byteLength,
+      importStatus: 'VALIDATED',
+      isDemoFixture: false,
+    },
+  });
+
+  const vocab = new Map<string, number>([['س', 1], ['ل', 2], ['ا', 3], ['م', 4]]);
+  const frames = [0, 1, 2, 3, 4, 0, 0].map((id) => {
+    const row = new Float32Array(5).fill(-8);
+    row[id] = -0.05;
+    return row;
+  });
+
+  const firstRun = await ctrl.alignTrackWithHamta({
+    trackId: 'track-1',
+    speakerName: 'سارا',
+    previousTrackTokens: [],
+    request: {
+      audioId: 'src_h_1',
+      audioSamples: speechPcm,
+      sampleRateHz: 16000,
+      transcriptText: 'سلام',
+      transcriptRevisionId: 'rev_1',
+      transcriptLayer: 'INDEPENDENT_SCRIPT',
+      ctcEvidence: {
+        logProbsPerFrame: frames,
+        frameStrideSec: 0.02,
+        blankId: 0,
+        charToVocabId: vocab,
+        modelId: 'test-ctc',
+        modelRevision: '1.0',
+      },
+    },
+  });
+
+  assert.equal(firstRun.ok, true);
+  assert.equal(firstRun.tokens.length, 1);
+  assert.equal(firstRun.tokens[0].timingValid, true);
+  assert.equal(ctrl.getState().hamtaState.status, 'COMPLETED');
+
+  // Re-run without CTC on valid acoustic tokens -> degrades gracefully and PRESERVES existing acoustic timing
+  const downgradedRun = await ctrl.alignTrackWithHamta({
+    trackId: 'track-1',
+    speakerName: 'سارا',
+    previousTrackTokens: firstRun.tokens,
+    request: {
+      audioId: 'src_h_1',
+      audioSamples: speechPcm,
+      sampleRateHz: 16000,
+      transcriptText: 'سلام',
+      transcriptRevisionId: 'rev_2',
+      transcriptLayer: 'USER_CORRECTED',
+    },
+  });
+  assert.equal(downgradedRun.preservedPreviousTiming, true);
+  assert.equal(downgradedRun.tokens[0].timingValid, true);
+  assert.equal(ctrl.getState().hamtaState.status, 'DEGRADED');
+  assert.ok(ctrl.getState().hamtaState.preservedValidTimingWarning);
+
+  // Re-run on silent audio -> fails and STILL preserves previous valid acoustic timing
+  const failedRun = await ctrl.alignTrackWithHamta({
+    trackId: 'track-1',
+    speakerName: 'سارا',
+    previousTrackTokens: firstRun.tokens,
+    request: {
+      audioId: 'src_h_silent',
+      audioSamples: silentPcm,
+      sampleRateHz: 16000,
+      transcriptText: 'متن نامطابق',
+      transcriptRevisionId: 'rev_3',
+      transcriptLayer: 'USER_CORRECTED',
+    },
+  });
+  assert.equal(failedRun.ok, false);
+  assert.equal(failedRun.preservedPreviousTiming, true);
+  assert.equal(failedRun.tokens[0].timingValid, true);
+  assert.equal(ctrl.getState().hamtaState.status, 'FAILED');
+});
+
+test('StudioWorkflowController.markTokensEditedByUser flags pending realignment & cancelHamtaAlignment cancels in-flight signal', async () => {
+  const ctrl = new StudioWorkflowController();
+  ctrl.openProject({
+    projectId: 'proj_edit_cancel',
+    projectName: 'Edit & Cancel Test',
+    sourceAudio: null,
+  });
+
+  const prevToks = [
+    {
+      id: 'tok-1',
+      trackId: 'track-1',
+      speakerName: 'گوینده',
+      originalText: 'سلام',
+      normalizedText: 'سلام',
+      displayText: 'سلام',
+      range: { startFlicks: 10_000, endFlicks: 50_000 },
+      confidence: 0.9,
+      timingValid: true,
+      alignmentSource: 'ForcedAlignment' as const,
+      alignmentGranularity: 'WORD_LEVEL' as const,
+    },
+  ];
+  ctrl.markTokensEditedByUser({
+    previousTokens: prevToks,
+    updatedTokens: [{ ...prevToks[0], displayText: 'درود' }],
+  });
+  assert.deepEqual(ctrl.getState().hamtaState.pendingRealignmentTokenIds, ['tok-1']);
+
+  const ac = new AbortController();
+  ac.abort();
+  const cancelledRes = await ctrl.alignTrackWithHamta({
+    trackId: 'track-1',
+    speakerName: 'گوینده',
+    previousTrackTokens: [],
+    abortSignal: ac.signal,
+    request: {
+      audioId: 'a1',
+      audioSamples: new Float32Array(16000),
+      sampleRateHz: 16000,
+      transcriptText: 'سلام',
+      transcriptRevisionId: 'r1',
+      transcriptLayer: 'INDEPENDENT_SCRIPT',
+    },
+  });
+  assert.equal(cancelledRes.cancelled, true);
+
+  ctrl.setHamtaProgress({
+    status: 'RUNNING',
+    progressPct: 35,
+    activeTrackId: 'track-1',
+    message: 'در حال استخراج...',
+  });
+  ctrl.cancelHamtaAlignment();
+  assert.equal(ctrl.getState().hamtaState.status, 'CANCELLED');
+});
+
+test('exportTranscriptContent skips MISSING/zero-span segments in SRT and exposes timingReliable in JSON', () => {
+  const version: TranscriptVersionRecord = {
+    versionId: 'tr_v_honest',
+    versionNumber: 1,
+    kind: 'USER_CORRECTED',
+    createdAtMs: 1_700_000_000_000,
+    changeSummary: 'honest export check',
+    segments: [
+      {
+        segmentId: 'seg_ok',
+        trackId: 't1',
+        speakerLabel: 'میزبان',
+        startSec: 0.5,
+        endSec: 1.5,
+        rawText: 'سلام',
+        editedText: 'سلام',
+        normalizedText: 'سلام',
+        tokenIds: ['tok-1'],
+        alignmentQuality: 'FORCED_ALIGNED',
+        alignmentConfidence: 0.95,
+      },
+      {
+        segmentId: 'seg_missing',
+        trackId: 't1',
+        speakerLabel: 'میزبان',
+        startSec: 2.0,
+        endSec: 2.0,
+        rawText: 'ناهمتراز',
+        editedText: 'ناهمتراز',
+        normalizedText: 'ناهمتراز',
+        tokenIds: ['tok-2'],
+        alignmentQuality: 'MISSING',
+        alignmentConfidence: null,
+      },
+    ],
+  };
+
+  const srt = exportTranscriptContent({
+    version,
+    layer: 'user_corrected',
+    format: 'srt',
+    projectName: 'honest-test',
+  });
+  assert.ok(srt.content.includes('سلام'));
+  assert.ok(!srt.content.includes('ناهمتراز'), 'Missing-timing zero-span segment must be omitted from SRT');
+
+  const json = exportTranscriptContent({
+    version,
+    layer: 'user_corrected',
+    format: 'json',
+    projectName: 'honest-test',
+  });
+  const parsed = JSON.parse(json.content);
+  assert.equal(parsed.segments[0].timingReliable, true);
+  assert.equal(parsed.segments[1].timingReliable, false);
+});
+
+
 

@@ -41,7 +41,9 @@ import {
   sanitizeExportFileName,
 } from '../utils/formatters';
 import {
+  assessTranscriptTokensForExport,
   extractApprovedCutsFromSnapshot,
+  isGenuineAcousticWordToken,
   projectTokensAndDurationForApprovedCuts,
 } from '../utils/exportProjection';
 
@@ -128,15 +130,51 @@ function formatSrtTimestamp(sec: number): string {
   )},${String(ms).padStart(3, '0')}`;
 }
 
-function buildSrtSubtitles(tokens: PersianWordToken[]): string {
+function buildSrtSubtitles(
+  tokens: readonly PersianWordToken[],
+  options?: { allowApproximateSubtitles?: boolean },
+): string {
   const active = tokens.filter((t) => !t.isCrosstalkSuppressed);
   if (active.length === 0) return '';
+
+  for (const tok of active) {
+    if (
+      !Number.isFinite(tok.range?.startFlicks) ||
+      !Number.isFinite(tok.range?.endFlicks) ||
+      tok.range.startFlicks < 0 ||
+      tok.range.endFlicks < tok.range.startFlicks
+    ) {
+      throw new Error(`INVALID_EXPORT_TIMESTAMPS:${tok.id}`);
+    }
+  }
+
+  const acousticTokens = active.filter(
+    (t) => isGenuineAcousticWordToken(t) && t.range.endFlicks > t.range.startFlicks,
+  );
+  const hasApproximateTokens = active.some(
+    (t) => !isGenuineAcousticWordToken(t),
+  );
+  const usableTokens = options?.allowApproximateSubtitles
+    ? active.filter(
+        (t) =>
+          t.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
+          t.alignmentPrecision !== 'missing' &&
+          t.range.endFlicks > t.range.startFlicks,
+      )
+    : !hasApproximateTokens && acousticTokens.length > 0
+      ? acousticTokens
+      : [];
+
+  if (usableTokens.length === 0) {
+    throw new Error('SUBTITLE_REQUIRES_TIMED_TOKENS_OR_EXPLICIT_CONFIRMATION');
+  }
+
   const blocks: string[] = [];
   const chunkSize = 8;
   let cueIndex = 1;
 
-  for (let i = 0; i < active.length; i += chunkSize) {
-    const slice = active.slice(i, i + chunkSize);
+  for (let i = 0; i < usableTokens.length; i += chunkSize) {
+    const slice = usableTokens.slice(i, i + chunkSize);
     const startSec = flicksToSeconds(slice[0].range.startFlicks);
     const endSec = Math.max(
       flicksToSeconds(slice[slice.length - 1].range.endFlicks),
@@ -299,6 +337,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
 
   const [customFileName, setCustomFileName] = useState<string>(sanitizedDefaultName);
   const [exportedArtifactNotice, setExportedArtifactNotice] = useState<string | null>(null);
+  const [confirmApproximateSubtitles, setConfirmApproximateSubtitles] = useState<boolean>(false);
   const titleHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
@@ -374,6 +413,17 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     [tokens, totalDurationSec, approvedCuts],
   );
 
+  const exportAssessment = useMemo(
+    () => assessTranscriptTokensForExport(projectedExport.tokens, projectedExport.durationSec),
+    [projectedExport.tokens, projectedExport.durationSec],
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmApproximateSubtitles(false);
+    }
+  }, [isOpen]);
+
   const handleExportCleanText = () => {
     const text = buildCleanTranscriptText(projectedExport.tokens, isFa);
     const fileName = `${cleanBaseName || 'transcript'}.txt`;
@@ -390,39 +440,110 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   };
 
   const handleExportSrt = () => {
-    const srt = buildSrtSubtitles(projectedExport.tokens);
-    const fileName = `${cleanBaseName || 'subtitles'}.srt`;
-    triggerBrowserDownload(srt || '', fileName, 'text/plain;charset=utf-8');
-    setExportedArtifactNotice(
-      isFa
-        ? `فایل زیرنویس زمان‌بندی‌شده (${fileName}) دانلود شد.`
-        : `Timed subtitles exported (${fileName}).`,
-    );
+    if (!exportAssessment.canExportSubtitlesWithConfirmation) {
+      setExportedArtifactNotice(
+        exportAssessment.blockingReasonsFa[0] ??
+          (isFa
+            ? 'زمان‌بندی معتبری برای تولید زیرنویس SRT وجود ندارد.'
+            : 'No valid timestamps available for SRT export.'),
+      );
+      return;
+    }
+    if (exportAssessment.requiresApproximateConfirmation && !confirmApproximateSubtitles) {
+      setExportedArtifactNotice(
+        isFa
+          ? 'برای خروجی زیرنویس از زمان‌بندی تقریبی/سطح قطعه، ابتدا تیک تأیید زیر را فعال کنید.'
+          : 'Confirm approximate/segment-level subtitle timing below before exporting SRT.',
+      );
+      return;
+    }
+    try {
+      const srt = buildSrtSubtitles(projectedExport.tokens, {
+        allowApproximateSubtitles: confirmApproximateSubtitles,
+      });
+      const fileName = `${cleanBaseName || 'subtitles'}.srt`;
+      triggerBrowserDownload(srt || '', fileName, 'text/plain;charset=utf-8');
+      setExportedArtifactNotice(
+        isFa
+          ? `فایل زیرنویس زمان‌بندی‌شده (${fileName}) دانلود شد.`
+          : `Timed subtitles exported (${fileName}).`,
+      );
+    } catch (err) {
+      setExportedArtifactNotice(
+        isFa
+          ? `خطا در خروجی SRT: ${err instanceof Error ? err.message : String(err)}`
+          : `SRT export blocked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   };
 
   const handleExportVtt = () => {
-    const vtt = exportTranscriptToVtt(projectedExport.tokens);
-    const fileName = `${cleanBaseName || 'subtitles'}.vtt`;
-    triggerBrowserDownload(vtt || 'WEBVTT\n\n', fileName, 'text/vtt;charset=utf-8');
-    setExportedArtifactNotice(
-      isFa
-        ? `فایل زیرنویس WebVTT (${fileName}) دانلود شد.`
-        : `WebVTT subtitles exported (${fileName}).`,
-    );
+    if (!exportAssessment.canExportSubtitlesWithConfirmation) {
+      setExportedArtifactNotice(
+        exportAssessment.blockingReasonsFa[0] ??
+          (isFa
+            ? 'زمان‌بندی معتبری برای تولید زیرنویس WebVTT وجود ندارد.'
+            : 'No valid timestamps available for WebVTT export.'),
+      );
+      return;
+    }
+    if (exportAssessment.requiresApproximateConfirmation && !confirmApproximateSubtitles) {
+      setExportedArtifactNotice(
+        isFa
+          ? 'برای خروجی زیرنویس WebVTT از زمان‌بندی تقریبی/سطح قطعه، ابتدا تیک تأیید زیر را فعال کنید.'
+          : 'Confirm approximate/segment-level subtitle timing below before exporting WebVTT.',
+      );
+      return;
+    }
+    try {
+      const vtt = exportTranscriptToVtt(projectedExport.tokens, {
+        allowApproximateSubtitles: confirmApproximateSubtitles,
+      });
+      const fileName = `${cleanBaseName || 'subtitles'}.vtt`;
+      triggerBrowserDownload(vtt || 'WEBVTT\n\n', fileName, 'text/vtt;charset=utf-8');
+      setExportedArtifactNotice(
+        isFa
+          ? `فایل زیرنویس WebVTT (${fileName}) دانلود شد.`
+          : `WebVTT subtitles exported (${fileName}).`,
+      );
+    } catch (err) {
+      setExportedArtifactNotice(
+        isFa
+          ? `خطا در خروجی WebVTT: ${err instanceof Error ? err.message : String(err)}`
+          : `WebVTT export blocked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   };
 
   const handleExportTextGrid = () => {
-    const textGrid = exportTranscriptToPraatTextGrid(
-      projectedExport.tokens,
-      projectedExport.durationSec,
-    );
-    const fileName = `${cleanBaseName || 'subtitles'}.TextGrid`;
-    triggerBrowserDownload(textGrid || '', fileName, 'text/plain;charset=utf-8');
-    setExportedArtifactNotice(
-      isFa
-        ? `فایل برچسب آوایی Praat TextGrid (${fileName}) دانلود شد.`
-        : `Praat TextGrid exported (${fileName}).`,
-    );
+    if (!exportAssessment.canExportPraatWordTier) {
+      setExportedArtifactNotice(
+        exportAssessment.blockingReasonsFa[0] ??
+          (isFa
+            ? 'خروجی Praat TextGrid نیازمند زمان‌بندی آکوستیک واژگانی است و برای نشانگرهای تقریبی غیرفعال است.'
+            : 'Praat TextGrid export is blocked without acoustic word-level timestamps.'),
+      );
+      return;
+    }
+    try {
+      const textGrid = exportTranscriptToPraatTextGrid(
+        projectedExport.tokens,
+        projectedExport.durationSec,
+      );
+      const fileName = `${cleanBaseName || 'subtitles'}.TextGrid`;
+      triggerBrowserDownload(textGrid || '', fileName, 'text/plain;charset=utf-8');
+      setExportedArtifactNotice(
+        isFa
+          ? `فایل برچسب آوایی Praat TextGrid (${fileName}) دانلود شد.`
+          : `Praat TextGrid exported (${fileName}).`,
+      );
+    } catch (err) {
+      setExportedArtifactNotice(
+        isFa
+          ? `خروجی Praat TextGrid مسدود شد: ${err instanceof Error ? err.message : String(err)}`
+          : `Praat TextGrid export blocked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   };
 
   const handleExportProjectJson = () => {
@@ -439,13 +560,37 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       removedWordCount: projectedExport.removedWordCount,
       approvedEdlCount,
       edlProposalCount: workflowState.edlSnapshot?.proposals.length ?? 0,
-      transcript: projectedExport.tokens.map((t) => ({
-        text: t.displayText,
-        speaker: t.speakerName || t.trackId,
-        disfluency: Boolean(t.isDisfluency),
-        startSec: Number(flicksToSeconds(t.range.startFlicks).toFixed(3)),
-        endSec: Number(flicksToSeconds(t.range.endFlicks).toFixed(3)),
-      })),
+      alignmentSummary: {
+        hasAcousticWordTiming: exportAssessment.hasAcousticWordTiming,
+        isSegmentOnlyOrEstimated: exportAssessment.isSegmentOnlyOrEstimated,
+        hasSegmentOrEstimatedTokens: exportAssessment.hasSegmentOrEstimatedTokens,
+        segmentOrEstimatedCount: exportAssessment.segmentOrEstimatedCount,
+        hasUnalignedWords: exportAssessment.hasUnalignedWords,
+        hasInvalidTimestamps: exportAssessment.hasInvalidTimestamps,
+      },
+      transcript: projectedExport.tokens.map((t) => {
+        const hasValidRange =
+          Number.isFinite(t.range?.startFlicks) &&
+          Number.isFinite(t.range?.endFlicks) &&
+          t.range.startFlicks >= 0 &&
+          t.range.endFlicks >= t.range.startFlicks;
+        const honestConfidence =
+          t.confidenceAvailable === false || !isGenuineAcousticWordToken(t)
+            ? null
+            : t.confidence;
+        return {
+          text: t.displayText,
+          speaker: t.speakerName || t.trackId,
+          disfluency: Boolean(t.isDisfluency),
+          alignmentSource: t.alignmentSource ?? null,
+          alignmentGranularity: t.alignmentGranularity ?? null,
+          alignmentPrecision: t.alignmentPrecision ?? null,
+          timingValid: t.timingValid !== false && hasValidRange && t.alignmentPrecision !== 'missing',
+          confidence: honestConfidence,
+          startSec: hasValidRange ? Number(flicksToSeconds(t.range.startFlicks).toFixed(3)) : null,
+          endSec: hasValidRange ? Number(flicksToSeconds(t.range.endFlicks).toFixed(3)) : null,
+        };
+      }),
     };
     triggerBrowserDownload(
       JSON.stringify(summaryPayload, null, 2),
@@ -853,6 +998,52 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 : 'Generated immediately from your active transcript words and EDL edits without waiting for audio rendering:'}
             </p>
 
+            {(exportAssessment.warningMessagesFa.length > 0 ||
+              exportAssessment.blockingReasonsFa.length > 0) && (
+              <div
+                data-testid="export-alignment-warning-banner"
+                className="rounded-xl border border-[var(--avp-warning)]/40 bg-[var(--avp-warning-soft)]/50 p-2.5 space-y-1.5 text-[11px] text-[var(--avp-text)]"
+              >
+                <div className="flex items-center gap-1.5 font-bold text-[var(--avp-warning)]">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isFa ? 'هشدار دقت زمان‌بندی خروجی' : 'Alignment Precision Notice'}
+                  </span>
+                </div>
+                {(isFa ? exportAssessment.warningMessagesFa : exportAssessment.warningMessagesEn).map(
+                  (msg, idx) => (
+                    <p key={`warn-${idx}`} className="leading-relaxed">
+                      {msg}
+                    </p>
+                  ),
+                )}
+                {(isFa ? exportAssessment.blockingReasonsFa : exportAssessment.blockingReasonsEn).map(
+                  (msg, idx) => (
+                    <p key={`blk-${idx}`} className="leading-relaxed text-[var(--avp-danger)]">
+                      {msg}
+                    </p>
+                  ),
+                )}
+                {exportAssessment.requiresApproximateConfirmation &&
+                  exportAssessment.canExportSubtitlesWithConfirmation && (
+                    <label className="flex items-start gap-2 pt-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        data-testid="chk-confirm-approx-subtitles"
+                        checked={confirmApproximateSubtitles}
+                        onChange={(e) => setConfirmApproximateSubtitles(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span className="font-medium">
+                        {isFa
+                          ? 'آگاهم زمان‌بندی زیرنویس تقریبی/سطح قطعه است و مایل به دریافت خروجی هستم.'
+                          : 'I understand subtitle timestamps are approximate/segment-level and want to export anyway.'}
+                      </span>
+                    </label>
+                  )}
+              </div>
+            )}
+
             <div className="space-y-2">
               <button
                 type="button"
@@ -886,8 +1077,12 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               <button
                 type="button"
                 data-testid="btn-export-srt"
+                disabled={
+                  !exportAssessment.canExportSubtitlesWithConfirmation ||
+                  (exportAssessment.requiresApproximateConfirmation && !confirmApproximateSubtitles)
+                }
                 onClick={handleExportSrt}
-                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] flex items-center justify-center text-[var(--avp-brand)] shrink-0">
@@ -898,7 +1093,13 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                       {isFa ? 'زیرنویس زمان‌بندی‌شده (.srt)' : 'Timed Subtitles (.srt)'}
                     </div>
                     <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
-                      {isFa ? 'هماهنگ با تایم‌کد کلمات فعال' : 'Synchronized to active word timestamps'}
+                      {exportAssessment.requiresApproximateConfirmation
+                        ? isFa
+                          ? 'زمان‌بندی تقریبی/قطعه (نیازمند تأیید بالا)'
+                          : 'Approximate/segment timing (confirmation required)'
+                        : isFa
+                          ? 'هماهنگ با تایم‌کد کلمات فعال'
+                          : 'Synchronized to active word timestamps'}
                     </div>
                   </div>
                 </div>
@@ -908,8 +1109,12 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               <button
                 type="button"
                 data-testid="btn-export-vtt"
+                disabled={
+                  !exportAssessment.canExportSubtitlesWithConfirmation ||
+                  (exportAssessment.requiresApproximateConfirmation && !confirmApproximateSubtitles)
+                }
                 onClick={handleExportVtt}
-                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] flex items-center justify-center text-[var(--avp-brand)] shrink-0">
@@ -920,7 +1125,13 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                       {isFa ? 'زیرنویس وب WebVTT (.vtt)' : 'Web Captions (.vtt)'}
                     </div>
                     <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
-                      {isFa ? 'هماهنگ با برش‌ها برای پخش‌کننده‌های وب' : 'Cut-synchronized captions for web players'}
+                      {exportAssessment.requiresApproximateConfirmation
+                        ? isFa
+                          ? 'زمان‌بندی تقریبی/قطعه (نیازمند تأیید بالا)'
+                          : 'Approximate/segment timing (confirmation required)'
+                        : isFa
+                          ? 'هماهنگ با برش‌ها برای پخش‌کننده‌های وب'
+                          : 'Cut-synchronized captions for web players'}
                     </div>
                   </div>
                 </div>
@@ -930,8 +1141,14 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               <button
                 type="button"
                 data-testid="btn-export-textgrid"
+                disabled={!exportAssessment.canExportPraatWordTier}
+                title={
+                  !exportAssessment.canExportPraatWordTier
+                    ? exportAssessment.blockingReasonsFa[0]
+                    : undefined
+                }
                 onClick={handleExportTextGrid}
-                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] flex items-center justify-center text-[var(--avp-brand)] shrink-0">
@@ -942,7 +1159,17 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                       {isFa ? 'برچسب آواشناسی Praat (.TextGrid)' : 'Praat Phonetic Tiers (.TextGrid)'}
                     </div>
                     <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
-                      {isFa ? 'تحلیل آوایی و واژگانی هم‌زمان با تایملاین' : 'Phonetic and linguistic interval tiers'}
+                      {exportAssessment.canExportPraatWordTier
+                        ? exportAssessment.hasSegmentOrEstimatedTokens || exportAssessment.hasUnalignedWords
+                          ? isFa
+                            ? 'فقط واژگان آکوستیک در لایه words (همراه با لایه alignment_status)'
+                            : 'Acoustic words in words tier (+ alignment_status tier)'
+                          : isFa
+                            ? 'تحلیل آوایی و واژگانی هم‌زمان با لایه وضعیت'
+                            : 'Phonetic words, disfluencies & alignment_status tiers'
+                        : isFa
+                          ? 'مسدود: نیازمند هم‌ترازی آکوستیک واژگانی'
+                          : 'Blocked: requires acoustic word-level alignment'}
                     </div>
                   </div>
                 </div>

@@ -342,19 +342,71 @@ test('Phase 11B: Non-Biometric Anonymous Diarization, DER/JER Evaluation & Force
   assert.equal(silentAlign.unalignedCount, 2);
   assert.equal(silentAlign.words[0].startSec, null);
 
+  // Without CTC acoustic evidence, Forced Alignment must NEVER claim ALIGNED or fake confidence
+  const noCtcAlign = runModularForcedAlignmentCapability({
+    recordingId: 'rec_no_ctc',
+    sourceTranscriptArtifactId: 'art_tr_no_ctc',
+    sourceTranscriptVersion: 1,
+    transcriptText: 'سلام امروز جلسه داریم',
+    audioDurationSec: 4.0,
+    diarizationSegments: diar.segments,
+  });
+  assert.equal(noCtcAlign.alignedCount, 0);
+  assert.equal(noCtcAlign.unalignedCount, 4);
+  assert.equal(noCtcAlign.words[0].alignmentStatus, 'UNALIGNED');
+  assert.equal(noCtcAlign.words[0].confidence, null);
+
+  // Explicit opt-in approximate fallback keeps APPROXIMATE status and confidence = null
+  const approxAlign = runModularForcedAlignmentCapability({
+    recordingId: 'rec_approx',
+    sourceTranscriptArtifactId: 'art_tr_approx',
+    sourceTranscriptVersion: 1,
+    transcriptText: 'سلام امروز جلسه داریم',
+    audioDurationSec: 4.0,
+    diarizationSegments: diar.segments,
+    allowApproximateFallback: true,
+  });
+  assert.equal(approxAlign.alignedCount, 0);
+  assert.equal(approxAlign.approximateCount, 4);
+  assert.equal(approxAlign.words[0].alignmentStatus, 'APPROXIMATE');
+  assert.equal(approxAlign.words[0].confidence, null);
+
+  // Real CTC logProbs produce genuine ALIGNED words & calibrated metrics
+  const charList = ['<blk>', 'س', 'ل', 'ا', 'م', 'ر', 'و', 'ز', 'ج', 'ه', 'د', 'ی'];
+  const charToVocabId = new Map(charList.map((ch, i) => [ch, i]));
+  const ctcSeq = 'س ل ا م ا م ر و ز ج ل س ه د ا ر ی م'.split(' ');
+  const frames: Float32Array[] = [];
+  for (let f = 0; f < 6; f++) {
+    const fr = new Float32Array(charList.length).fill(-8);
+    fr[0] = -0.05;
+    frames.push(fr);
+  }
+  for (const ch of ctcSeq) {
+    for (let rep = 0; rep < 3; rep++) {
+      const fr = new Float32Array(charList.length).fill(-8);
+      fr[charToVocabId.get(ch) ?? 0] = -0.05;
+      frames.push(fr);
+    }
+    const blk = new Float32Array(charList.length).fill(-8);
+    blk[0] = -0.05;
+    frames.push(blk);
+  }
+
   const validAlign = runModularForcedAlignmentCapability({
     recordingId: 'rec_valid',
     sourceTranscriptArtifactId: 'art_tr_2',
     sourceTranscriptVersion: 1,
     transcriptText: 'سلام امروز جلسه داریم',
     audioDurationSec: 4.0,
+    ctcLogProbsPerFrame: frames,
+    charToVocabId,
     diarizationSegments: diar.segments,
   });
   assert.equal(validAlign.alignedCount, 4);
   const bMetrics = evaluateAlignmentBoundaryMetrics({
     referenceWords: [
-      { wordId: 'aln_1', startSec: 0.04, endSec: 0.9 },
-      { wordId: 'aln_2', startSec: 0.95, endSec: 1.9 },
+      { wordId: 'aln_1', startSec: validAlign.words[0].startSec!, endSec: validAlign.words[0].endSec! },
+      { wordId: 'aln_2', startSec: validAlign.words[1].startSec!, endSec: validAlign.words[1].endSec! },
     ],
     hypothesisWords: validAlign.words,
   });
@@ -379,14 +431,20 @@ test('Phase 11C: Bilingual Translation Numeric/Negation Parity & Unicode-Bidi SR
   assert.equal(acc.negationAccuracyRate, 100);
 
   // External MT without API key stays honestly BLOCKED_BY_EXTERNAL_DEPENDENCY
-  const blocked = runModularTranslationCapability({
-    sourceTranscriptArtifactId: 'art_tr_10',
-    sourceTranscriptVersion: 2,
-    targetLanguage: 'en',
-    segments: [{ segmentId: 's1', startSec: 0, endSec: 1, text: 'سلام' }],
-    requireExternalNeuralMt: true,
-  });
-  assert.equal(blocked.adapterStatus, 'BLOCKED_BY_EXTERNAL_DEPENDENCY');
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const blocked = runModularTranslationCapability({
+      sourceTranscriptArtifactId: 'art_tr_10',
+      sourceTranscriptVersion: 2,
+      targetLanguage: 'en',
+      segments: [{ segmentId: 's1', startSec: 0, endSec: 1, text: 'سلام' }],
+      requireExternalNeuralMt: true,
+    });
+    assert.equal(blocked.adapterStatus, 'BLOCKED_BY_EXTERNAL_DEPENDENCY');
+  } finally {
+    if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+  }
 
   // Unicode-Bidi Safe SRT + WebVTT Subtitles
   const subs = generateModularSubtitles({

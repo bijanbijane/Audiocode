@@ -272,7 +272,25 @@ export interface PersianWordToken {
   confidence: number;
   /** False when the upstream ASR model did not emit a real per-word confidence score */
   confidenceAvailable?: boolean;
-  alignmentSource: 'ASR' | 'ForcedAlignment' | 'AcousticSnap' | 'Estimated';
+  /** False when word timestamps are missing, segment-only navigation markers, or acoustically unverified */
+  timingValid?: boolean;
+  alignmentSource: 'ASR' | 'ForcedAlignment' | 'AcousticSnap' | 'Estimated' | 'SegmentAnchored';
+  alignmentGranularity?:
+    | 'WORD_LEVEL'
+    | 'TOKEN_LEVEL'
+    | 'PHRASE_LEVEL'
+    | 'SEGMENT_LEVEL'
+    | 'TIMING_UNAVAILABLE';
+  alignmentStatus?:
+    | 'ALIGNED'
+    | 'PARTIALLY_ALIGNED'
+    | 'UNALIGNED'
+    | 'AMBIGUOUS'
+    | 'OUT_OF_AUDIO_RANGE'
+    | 'TRANSCRIPT_MISMATCH_SUSPECTED'
+    | 'ALIGNMENT_FAILED'
+    | 'TIMING_UNAVAILABLE';
+  alignmentProvenance?: string;
   hasTrailingEzafeRisk?: boolean;
   isDisfluency?: boolean;
   isStretchedVowel?: boolean;
@@ -307,12 +325,14 @@ export interface PersianWordToken {
     | 'COMPLETE_VERB_OR_CLAUSE'
     | 'NEUTRAL_NOMINAL'
     | 'INCOMPLETE_CONJUNCTION_OR_PREP';
-  /** Distinguishes real model/CTC timestamps from proportionally distributed approximations */
+  /** Distinguishes real model/CTC timestamps from segment/missing/approximated markers */
   alignmentPrecision?:
     | 'model_timestamps'
     | 'ctc_frame_aligned'
     | 'distributed_segment'
-    | 'forced_aligned';
+    | 'forced_aligned'
+    | 'segment_anchored'
+    | 'missing';
   rawPreserved?: boolean;
 }
 

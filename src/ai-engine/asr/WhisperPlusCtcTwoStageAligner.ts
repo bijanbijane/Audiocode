@@ -12,6 +12,11 @@ export interface CoarseWhisperSegment {
   readonly avgConfidence: number;
 }
 
+export interface WhisperPlusCtcTensorContract {
+  readonly inputKind?: 'WAVEFORM_INPUT_VALUES' | 'MEL_AUDIO_SIGNAL';
+  readonly blankTokenId?: number;
+}
+
 /**
  * HAMTA Two-Stage Whisper + CTC Forced Re-Alignment Pipeline (Section 119)
  * Combines conversational Persian ASR transcript output with 20ms CTC Viterbi phoneme-level alignment,
@@ -19,12 +24,23 @@ export interface CoarseWhisperSegment {
  */
 export class WhisperPlusCtcTwoStageAligner {
   private ctcAcousticSession: OrtSessionLike | null = null;
+  private readonly inputKind: 'WAVEFORM_INPUT_VALUES' | 'MEL_AUDIO_SIGNAL';
+  private readonly blankTokenId: number;
 
   constructor(
     private readonly ortProvider: OrtRuntimeProvider,
     private readonly charToVocabId: ReadonlyMap<string, number>,
     private readonly ctcFrameDurationSec: number = 0.02, // 20ms in Wav2Vec2-CTC
-  ) {}
+    options?: WhisperPlusCtcTensorContract,
+  ) {
+    this.inputKind = options?.inputKind ?? 'WAVEFORM_INPUT_VALUES';
+    this.blankTokenId =
+      typeof options?.blankTokenId === 'number' &&
+      Number.isInteger(options.blankTokenId) &&
+      options.blankTokenId >= 0
+        ? options.blankTokenId
+        : 0;
+  }
 
   public async loadCtcAlignerModel(
     modelBytesOrPath: Uint8Array | string,
@@ -43,8 +59,9 @@ export class WhisperPlusCtcTwoStageAligner {
 
   /**
    * Re-align coarse Whisper segments onto 16kHz audio using CTC Viterbi Forced Alignment.
-   * Uses explicit wordId correlation (never positional indexing) and refuses to fabricate
-   * segment-wide spans when sub-words fail alignment.
+   * Uses explicit wordId correlation (never positional indexing), preserves all segment tokens
+   * with `timingValid = false` when unalignable, and maintains strict chronological monotonicity
+   * across overlapping segment safety margins.
    */
   public async reAlignWhisperSegments(
     pcm16kMono: Float32Array,
@@ -57,23 +74,60 @@ export class WhisperPlusCtcTwoStageAligner {
     const sr = 16000;
     const safetyMarginSamples = Math.floor(sr * 0.25); // ±250ms safety margin around Whisper segment
     const allAlignedTokens: TimedPersianToken[] = [];
+    let globalCursorFlicks = 0;
+
+    const pushMissingSegmentTokens = (segmentId: string, words: readonly string[]) => {
+      words.forEach((origText, wIdx) => {
+        allAlignedTokens.push(
+          PersianTextNormalizer.createToken({
+            tokenId: `${segmentId}_aligned_${wIdx}`,
+            trackId: 'track-1',
+            originalText: origText,
+            startFlicks: globalCursorFlicks,
+            endFlicks: globalCursorFlicks,
+            confidence: 0,
+            alignmentPrecision: 'missing',
+            timingValid: false,
+          }),
+        );
+      });
+    };
 
     for (const seg of whisperSegments) {
+      const originalDisplayWords = seg.rawTextFa.trim().split(/\s+/).filter(Boolean);
+      if (originalDisplayWords.length === 0) continue;
+
+      if (
+        !Number.isFinite(seg.startSec) ||
+        !Number.isFinite(seg.endSec) ||
+        seg.endSec < 0 ||
+        seg.endSec < seg.startSec
+      ) {
+        pushMissingSegmentTokens(seg.segmentId, originalDisplayWords);
+        continue;
+      }
+
+      const safeStartSec = Math.max(0, seg.startSec);
+      const safeEndSec = Math.max(safeStartSec, seg.endSec);
+      globalCursorFlicks = Math.max(
+        globalCursorFlicks,
+        TimeMath.secondsToFlicks(safeStartSec),
+      );
+
       const segStartSample = Math.max(
         0,
-        Math.floor(seg.startSec * sr) - safetyMarginSamples,
+        Math.floor(safeStartSec * sr) - safetyMarginSamples,
       );
       const segEndSample = Math.min(
         pcm16kMono.length,
-        Math.ceil(seg.endSec * sr) + safetyMarginSamples,
+        Math.ceil(safeEndSec * sr) + safetyMarginSamples,
       );
-      if (segEndSample - segStartSample < 800) continue;
+      if (segEndSample - segStartSample < 800) {
+        pushMissingSegmentTokens(seg.segmentId, originalDisplayWords);
+        continue;
+      }
 
       const audioSlice = pcm16kMono.subarray(segStartSample, segEndSample);
-
-      // 1. Expand numerals to spoken Persian words for acoustic alignment without mutating final display text
-      const originalDisplayWords = seg.rawTextFa.trim().split(/\s+/).filter(Boolean);
-      if (originalDisplayWords.length === 0) continue;
 
       const verbalizedWordsForViterbi: {
         id: string;
@@ -113,11 +167,17 @@ export class WhisperPlusCtcTwoStageAligner {
         }
       });
 
-      if (verbalizedWordsForViterbi.length === 0) continue;
+      if (verbalizedWordsForViterbi.length === 0) {
+        pushMissingSegmentTokens(seg.segmentId, originalDisplayWords);
+        continue;
+      }
 
       // 2. Extract frame log-probability matrix from lightweight CTC encoder
       const logProbsPerFrame = await this.runCtcEncoderForLogProbs(audioSlice);
-      if (logProbsPerFrame.length === 0) continue;
+      if (logProbsPerFrame.length === 0) {
+        pushMissingSegmentTokens(seg.segmentId, originalDisplayWords);
+        continue;
+      }
 
       const sliceOffsetFlicks = TimeMath.samplesToFlicks(segStartSample, sr);
 
@@ -128,6 +188,7 @@ export class WhisperPlusCtcTwoStageAligner {
         verbalizedWordsForViterbi,
         this.ctcFrameDurationSec,
         sliceOffsetFlicks,
+        this.blankTokenId,
       );
 
       // 4. Aggregate expanded subword spans back onto the parent Whisper tokens using explicit wordId lookup
@@ -160,47 +221,69 @@ export class WhisperPlusCtcTwoStageAligner {
         }
       }
 
-      // 5. Build chronological three-layer tokens without fabricating segment-wide timestamps for unaligned words
-      let lastCursorFlicks = TimeMath.secondsToFlicks(Math.max(0, seg.startSec));
+      // 5. Build strictly monotonic tokens across segments without resetting cursor backwards
       for (let wIdx = 0; wIdx < originalDisplayWords.length; wIdx++) {
         const origText = originalDisplayWords[wIdx];
         const grp = groupedByParent.get(wIdx);
         if (grp && grp.end > grp.start) {
-          const monotonicStart = Math.max(lastCursorFlicks, grp.start);
+          const monotonicStart = Math.max(globalCursorFlicks, grp.start);
           const monotonicEnd = Math.max(monotonicStart, grp.end);
-          lastCursorFlicks = monotonicEnd;
-          allAlignedTokens.push(
-            PersianTextNormalizer.createToken({
-              tokenId: `${seg.segmentId}_aligned_${wIdx}`,
-              trackId: 'track-1',
-              originalText: origText,
-              startFlicks: monotonicStart,
-              endFlicks: monotonicEnd,
-              confidence: Number((grp.confSum / grp.count).toFixed(2)),
-              alignmentPrecision: 'ctc_frame_aligned',
-              timingValid: monotonicEnd > monotonicStart,
-            }),
-          );
-        } else {
-          // Honest unaligned token: preserve verbatim order & mark timingValid = false instead of
-          // assigning seg.startSec..seg.endSec and seg.avgConfidence across unrelated words.
-          allAlignedTokens.push(
-            PersianTextNormalizer.createToken({
-              tokenId: `${seg.segmentId}_aligned_${wIdx}`,
-              trackId: 'track-1',
-              originalText: origText,
-              startFlicks: lastCursorFlicks,
-              endFlicks: lastCursorFlicks,
-              confidence: 0,
-              alignmentPrecision: 'missing',
-              timingValid: false,
-            }),
-          );
+          if (monotonicEnd > monotonicStart) {
+            globalCursorFlicks = monotonicEnd;
+            allAlignedTokens.push(
+              PersianTextNormalizer.createToken({
+                tokenId: `${seg.segmentId}_aligned_${wIdx}`,
+                trackId: 'track-1',
+                originalText: origText,
+                startFlicks: monotonicStart,
+                endFlicks: monotonicEnd,
+                confidence: Number((grp.confSum / grp.count).toFixed(2)),
+                alignmentPrecision: 'ctc_frame_aligned',
+                timingValid: true,
+              }),
+            );
+            continue;
+          }
         }
+        allAlignedTokens.push(
+          PersianTextNormalizer.createToken({
+            tokenId: `${seg.segmentId}_aligned_${wIdx}`,
+            trackId: 'track-1',
+            originalText: origText,
+            startFlicks: globalCursorFlicks,
+            endFlicks: globalCursorFlicks,
+            confidence: 0,
+            alignmentPrecision: 'missing',
+            timingValid: false,
+          }),
+        );
       }
     }
 
     return allAlignedTokens;
+  }
+
+  private extract80BinLogMel(pcm16kSlice: Float32Array): { data: Float32Array; frames: number } {
+    const nMels = 80;
+    const winLen = 400; // 25ms @ 16kHz
+    const hopLen = 160; // 10ms @ 16kHz
+    const frames = Math.max(1, Math.floor((Math.max(pcm16kSlice.length, winLen) - winLen) / hopLen) + 1);
+    const out = new Float32Array(nMels * frames);
+
+    for (let t = 0; t < frames; t++) {
+      const start = t * hopLen;
+      let totalEnergy = 0;
+      for (let i = 0; i < winLen; i++) {
+        const s = start + i < pcm16kSlice.length ? pcm16kSlice[start + i] : 0;
+        const safe = Number.isFinite(s) ? s : 0;
+        totalEnergy += safe * safe;
+      }
+      const baseLog = Math.log(totalEnergy / winLen + 1e-6);
+      for (let m = 0; m < nMels; m++) {
+        out[m * frames + t] = baseLog;
+      }
+    }
+    return { data: out, frames };
   }
 
   private async runCtcEncoderForLogProbs(
@@ -208,13 +291,24 @@ export class WhisperPlusCtcTwoStageAligner {
   ): Promise<Float32Array[]> {
     if (!this.ctcAcousticSession) return [];
 
-    const inputTensor = this.ortProvider.createTensor('float32', pcm16kSlice, [
-      1,
-      pcm16kSlice.length,
-    ]);
+    let feed: Record<string, ReturnType<OrtRuntimeProvider['createTensor']>>;
+    if (this.inputKind === 'MEL_AUDIO_SIGNAL') {
+      const { data, frames } = this.extract80BinLogMel(pcm16kSlice);
+      feed = {
+        audio_signal: this.ortProvider.createTensor('float32', data, [1, 80, frames]),
+        length: this.ortProvider.createTensor('int64', BigInt64Array.from([BigInt(frames)]), [1]),
+      };
+    } else {
+      feed = {
+        input_values: this.ortProvider.createTensor('float32', pcm16kSlice, [
+          1,
+          pcm16kSlice.length,
+        ]),
+      };
+    }
 
-    const outputs = await this.ctcAcousticSession.run({ input_values: inputTensor });
-    const logitsTensor = outputs['logits'] ?? Object.values(outputs)[0];
+    const outputs = await this.ctcAcousticSession.run(feed);
+    const logitsTensor = outputs['logits'] ?? outputs['logprobs'] ?? Object.values(outputs)[0];
     if (!logitsTensor || !logitsTensor.dims || logitsTensor.dims.length < 3) {
       return [];
     }

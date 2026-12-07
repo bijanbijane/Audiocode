@@ -90,6 +90,197 @@ export interface ProjectedExportTranscript {
   readonly removedWordCount: number;
 }
 
+export interface ExportTimingAssessment {
+  readonly hasTokens: boolean;
+  readonly activeTokens: PersianWordToken[];
+  readonly validTimestampTokens: PersianWordToken[];
+  readonly invalidTimestampTokenIds: string[];
+  readonly outOfBoundsTokenIds: string[];
+  readonly hasInvalidTimestamps: boolean;
+  readonly hasAcousticWordTiming: boolean;
+  readonly isSegmentOnlyOrEstimated: boolean;
+  readonly hasSegmentOrEstimatedTokens: boolean;
+  readonly segmentOrEstimatedCount: number;
+  readonly hasUnalignedWords: boolean;
+  readonly canExportPraatWordTier: boolean;
+  readonly canExportSubtitlesWithConfirmation: boolean;
+  readonly requiresApproximateConfirmation: boolean;
+  readonly blockingReasonsFa: string[];
+  readonly blockingReasonsEn: string[];
+  readonly warningMessagesFa: string[];
+  readonly warningMessagesEn: string[];
+}
+
+export function isGenuineAcousticWordToken(tok: PersianWordToken): boolean {
+  if (tok.timingValid === false) return false;
+  if (tok.alignmentSource === 'Estimated' || tok.alignmentSource === 'SegmentAnchored') {
+    return false;
+  }
+  if (
+    tok.alignmentGranularity === 'SEGMENT_LEVEL' ||
+    tok.alignmentGranularity === 'TIMING_UNAVAILABLE'
+  ) {
+    return false;
+  }
+  if (
+    tok.alignmentPrecision === 'missing' ||
+    tok.alignmentPrecision === 'segment_anchored' ||
+    tok.alignmentPrecision === 'distributed_segment'
+  ) {
+    return false;
+  }
+  return tok.alignmentSource === 'ForcedAlignment' || tok.alignmentSource === 'ASR' || tok.alignmentSource === 'AcousticSnap';
+}
+
+export function assessTranscriptTokensForExport(
+  tokens: readonly PersianWordToken[],
+  durationSec?: number,
+): ExportTimingAssessment {
+  const activeTokens = tokens.filter((t) => !t.isCrosstalkSuppressed);
+  const hasDurationLimit = typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0;
+  const maxAllowedSec = hasDurationLimit ? durationSec! + 0.05 : Infinity;
+
+  const validTimestampTokens: PersianWordToken[] = [];
+  const invalidTimestampTokenIds: string[] = [];
+  const outOfBoundsTokenIds: string[] = [];
+  let acousticWordCount = 0;
+  let segmentOrEstimatedCount = 0;
+  let unalignedCount = 0;
+
+  for (const tok of activeTokens) {
+    const startFlicks = tok.range?.startFlicks;
+    const endFlicks = tok.range?.endFlicks;
+    const finiteCoords =
+      Number.isFinite(startFlicks) &&
+      Number.isFinite(endFlicks) &&
+      startFlicks >= 0 &&
+      endFlicks >= startFlicks;
+
+    if (!finiteCoords) {
+      invalidTimestampTokenIds.push(tok.id);
+      continue;
+    }
+
+    const startSec = flicksToSeconds(startFlicks);
+    const endSec = flicksToSeconds(endFlicks);
+    if (startSec > maxAllowedSec || endSec > maxAllowedSec) {
+      outOfBoundsTokenIds.push(tok.id);
+      continue;
+    }
+
+    if (tok.alignmentGranularity === 'TIMING_UNAVAILABLE' || tok.alignmentPrecision === 'missing') {
+      unalignedCount += 1;
+      continue;
+    }
+
+    if (isGenuineAcousticWordToken(tok)) {
+      if (endFlicks > startFlicks) {
+        acousticWordCount += 1;
+        validTimestampTokens.push(tok);
+      } else {
+        unalignedCount += 1;
+      }
+    } else {
+      segmentOrEstimatedCount += 1;
+      if (endFlicks > startFlicks) {
+        validTimestampTokens.push(tok);
+      } else {
+        unalignedCount += 1;
+      }
+    }
+  }
+
+  const hasInvalidTimestamps = invalidTimestampTokenIds.length > 0 || outOfBoundsTokenIds.length > 0;
+  const hasAcousticWordTiming = acousticWordCount > 0;
+  const hasSegmentOrEstimatedTokens = segmentOrEstimatedCount > 0;
+  const isSegmentOnlyOrEstimated = !hasAcousticWordTiming && hasSegmentOrEstimatedTokens;
+  const hasUnalignedWords = unalignedCount > 0;
+  const canExportPraatWordTier =
+    activeTokens.length > 0 && hasAcousticWordTiming && !hasInvalidTimestamps;
+  const canExportSubtitlesWithConfirmation =
+    validTimestampTokens.length > 0 && !hasInvalidTimestamps;
+  const requiresApproximateConfirmation =
+    activeTokens.length > 0 && (hasSegmentOrEstimatedTokens || hasUnalignedWords);
+
+  const blockingReasonsFa: string[] = [];
+  const blockingReasonsEn: string[] = [];
+  const warningMessagesFa: string[] = [];
+  const warningMessagesEn: string[] = [];
+
+  if (activeTokens.length === 0) {
+    blockingReasonsFa.push('هیچ واژه فعالی برای خروجی وجود ندارد.');
+    blockingReasonsEn.push('No active transcript tokens available for export.');
+  }
+  if (invalidTimestampTokenIds.length > 0) {
+    blockingReasonsFa.push(
+      `${invalidTimestampTokenIds.length} واژه دارای تایم‌کد نامعتبر (NaN/منفی/معکوس) است.`,
+    );
+    blockingReasonsEn.push(
+      `${invalidTimestampTokenIds.length} token(s) contain invalid (NaN/negative/inverted) timestamps.`,
+    );
+  }
+  if (outOfBoundsTokenIds.length > 0) {
+    blockingReasonsFa.push(
+      `${outOfBoundsTokenIds.length} واژه خارج از طول واقعی فایل صوتی قرار دارد.`,
+    );
+    blockingReasonsEn.push(
+      `${outOfBoundsTokenIds.length} token(s) exceed audio duration bounds.`,
+    );
+  }
+  if (!hasAcousticWordTiming && activeTokens.length > 0) {
+    blockingReasonsFa.push(
+      'خروجی Praat TextGrid نیازمند زمان‌بندی آکوستیک واژگانی است و از نشانگرهای تقریبی یا سطح قطعه ساخته نمی‌شود.',
+    );
+    blockingReasonsEn.push(
+      'Praat TextGrid export requires acoustic word-level alignment and is blocked for segment-only or estimated markers.',
+    );
+  }
+  if (isSegmentOnlyOrEstimated) {
+    warningMessagesFa.push(
+      'زمان‌بندی فعلی در سطح قطعه یا نشانگر ناوبری است و دقت واجی واژگانی (CTC) ندارد.',
+    );
+    warningMessagesEn.push(
+      'Current timings are segment-anchored/navigation markers without phoneme-exact CTC word boundaries.',
+    );
+  } else if (hasSegmentOrEstimatedTokens && hasAcousticWordTiming) {
+    warningMessagesFa.push(
+      `${segmentOrEstimatedCount} واژه در سطح قطعه یا تقریبی است (بدون دقت واجی CTC)؛ خروجی زیرنویس نیازمند تأیید است و این واژگان از لایه واژگانی Praat TextGrid حذف می‌شوند.`,
+    );
+    warningMessagesEn.push(
+      `${segmentOrEstimatedCount} token(s) have segment-anchored/approximate timing without phoneme-exact CTC boundaries; subtitles require confirmation and these tokens are omitted from the Praat word tier.`,
+    );
+  }
+  if (hasUnalignedWords) {
+    warningMessagesFa.push(
+      `${unalignedCount} واژه بدون زمان‌بندی معتبر است (TIMING_UNAVAILABLE) و در فایل‌های زمان‌دار بااحتیاط حذف یا علامت‌گذاری می‌شود.`,
+    );
+    warningMessagesEn.push(
+      `${unalignedCount} token(s) have TIMING_UNAVAILABLE and lack verified timestamps.`,
+    );
+  }
+
+  return {
+    hasTokens: activeTokens.length > 0,
+    activeTokens,
+    validTimestampTokens,
+    invalidTimestampTokenIds,
+    outOfBoundsTokenIds,
+    hasInvalidTimestamps,
+    hasAcousticWordTiming,
+    isSegmentOnlyOrEstimated,
+    hasSegmentOrEstimatedTokens,
+    segmentOrEstimatedCount,
+    hasUnalignedWords,
+    canExportPraatWordTier,
+    canExportSubtitlesWithConfirmation,
+    requiresApproximateConfirmation,
+    blockingReasonsFa,
+    blockingReasonsEn,
+    warningMessagesFa,
+    warningMessagesEn,
+  };
+}
+
 /**
  * Projects active transcript tokens and total duration across merged APPROVED cut intervals,
  * ensuring TXT, SRT, WebVTT, Praat TextGrid, and JSON summary deliverables remain synchronized.
@@ -117,6 +308,16 @@ export function projectTokensAndDurationForApprovedCuts(
   let removedWordCount = 0;
 
   for (const tok of tokens) {
+    if (
+      !Number.isFinite(tok.range?.startFlicks) ||
+      !Number.isFinite(tok.range?.endFlicks) ||
+      tok.range.startFlicks < 0 ||
+      tok.range.endFlicks < tok.range.startFlicks
+    ) {
+      projectedTokens.push(tok);
+      continue;
+    }
+
     const start = Math.max(0, tok.range.startFlicks);
     const end = Math.max(start, tok.range.endFlicks);
     const tokLen = Math.max(1, end - start);

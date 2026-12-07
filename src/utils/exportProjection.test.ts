@@ -2,12 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { FLICKS_PER_SECOND, type PersianWordToken } from '../contracts/v1_2';
 import {
+  assessTranscriptTokensForExport,
   extractApprovedCutsFromSnapshot,
   formatShahabFootprintSummary,
   mergeApprovedCutIntervals,
   projectTokensAndDurationForApprovedCuts,
   shiftFlicksForApprovedCuts,
 } from './exportProjection';
+import { exportTranscriptToSrt } from '../engine/persianAsrTranscriber';
 
 function makeToken(id: string, text: string, startSec: number, endSec: number): PersianWordToken {
   return {
@@ -106,5 +108,74 @@ describe('utils/exportProjection', () => {
       }),
       '98.40 MiB Disk · 49.10 Gzip',
     );
+  });
+
+  it('assessTranscriptTokensForExport blocks Praat TextGrid on Estimated/SegmentAnchored tokens and catches NaN/out-of-bounds', () => {
+    const segToken: PersianWordToken = {
+      ...makeToken('seg1', 'سلام', 0.2, 0.8),
+      alignmentSource: 'SegmentAnchored',
+      alignmentGranularity: 'SEGMENT_LEVEL',
+      alignmentPrecision: 'segment_anchored',
+      timingValid: false,
+      confidenceAvailable: false,
+      confidence: 0,
+    };
+    const segAssessment = assessTranscriptTokensForExport([segToken], 2.0);
+    assert.equal(segAssessment.canExportPraatWordTier, false);
+    assert.equal(segAssessment.canExportSubtitlesWithConfirmation, true);
+    assert.equal(segAssessment.requiresApproximateConfirmation, true);
+
+    const nanToken: PersianWordToken = {
+      ...makeToken('bad1', 'خراب', 0.1, 0.5),
+      range: { startFlicks: Number.NaN, endFlicks: 1000 },
+    };
+    const badAssessment = assessTranscriptTokensForExport([nanToken], 2.0);
+    assert.equal(badAssessment.hasInvalidTimestamps, true);
+    assert.equal(badAssessment.canExportPraatWordTier, false);
+    assert.equal(badAssessment.canExportSubtitlesWithConfirmation, false);
+
+    const oobToken = makeToken('oob1', 'دیر', 5.0, 6.0);
+    const oobAssessment = assessTranscriptTokensForExport([oobToken], 3.0);
+    assert.equal(oobAssessment.outOfBoundsTokenIds.includes('oob1'), true);
+    assert.equal(oobAssessment.canExportPraatWordTier, false);
+  });
+
+  it('requires confirmation and preserves all tracks when SegmentAnchored track is mixed with ASR track', () => {
+    const segToken: PersianWordToken = {
+      ...makeToken('seg-mix-1', 'سلام', 0.2, 0.9),
+      trackId: 'track-sara',
+      speakerName: 'سارا',
+      alignmentSource: 'SegmentAnchored',
+      alignmentGranularity: 'SEGMENT_LEVEL',
+      alignmentPrecision: 'segment_anchored',
+      timingValid: false,
+      confidenceAvailable: false,
+      confidence: 0,
+    };
+    const asrToken: PersianWordToken = {
+      ...makeToken('asr-mix-1', 'موافقم', 1.2, 1.8),
+      trackId: 'track-arash',
+      speakerName: 'آرش',
+      alignmentSource: 'ASR',
+    };
+
+    const mixedAssessment = assessTranscriptTokensForExport([segToken, asrToken], 3.0);
+    assert.equal(mixedAssessment.hasAcousticWordTiming, true);
+    assert.equal(mixedAssessment.hasSegmentOrEstimatedTokens, true);
+    assert.equal(mixedAssessment.segmentOrEstimatedCount, 1);
+    assert.equal(mixedAssessment.isSegmentOnlyOrEstimated, false);
+    assert.equal(mixedAssessment.requiresApproximateConfirmation, true);
+    assert.equal(mixedAssessment.canExportSubtitlesWithConfirmation, true);
+    assert.ok(mixedAssessment.warningMessagesFa.length > 0);
+
+    assert.throws(
+      () => exportTranscriptToSrt([segToken, asrToken]),
+      /SUBTITLE_REQUIRES_TIMED_TOKENS_OR_EXPLICIT_CONFIRMATION/,
+    );
+    const confirmedSrt = exportTranscriptToSrt([segToken, asrToken], {
+      allowApproximateSubtitles: true,
+    });
+    assert.ok(confirmedSrt.includes('سلام'));
+    assert.ok(confirmedSrt.includes('موافقم'));
   });
 });

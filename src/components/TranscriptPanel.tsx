@@ -55,6 +55,7 @@ import type { WaveformSelectionState } from './AuditionTransportBar';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
 import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters';
 import type { AlignmentResult } from '../hamta/HamtaAlignmentEngine';
+import type { HamtaWorkflowState } from '../workflow/StudioWorkflowController';
 import { AlignmentDiagnosticsPanel } from './shahab/AlignmentDiagnosticsPanel';
 
 type TranscriptLayer = 'display' | 'normalized' | 'original';
@@ -141,6 +142,13 @@ interface TranscriptPanelProps {
   onOptimizeTrilingualAsr?: (mode: EnglishScriptRenderMode) => void;
   englishRenderMode?: EnglishScriptRenderMode;
   hamtaAlignmentResult?: AlignmentResult | null;
+  hamtaWorkflowState?: HamtaWorkflowState | null;
+  onCancelHamtaAlignment?: () => void;
+  onRetryHamtaAlignment?: () => void;
+  hamtaCtcEvidenceLabel?: string | null;
+  onLoadExternalCtcOnnx?: (onnxFile: File, tokensFile: File) => Promise<void> | void;
+  onLoadExternalCtcJson?: (jsonFile: File) => Promise<void> | void;
+  onClearExternalCtc?: () => void;
   onOpenLinguisticsInspector?: () => void;
   onOpenExportModal?: () => void;
   focusPulseNonce?: number;
@@ -187,20 +195,83 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
     onWordKeyDown,
   }) => {
     const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
-    const hasConfidence = Number.isFinite(tok.confidence) && tok.confidence > 0;
+    const hasAlignmentError =
+      tok.alignmentStatus === 'ALIGNMENT_FAILED' ||
+      tok.alignmentStatus === 'TRANSCRIPT_MISMATCH_SUSPECTED' ||
+      tok.alignmentStatus === 'OUT_OF_AUDIO_RANGE';
+    const isSegmentAnchoredOnly =
+      tok.alignmentSource === 'SegmentAnchored' &&
+      tok.alignmentGranularity === 'SEGMENT_LEVEL';
+    const isEstimatedTiming =
+      !hasAlignmentError &&
+      !isSegmentAnchoredOnly &&
+      (tok.alignmentSource === 'Estimated' ||
+        tok.alignmentPrecision === 'distributed_segment') &&
+      tok.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
+      tok.alignmentPrecision !== 'missing' &&
+      tok.alignmentProvenance !== 'USER_EDITED_NEEDS_REALIGNMENT';
+    const isTimingValid =
+      !hasAlignmentError &&
+      tok.timingValid !== false &&
+      tok.alignmentSource !== 'Estimated' &&
+      tok.alignmentSource !== 'SegmentAnchored' &&
+      tok.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
+      tok.alignmentGranularity !== 'SEGMENT_LEVEL' &&
+      tok.alignmentPrecision !== 'missing' &&
+      tok.alignmentPrecision !== 'segment_anchored' &&
+      tok.alignmentPrecision !== 'distributed_segment';
+    const timingStatus: 'aligned' | 'segment-only' | 'estimated' | 'error' | 'unaligned' =
+      hasAlignmentError
+        ? 'error'
+        : isTimingValid
+          ? 'aligned'
+          : isSegmentAnchoredOnly
+            ? 'segment-only'
+            : isEstimatedTiming
+              ? 'estimated'
+              : 'unaligned';
+    const hasConfidence =
+      isTimingValid &&
+      tok.confidenceAvailable !== false &&
+      Number.isFinite(tok.confidence) &&
+      tok.confidence > 0;
     const clampedPct = Math.max(4, Math.min(100, activeProgressPct));
+    const timingTitleSuffix = hasConfidence
+      ? ` · ${(tok.confidence * 100).toFixed(0)}%${tok.alignmentProvenance ? ` (${tok.alignmentProvenance})` : ''}`
+      : hasAlignmentError
+        ? isFa
+          ? ` · خطا در هم‌ترازی (${tok.alignmentStatus})`
+          : ` · Alignment error (${tok.alignmentStatus})`
+        : isSegmentAnchoredOnly
+          ? isFa
+            ? ' · نشانگر قطعه گفتار (بدون زمان‌بندی واجی واژه)'
+            : ' · Segment navigation only (no word timing)'
+          : isEstimatedTiming
+            ? isFa
+              ? ' · زمان‌بندی تخمینی (بدون شواهد واژگانی)'
+              : ' · Estimated timing (unverified)'
+            : tok.alignmentProvenance === 'USER_EDITED_NEEDS_REALIGNMENT'
+              ? isFa
+                ? ' · ویرایش‌شده توسط کاربر (نیازمند هم‌ترازی مجدد)'
+                : ' · User edited (re-alignment needed)'
+              : !isTimingValid
+                ? isFa
+                  ? ' · زمان‌بندی دقیق ناموجود'
+                  : ' · Word timing unavailable'
+                : '';
 
     return (
       <button
         type="button"
         data-testid={`transcript-token-${tok.id}`}
+        data-timing-status={timingStatus}
         data-active-playhead={isActivePlayhead ? 'true' : undefined}
         data-spoken-past={isSpokenPast && !isActivePlayhead ? 'true' : undefined}
         aria-pressed={isSelected}
         onClick={(e) => onWordClick(tok, index, e)}
         onDoubleClick={() => onWordDoubleClick(tok, index)}
         onKeyDown={(e) => onWordKeyDown(tok, index, e)}
-        title={`${tok.speakerName || (isFa ? 'گوینده' : 'Speaker')} · ${startSec.toFixed(2)}s${hasConfidence ? ` · ${(tok.confidence * 100).toFixed(0)}%` : ''}`}
+        title={`${tok.speakerName || (isFa ? 'گوینده' : 'Speaker')} · ${startSec.toFixed(2)}s${timingTitleSuffix}`}
         className={`group relative inline-flex items-center sm:items-baseline gap-1 px-2 sm:px-1.5 min-h-[44px] sm:min-h-0 pt-0.5 pb-1 rounded-md leading-snug transition-colors cursor-pointer ${
           isDeleted
             ? 'text-[var(--avp-danger)] line-through decoration-2 decoration-[var(--avp-danger)] bg-[var(--avp-danger-soft)]/60'
@@ -218,11 +289,17 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
                       ? 'text-[var(--avp-text-faint)] line-through'
                       : tok.isDisfluency
                         ? 'bg-[var(--avp-danger-soft)] text-[var(--avp-danger)] ring-1 ring-inset ring-[var(--avp-danger)]/25 hover:opacity-90'
-                        : tok.hasTrailingEzafeRisk
-                          ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
-                          : isSpokenPast
-                            ? 'text-[var(--avp-text-secondary)]/85 hover:bg-[var(--avp-surface-hover)] hover:text-[var(--avp-text)]'
-                            : 'text-[var(--avp-text)] font-medium hover:bg-[var(--avp-surface-hover)]'
+                        : hasAlignmentError
+                          ? 'text-[var(--avp-danger)] underline decoration-wavy decoration-[var(--avp-danger)]/80 underline-offset-4 hover:bg-[var(--avp-danger-soft)]/40'
+                          : tok.alignmentProvenance === 'USER_EDITED_NEEDS_REALIGNMENT'
+                            ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
+                            : tok.hasTrailingEzafeRisk
+                              ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
+                              : !isTimingValid
+                                ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]/80' : 'text-[var(--avp-text)]'} underline decoration-dashed decoration-[var(--avp-border)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
+                                : isSpokenPast
+                                  ? 'text-[var(--avp-text-secondary)]/85 hover:bg-[var(--avp-surface-hover)] hover:text-[var(--avp-text)]'
+                                  : 'text-[var(--avp-text)] font-medium hover:bg-[var(--avp-surface-hover)]'
         }`}
       >
         <span
@@ -449,10 +526,19 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   prosodyAndChaptersReport,
   onApplyCustomLexicon,
   hamtaAlignmentResult = null,
+  hamtaWorkflowState = null,
+  onCancelHamtaAlignment,
+  onRetryHamtaAlignment,
+  hamtaCtcEvidenceLabel = null,
+  onLoadExternalCtcOnnx,
+  onLoadExternalCtcJson,
+  onClearExternalCtc,
   onOpenLinguisticsInspector,
   onOpenExportModal,
   focusPulseNonce = 0,
 }) => {
+  const [pendingCtcOnnxFile, setPendingCtcOnnxFile] = useState<File | null>(null);
+  const [pendingCtcTokensFile, setPendingCtcTokensFile] = useState<File | null>(null);
   const isFa = locale === 'fa';
   const [layer, setLayer] = useState<TranscriptLayer>('display');
   const [internalSelectedTokenIds, setInternalSelectedTokenIds] = useState<string[]>([]);
@@ -1551,11 +1637,128 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 className="w-full rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] p-2.5 text-xs"
               />
               {forcedAlignError && <p className="text-[var(--avp-danger)]">{forcedAlignError}</p>}
+              {(onLoadExternalCtcOnnx || onLoadExternalCtcJson) && (
+                <div
+                  data-testid="hamta-ctc-evidence-loader"
+                  className="rounded-lg border border-[var(--avp-border-subtle)] bg-[var(--avp-bg)] p-2 space-y-1.5 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--avp-text-secondary)]">
+                      {isFa
+                        ? 'شواهد آکوستیک CTC اختیاری (برای زمان‌بندی واژگانی دقیق):'
+                        : 'Optional CTC Acoustic Evidence (for word-level timing):'}
+                    </span>
+                    <span
+                      data-testid="hamta-ctc-status-label"
+                      className="font-mono text-[10px] text-[var(--avp-text-muted)]"
+                    >
+                      {hamtaCtcEvidenceLabel
+                        ? hamtaCtcEvidenceLabel
+                        : isFa
+                          ? 'فقط VAD (بدون مدل CTC)'
+                          : 'VAD only (no CTC model)'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onLoadExternalCtcOnnx && (
+                      <>
+                        <label className="avp-btn avp-btn-outline min-h-[28px] px-2 text-[10px] cursor-pointer">
+                          <span>{pendingCtcOnnxFile ? pendingCtcOnnxFile.name : isFa ? 'فایل .onnx' : '.onnx file'}</span>
+                          <input
+                            type="file"
+                            accept=".onnx"
+                            data-testid="input-hamta-ctc-onnx"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] ?? null;
+                              setPendingCtcOnnxFile(file);
+                              if (file && pendingCtcTokensFile) {
+                                void onLoadExternalCtcOnnx(file, pendingCtcTokensFile);
+                              }
+                            }}
+                          />
+                        </label>
+                        <label className="avp-btn avp-btn-outline min-h-[28px] px-2 text-[10px] cursor-pointer">
+                          <span>{pendingCtcTokensFile ? pendingCtcTokensFile.name : 'tokens.txt'}</span>
+                          <input
+                            type="file"
+                            accept=".txt"
+                            data-testid="input-hamta-ctc-tokens"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] ?? null;
+                              setPendingCtcTokensFile(file);
+                              if (file && pendingCtcOnnxFile) {
+                                void onLoadExternalCtcOnnx(pendingCtcOnnxFile, file);
+                              }
+                            }}
+                          />
+                        </label>
+                      </>
+                    )}
+                    {onLoadExternalCtcJson && (
+                      <label className="avp-btn avp-btn-outline min-h-[28px] px-2 text-[10px] cursor-pointer">
+                        <span>{isFa ? 'شواهد .ctc.json' : 'Load .ctc.json'}</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          data-testid="input-hamta-ctc-json"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void onLoadExternalCtcJson(file);
+                          }}
+                        />
+                      </label>
+                    )}
+                    {hamtaCtcEvidenceLabel && onClearExternalCtc && (
+                      <button
+                        type="button"
+                        data-testid="btn-clear-hamta-ctc"
+                        onClick={() => {
+                          setPendingCtcOnnxFile(null);
+                          setPendingCtcTokensFile(null);
+                          onClearExternalCtc();
+                        }}
+                        className="avp-btn avp-btn-outline min-h-[28px] px-2 text-[10px] text-[var(--avp-danger)]"
+                      >
+                        {isFa ? 'حذف شواهد CTC' : 'Clear CTC'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <AlignmentDiagnosticsPanel
                 result={hamtaAlignmentResult}
                 locale={locale}
                 onSeekSec={onSeekSec}
               />
+              {hamtaWorkflowState?.status === 'RUNNING' && (
+                <div
+                  data-testid="hamta-running-progress"
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--avp-brand)]/30 bg-[var(--avp-brand-soft)]/50 text-[11px]"
+                >
+                  <span className="flex items-center gap-1.5 text-[var(--avp-text)]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--avp-brand)]" aria-hidden="true" />
+                    <span>{hamtaWorkflowState.message}</span>
+                    {typeof hamtaWorkflowState.progressPct === 'number' && (
+                      <bdi dir="ltr" className="font-mono text-[10px]">
+                        ({hamtaWorkflowState.progressPct}%)
+                      </bdi>
+                    )}
+                  </span>
+                  {onCancelHamtaAlignment && (
+                    <button
+                      type="button"
+                      data-testid="btn-cancel-hamta-alignment"
+                      onClick={onCancelHamtaAlignment}
+                      className="avp-btn avp-btn-outline min-h-[26px] px-2 text-[10px] text-[var(--avp-danger)]"
+                    >
+                      {isFa ? 'لغو' : 'Cancel'}
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -1566,10 +1769,17 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 </button>
                 <button
                   type="submit"
+                  disabled={hamtaWorkflowState?.status === 'RUNNING'}
                   data-testid="btn-apply-forced-align"
-                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[28px]"
+                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[28px] disabled:opacity-50"
                 >
-                  {isFa ? 'اجرای هم‌ترازی همتا (HAMTA)' : 'Run HAMTA Alignment'}
+                  {hamtaWorkflowState?.status === 'RUNNING'
+                    ? isFa
+                      ? 'در حال هم‌ترازی...'
+                      : 'Aligning...'
+                    : isFa
+                      ? 'اجرای هم‌ترازی همتا (HAMTA)'
+                      : 'Run HAMTA Alignment'}
                 </button>
               </div>
             </form>
@@ -1818,6 +2028,53 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           )}
         </div>
       )}
+
+      {/* HAMTA Re-alignment Needed / Preserved Timing Compact Prompt */}
+      {hamtaWorkflowState &&
+        (hamtaWorkflowState.pendingRealignmentTokenIds.length > 0 ||
+          hamtaWorkflowState.status === 'RUNNING') && (
+          <div
+            data-testid="hamta-workflow-status-bar"
+            className="px-4 py-1.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/85 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+          >
+            <div className="flex items-center gap-1.5 text-[var(--avp-text-secondary)]">
+              {hamtaWorkflowState.status === 'RUNNING' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--avp-brand)] shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-[var(--avp-warning)] shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {hamtaWorkflowState.status === 'RUNNING'
+                  ? hamtaWorkflowState.message
+                  : isFa
+                    ? `${formatNumberForLocale(hamtaWorkflowState.pendingRealignmentTokenIds.length, { persianDigits })} واژه پس از ویرایش متن نیازمند هم‌ترازی مجدد با همتا است.`
+                    : `${hamtaWorkflowState.pendingRealignmentTokenIds.length} edited word(s) need HAMTA re-alignment.`}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {hamtaWorkflowState.status === 'RUNNING' && onCancelHamtaAlignment ? (
+                <button
+                  type="button"
+                  onClick={onCancelHamtaAlignment}
+                  className="avp-btn avp-btn-outline min-h-[26px] px-2 text-[10px] text-[var(--avp-danger)]"
+                >
+                  {isFa ? 'لغو هم‌ترازی' : 'Cancel'}
+                </button>
+              ) : (
+                onRetryHamtaAlignment && (
+                  <button
+                    type="button"
+                    data-testid="btn-hamta-realign-pending"
+                    onClick={onRetryHamtaAlignment}
+                    className="avp-btn avp-btn-outline min-h-[26px] px-2 text-[10px] text-[var(--avp-accent-text)]"
+                  >
+                    {isFa ? 'هم‌ترازی مجدد با همتا' : 'Re-align with HAMTA'}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
 
       {/* High-Scale Pagination Header (only shown for >1,500 words) */}
       {isWindowed && (
