@@ -153,6 +153,9 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
         onRestoreWord={transcriptProps.onRestoreWord}
         onRedactSelectedWords={transcriptProps.onRedactSelectedWords}
         onWsolaTimeStretchSelectedWords={transcriptProps.onWsolaTimeStretchSelectedWords}
+        onSplitToken={transcriptProps.onSplitToken}
+        onMergeSelectedTokens={transcriptProps.onMergeSelectedTokens}
+        onInsertTokenAfter={transcriptProps.onInsertTokenAfter}
         onClearSelection={handleClearUnifiedSelection}
       />
 

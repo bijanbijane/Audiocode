@@ -6,6 +6,7 @@ export type StudioWorkspaceTab =
   | 'graph'
   | 'storage'
   | 'shahab'
+  | 'hamta-benchmark'
   | 'research'
   | 'security'
   | 'portal';
@@ -19,6 +20,7 @@ export interface ParsedStudioRoute {
 
 const LAB_ROUTE_TABS: Record<string, StudioWorkspaceTab> = {
   '/lab/shahab': 'shahab',
+  '/lab/hamta-benchmark': 'hamta-benchmark',
   '/lab/graph': 'graph',
   '/lab/storage': 'storage',
   '/lab/research': 'research',
@@ -28,6 +30,7 @@ const LAB_ROUTE_TABS: Record<string, StudioWorkspaceTab> = {
 
 const VALID_LAB_TABS = new Set<string>([
   'shahab',
+  'hamta-benchmark',
   'graph',
   'storage',
   'research',

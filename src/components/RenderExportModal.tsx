@@ -22,7 +22,9 @@ import { AudioAsset, PersianWordToken, Track } from '../contracts/v1_2';
 import { SampleRate, TimeMath } from '../contracts/timebase.contract';
 import { flicksToSeconds, msToFlicks } from '../engine/timebase';
 import {
+  exportTranscriptToNistCtm,
   exportTranscriptToPraatTextGrid,
+  exportTranscriptToSrt,
   exportTranscriptToVtt,
 } from '../engine/persianAsrTranscriber';
 import { StudioWorkflowState } from '../workflow/StudioWorkflowController';
@@ -118,75 +120,19 @@ function buildCleanTranscriptText(tokens: PersianWordToken[], isFa: boolean): st
   return paragraphs.join('\n\n');
 }
 
-function formatSrtTimestamp(sec: number): string {
-  const safe = Math.max(0, sec);
-  const hours = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  const ms = Math.round((safe - Math.floor(safe)) * 1000);
-  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(
-    2,
-    '0',
-  )},${String(ms).padStart(3, '0')}`;
-}
-
-function buildSrtSubtitles(
-  tokens: readonly PersianWordToken[],
-  options?: { allowApproximateSubtitles?: boolean },
-): string {
-  const active = tokens.filter((t) => !t.isCrosstalkSuppressed);
-  if (active.length === 0) return '';
-
-  for (const tok of active) {
-    if (
-      !Number.isFinite(tok.range?.startFlicks) ||
-      !Number.isFinite(tok.range?.endFlicks) ||
-      tok.range.startFlicks < 0 ||
-      tok.range.endFlicks < tok.range.startFlicks
-    ) {
-      throw new Error(`INVALID_EXPORT_TIMESTAMPS:${tok.id}`);
-    }
+function deriveTokenExportTimingClass(
+  tok: PersianWordToken,
+): 'ACOUSTIC_WORD_LEVEL' | 'SEGMENT_LEVEL' | 'ESTIMATED' | 'UNALIGNED' {
+  if (tok.alignmentGranularity === 'TIMING_UNAVAILABLE' || tok.alignmentPrecision === 'missing') {
+    return 'UNALIGNED';
   }
-
-  const acousticTokens = active.filter(
-    (t) => isGenuineAcousticWordToken(t) && t.range.endFlicks > t.range.startFlicks,
-  );
-  const hasApproximateTokens = active.some(
-    (t) => !isGenuineAcousticWordToken(t),
-  );
-  const usableTokens = options?.allowApproximateSubtitles
-    ? active.filter(
-        (t) =>
-          t.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
-          t.alignmentPrecision !== 'missing' &&
-          t.range.endFlicks > t.range.startFlicks,
-      )
-    : !hasApproximateTokens && acousticTokens.length > 0
-      ? acousticTokens
-      : [];
-
-  if (usableTokens.length === 0) {
-    throw new Error('SUBTITLE_REQUIRES_TIMED_TOKENS_OR_EXPLICIT_CONFIRMATION');
+  if (isGenuineAcousticWordToken(tok) && tok.range.endFlicks > tok.range.startFlicks) {
+    return 'ACOUSTIC_WORD_LEVEL';
   }
-
-  const blocks: string[] = [];
-  const chunkSize = 8;
-  let cueIndex = 1;
-
-  for (let i = 0; i < usableTokens.length; i += chunkSize) {
-    const slice = usableTokens.slice(i, i + chunkSize);
-    const startSec = flicksToSeconds(slice[0].range.startFlicks);
-    const endSec = Math.max(
-      flicksToSeconds(slice[slice.length - 1].range.endFlicks),
-      startSec + 0.4,
-    );
-    const line = slice.map((w) => w.displayText).join(' ');
-    blocks.push(
-      `${cueIndex}\n${formatSrtTimestamp(startSec)} --> ${formatSrtTimestamp(endSec)}\n${line}`,
-    );
-    cueIndex += 1;
+  if (tok.alignmentSource === 'SegmentAnchored' || tok.alignmentPrecision === 'segment_anchored' || tok.alignmentGranularity === 'SEGMENT_LEVEL') {
+    return 'SEGMENT_LEVEL';
   }
-  return blocks.join('\n\n');
+  return 'ESTIMATED';
 }
 
 function buildAuditionSesxXml(params: {
@@ -458,7 +404,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
       return;
     }
     try {
-      const srt = buildSrtSubtitles(projectedExport.tokens, {
+      const srt = exportTranscriptToSrt(projectedExport.tokens, {
         allowApproximateSubtitles: confirmApproximateSubtitles,
       });
       const fileName = `${cleanBaseName || 'subtitles'}.srt`;
@@ -546,6 +492,38 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     }
   };
 
+  const handleExportNistCtm = () => {
+    if (!exportAssessment.canExportPraatWordTier) {
+      setExportedArtifactNotice(
+        exportAssessment.blockingReasonsFa[0] ??
+          (isFa
+            ? 'خروجی NIST CTM نیازمند زمان‌بندی آکوستیک واژگانی است و برای نشانگرهای تقریبی غیرفعال است.'
+            : 'NIST CTM export is blocked without acoustic word-level timestamps.'),
+      );
+      return;
+    }
+    try {
+      const ctm = exportTranscriptToNistCtm(
+        projectedExport.tokens,
+        cleanBaseName || 'avapardaz_utt',
+        1,
+      );
+      const fileName = `${cleanBaseName || 'alignment'}.ctm`;
+      triggerBrowserDownload(ctm || '', fileName, 'text/plain;charset=utf-8');
+      setExportedArtifactNotice(
+        isFa
+          ? `فایل هم‌ترازی استاندارد NIST CTM (${fileName}) دانلود شد.`
+          : `NIST CTM alignment exported (${fileName}).`,
+      );
+    } catch (err) {
+      setExportedArtifactNotice(
+        isFa
+          ? `خروجی NIST CTM مسدود شد: ${err instanceof Error ? err.message : String(err)}`
+          : `NIST CTM export blocked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   const handleExportProjectJson = () => {
     const fileName = `${cleanBaseName || 'project'}-summary.json`;
     const approvedEdlCount =
@@ -567,6 +545,15 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
         segmentOrEstimatedCount: exportAssessment.segmentOrEstimatedCount,
         hasUnalignedWords: exportAssessment.hasUnalignedWords,
         hasInvalidTimestamps: exportAssessment.hasInvalidTimestamps,
+        hamtaProvenance: {
+          status: workflowState.hamtaState.status,
+          backendMode: workflowState.hamtaState.backendMode,
+          effectiveGranularity: workflowState.hamtaState.effectiveGranularity,
+          timingClass: workflowState.hamtaState.lastResult?.timingClass ?? null,
+          modelId: workflowState.hamtaState.lastResult?.modelId ?? null,
+          modelRevision: workflowState.hamtaState.lastResult?.modelRevision ?? null,
+          pendingRealignmentCount: workflowState.hamtaState.pendingRealignmentTokenIds.length,
+        },
       },
       transcript: projectedExport.tokens.map((t) => {
         const hasValidRange =
@@ -578,13 +565,17 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
           t.confidenceAvailable === false || !isGenuineAcousticWordToken(t)
             ? null
             : t.confidence;
+        const timingClass = deriveTokenExportTimingClass(t);
         return {
+          id: t.id,
           text: t.displayText,
           speaker: t.speakerName || t.trackId,
           disfluency: Boolean(t.isDisfluency),
+          timingClass,
           alignmentSource: t.alignmentSource ?? null,
           alignmentGranularity: t.alignmentGranularity ?? null,
           alignmentPrecision: t.alignmentPrecision ?? null,
+          alignmentStatus: t.alignmentStatus ?? null,
           timingValid: t.timingValid !== false && hasValidRange && t.alignmentPrecision !== 'missing',
           confidence: honestConfidence,
           startSec: hasValidRange ? Number(flicksToSeconds(t.range.startFlicks).toFixed(3)) : null,
@@ -1167,6 +1158,40 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                           : isFa
                             ? 'تحلیل آوایی و واژگانی هم‌زمان با لایه وضعیت'
                             : 'Phonetic words, disfluencies & alignment_status tiers'
+                        : isFa
+                          ? 'مسدود: نیازمند هم‌ترازی آکوستیک واژگانی'
+                          : 'Blocked: requires acoustic word-level alignment'}
+                    </div>
+                  </div>
+                </div>
+                <Download className="w-3.5 h-3.5 text-[var(--avp-text-secondary)] shrink-0" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-export-ctm"
+                disabled={!exportAssessment.canExportPraatWordTier}
+                title={
+                  !exportAssessment.canExportPraatWordTier
+                    ? exportAssessment.blockingReasonsFa[0]
+                    : undefined
+                }
+                onClick={handleExportNistCtm}
+                className="w-full min-h-[44px] p-2.5 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-hover)] disabled:opacity-50 disabled:cursor-not-allowed text-start transition-colors flex items-center justify-between gap-2.5 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[var(--avp-surface-2)] border border-[var(--avp-border-subtle)] flex items-center justify-center text-[var(--avp-brand)] shrink-0">
+                    <FileCode2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--avp-text)]">
+                      {isFa ? 'زمان‌بندی استاندارد NIST CTM (.ctm)' : 'NIST CTM Alignment (.ctm)'}
+                    </div>
+                    <div className="text-[11px] text-[var(--avp-text-secondary)] truncate">
+                      {exportAssessment.canExportPraatWordTier
+                        ? isFa
+                          ? 'فقط واژگان دارای تایم‌کد آکوستیک دقیق (همتا)'
+                          : 'Acoustic word-level timings formatted for sclite/NIST'
                         : isFa
                           ? 'مسدود: نیازمند هم‌ترازی آکوستیک واژگانی'
                           : 'Blocked: requires acoustic word-level alignment'}

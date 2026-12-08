@@ -1,44 +1,43 @@
 /**
- * @file src/hamta/HamtaAdapters.ts
- * @description Canonical HAMTA Adapter Layer unifying existing algorithmic alignment backends
- * (`PersianCtcForcedAligner`, `WhisperCrossAttentionDtwAligner`, `SpeakerTurnBoundaryWordAligner`,
- * and `runPersianForcedAlignmentContract`) under HAMTA orchestration contracts.
- *
- * Strictly pure isomorphic TypeScript — zero ONNX Runtime, zero SHAHAB ASR worker lifecycle,
- * and zero model weight loading dependencies.
+ * HAMTA Adapters — Bridging SHAHAB ASR outputs, AudioTiming contracts, and external alignment
+ * representations into canonical HAMTA contracts without breaking engine boundaries.
  */
 
+import type { PersianForcedAlignmentOutput, AlignedTranscriptToken } from '../audio-timing/PersianAlignmentContract';
 import {
-  HamtaAlignmentEngine,
+  asSourceSamplePosition,
+  type SourceSamplePosition,
+} from '../audio-timing/SamplePosition';
+import { sourceSampleToDisplaySec } from '../audio-timing/TimeConversion';
+import type { PersianWordToken } from '../contracts/v1_2';
+import {
+  type AlignedWord,
+  type AlignmentRequestInput,
   type AlignmentResult,
-  type AlignmentTranscriptLayer,
-  type AlignmentTranscriptOrigin,
   type CtcLogProbEvidence,
-  type ModelWordTimestampEvidence,
   type TransducerEmissionEvidence,
-} from './HamtaAlignmentEngine.ts';
-import { PersianTextNormalizer, type TimedPersianToken } from '../ai-engine/PersianTextNormalizer.ts';
-import {
-  WhisperCrossAttentionDtwAligner,
-  type WhisperTokenWithLogProb,
-} from '../ai-engine/asr/WhisperCrossAttentionDtwAligner.ts';
-import {
-  SpeakerTurnBoundaryWordAligner,
-  type AlignedSpeakerTurn,
-  type SpeakerAttributedToken,
-} from '../ai-engine/asr/SpeakerTurnBoundaryWordAligner.ts';
-import { type SpeakerTimelineSegment } from '../ai-engine/MultiSpeakerDiarizationAndCrosstalkEngine.ts';
-import {
-  runPersianForcedAlignmentContract,
-  type PersianForcedAlignmentOutput,
-} from '../audio-timing/PersianAlignmentContract.ts';
+  type TransducerEmissionToken,
+} from './HamtaAlignmentEngine';
+
+export interface ShahabAsrSegmentLike {
+  readonly text: string;
+  readonly startSec?: number;
+  readonly endSec?: number;
+  readonly tokens?: readonly {
+    readonly token?: string;
+    readonly text?: string;
+    readonly startSec?: number;
+    readonly endSec?: number;
+    readonly emissionFrame?: number;
+    readonly confidence?: number;
+  }[];
+}
 
 /**
- * Executes CTC Viterbi forced alignment through HAMTA's canonical engine orchestrator
- * for any transcript origin (`SHAHAB_ASR`, `USER_CORRECTED`, or `INDEPENDENT_SCRIPT`).
+ * Builds an explicit HAMTA `AlignmentRequestInput` from SHAHAB ASR output without coupling
+ * HAMTA internals to any specific ASR runtime.
  */
-export function runHamtaCtcAdapter(params: {
-  readonly engine?: HamtaAlignmentEngine;
+export function buildHamtaRequestFromShahabTranscript(params: {
   readonly audioId: string;
   readonly audioSamples: Float32Array;
   readonly sampleRateHz: number;
@@ -46,15 +45,53 @@ export function runHamtaCtcAdapter(params: {
   readonly sourceOffsetSample?: number;
   readonly transcriptText: string;
   readonly transcriptRevisionId: string;
-  readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin: AlignmentTranscriptOrigin;
-  readonly shahabTranscriptJobId?: string | null;
-  readonly ctcEvidence: CtcLogProbEvidence;
-  readonly allowCache?: boolean;
-  readonly abortSignal?: AbortSignal;
-}): AlignmentResult {
-  const engine = params.engine ?? new HamtaAlignmentEngine();
-  return engine.submitAlignment({
+  readonly shahabTokens?: readonly PersianWordToken[];
+  readonly shahabSegments?: readonly ShahabAsrSegmentLike[];
+  readonly ctcEvidence?: CtcLogProbEvidence;
+  readonly modelId?: string;
+  readonly modelRevision?: string;
+  readonly frameStrideSec?: number;
+}): AlignmentRequestInput {
+  const frameStrideSec =
+    typeof params.frameStrideSec === 'number' && params.frameStrideSec > 0
+      ? params.frameStrideSec
+      : 0.04;
+
+  let transducerEvidence: TransducerEmissionEvidence | undefined;
+  if (!params.ctcEvidence && params.shahabSegments && params.shahabSegments.length > 0) {
+    const emissionTokens: TransducerEmissionToken[] = [];
+    for (const seg of params.shahabSegments) {
+      if (!seg.tokens) continue;
+      for (const t of seg.tokens) {
+        const label = t.token ?? t.text ?? '';
+        if (!label) continue;
+        const frame =
+          typeof t.emissionFrame === 'number' && Number.isFinite(t.emissionFrame)
+            ? Math.max(0, Math.round(t.emissionFrame))
+            : typeof t.startSec === 'number' && Number.isFinite(t.startSec)
+              ? Math.max(0, Math.round(t.startSec / frameStrideSec))
+              : null;
+        if (frame !== null) {
+          emissionTokens.push({
+            token: label,
+            emissionFrame: frame,
+            confidence: t.confidence,
+          });
+        }
+      }
+    }
+    if (emissionTokens.length > 0) {
+      transducerEvidence = {
+        tokens: emissionTokens,
+        frameStrideSec,
+        modelId: params.modelId ?? 'ramin-mahmoodi/persian-zipformer-asr',
+        modelRevision: params.modelRevision ?? 'unknown',
+        delayNote: 'Derived from SHAHAB transducer token emission timestamps (TOKEN_LEVEL).',
+      };
+    }
+  }
+
+  return {
     audioId: params.audioId,
     audioSamples: params.audioSamples,
     sampleRateHz: params.sampleRateHz,
@@ -62,171 +99,109 @@ export function runHamtaCtcAdapter(params: {
     sourceOffsetSample: params.sourceOffsetSample,
     transcriptText: params.transcriptText,
     transcriptRevisionId: params.transcriptRevisionId,
-    transcriptLayer: params.transcriptLayer,
-    transcriptOrigin: params.transcriptOrigin,
-    shahabTranscriptJobId: params.shahabTranscriptJobId,
+    transcriptLayer: 'VERBATIM',
+    transcriptOrigin: 'SHAHAB_ASR',
     ctcEvidence: params.ctcEvidence,
-    allowCache: params.allowCache,
-    abortSignal: params.abortSignal,
-  });
+    transducerEvidence,
+    activeAsrModelId: params.modelId,
+    activeAsrModelRevision: params.modelRevision,
+  };
 }
 
 /**
- * Bridges external ASR / DTW model word-level timestamp hypotheses through HAMTA's
- * canonical monotonic alignment verifier (`modelWordEvidence`).
+ * Converts a canonical `AlignmentResult` from HAMTA into the `PersianForcedAlignmentOutput`
+ * contract used by `src/audio-timing/`.
  */
-export function runHamtaModelWordVerificationAdapter(params: {
-  readonly engine?: HamtaAlignmentEngine;
-  readonly audioId: string;
-  readonly audioSamples: Float32Array;
-  readonly sampleRateHz: number;
-  readonly originalSampleRateHz?: number;
-  readonly transcriptText: string;
-  readonly transcriptRevisionId: string;
-  readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin: AlignmentTranscriptOrigin;
-  readonly modelWordEvidence: ModelWordTimestampEvidence;
-  readonly allowCache?: boolean;
-  readonly abortSignal?: AbortSignal;
-}): AlignmentResult {
-  const engine = params.engine ?? new HamtaAlignmentEngine();
-  return engine.submitAlignment({
-    audioId: params.audioId,
-    audioSamples: params.audioSamples,
-    sampleRateHz: params.sampleRateHz,
-    originalSampleRateHz: params.originalSampleRateHz ?? params.sampleRateHz,
-    transcriptText: params.transcriptText,
-    transcriptRevisionId: params.transcriptRevisionId,
-    transcriptLayer: params.transcriptLayer,
-    transcriptOrigin: params.transcriptOrigin,
-    modelWordEvidence: params.modelWordEvidence,
-    allowCache: params.allowCache,
-    abortSignal: params.abortSignal,
-  });
-}
-
-/**
- * Bridges Whisper cross-attention DTW output into HAMTA `TransducerEmissionEvidence`
- * and executes HAMTA canonical alignment so DTW tokens honor strict transcript preservation
- * and honest `TOKEN_LEVEL` / `LOW_OR_DEGRADED` provenance.
- */
-export function runHamtaWhisperDtwAdapter(params: {
-  readonly engine?: HamtaAlignmentEngine;
-  readonly audioId: string;
-  readonly audioSamples16k: Float32Array;
-  readonly originalSampleRateHz?: number;
-  readonly transcriptText: string;
-  readonly transcriptRevisionId: string;
-  readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin: AlignmentTranscriptOrigin;
-  readonly tokens: WhisperTokenWithLogProb[];
-  readonly crossAttentionHeads: Float32Array[];
-  readonly totalEncoderFramesPerRow: number;
-  readonly medianFilterWidth?: number;
-  readonly modelId?: string;
-  readonly modelRevision?: string;
-  readonly allowCache?: boolean;
-  readonly abortSignal?: AbortSignal;
-}): AlignmentResult {
-  const dtwWords = WhisperCrossAttentionDtwAligner.alignTokensAndGroupWords({
-    tokens: params.tokens,
-    crossAttentionHeads: params.crossAttentionHeads,
-    totalEncoderFramesPerRow: params.totalEncoderFramesPerRow,
-    actualAudioSamples16k: params.audioSamples16k.length,
-    medianFilterWidth: params.medianFilterWidth,
-  });
-
-  const frameStrideSec = 0.02;
-  const emissions: TransducerEmissionEvidence['emissions'] = dtwWords.map((w) => ({
-    tokenText: `\u2581${w.word}`,
-    frameIndex: Math.max(0, Math.round(w.relativeStartSec / frameStrideSec)),
-    rawLogProb:
-      typeof w.probability === 'number' && Number.isFinite(w.probability) && w.probability > 0
-        ? Number(Math.log(Math.min(1, w.probability)).toFixed(4))
-        : undefined,
-  }));
-
-  const engine = params.engine ?? new HamtaAlignmentEngine();
-  return engine.submitAlignment({
-    audioId: params.audioId,
-    audioSamples: params.audioSamples16k,
-    sampleRateHz: 16000,
-    originalSampleRateHz: params.originalSampleRateHz ?? 16000,
-    transcriptText: params.transcriptText,
-    transcriptRevisionId: params.transcriptRevisionId,
-    transcriptLayer: params.transcriptLayer,
-    transcriptOrigin: params.transcriptOrigin,
-    transducerEvidence: {
-      emissions,
-      frameStrideSec,
-      modelId: params.modelId ?? 'whisper-cross-attention-dtw',
-      modelRevision: params.modelRevision ?? '1.0.0',
-    },
-    allowCache: params.allowCache,
-    abortSignal: params.abortSignal,
-  });
-}
-
-/**
- * Attributes HAMTA `AlignmentResult` word intervals onto multi-speaker diarization turns
- * using `SpeakerTurnBoundaryWordAligner`. Unaligned or missing-timing words keep `timingValid: false`
- * so speaker attribution never snaps missing words onto nearby speakers.
- */
-export function attributeHamtaResultToSpeakerTurns(params: {
-  readonly hamtaResult: AlignmentResult;
-  readonly trackId?: string;
-  readonly speakerSegments: SpeakerTimelineSegment[];
-  readonly overlapCompetingMinRatio?: number;
-  readonly maxNearestSegmentSnapMs?: number;
-  readonly mergeShortInterruptionsUnderMs?: number;
-}): {
-  readonly attributedTokens: SpeakerAttributedToken[];
-  readonly turns: AlignedSpeakerTurn[];
-} {
-  const trackId = params.trackId ?? 'track-1';
-  const timedTokens: TimedPersianToken[] = params.hamtaResult.words.map((w) => {
-    const hasAcousticTiming =
-      w.acousticRange !== null &&
-      w.acousticRange.endFlicks > w.acousticRange.startFlicks &&
-      (w.status === 'ALIGNED' || w.status === 'PARTIALLY_ALIGNED');
-    return PersianTextNormalizer.createToken({
-      tokenId: w.wordId,
-      trackId,
-      originalText: w.originalSurface,
-      startFlicks: hasAcousticTiming ? w.acousticRange!.startFlicks : 0,
-      endFlicks: hasAcousticTiming ? w.acousticRange!.endFlicks : 0,
-      confidence:
-        hasAcousticTiming && typeof w.rawAcousticScore === 'number' && Number.isFinite(w.rawAcousticScore)
-          ? w.rawAcousticScore
-          : 0,
-      alignmentPrecision:
-        w.granularity === 'WORD_LEVEL'
-          ? 'ctc_frame_aligned'
-          : w.granularity === 'TOKEN_LEVEL'
-            ? 'model_timestamps'
-            : w.granularity === 'SEGMENT_LEVEL'
-              ? 'segment_only'
-              : 'missing',
-      timingValid: hasAcousticTiming,
-    });
-  });
-
-  return SpeakerTurnBoundaryWordAligner.alignTokensToSpeakerTurns(
-    timedTokens,
-    params.speakerSegments,
-    {
-      overlapCompetingMinRatio: params.overlapCompetingMinRatio,
-      maxNearestSegmentSnapMs: params.maxNearestSegmentSnapMs,
-      mergeShortInterruptionsUnderMs: params.mergeShortInterruptionsUnderMs,
-    },
-  );
-}
-
-/**
- * Delegates to canonical `PersianAlignmentContract` forced-alignment helper under HAMTA namespace.
- */
-export function runHamtaAlignmentContract(
-  params: Parameters<typeof runPersianForcedAlignmentContract>[0],
+export function adaptHamtaResultToAudioTimingContract(
+  result: AlignmentResult,
 ): PersianForcedAlignmentOutput {
-  return runPersianForcedAlignmentContract(params);
+  const tokens: AlignedTranscriptToken[] = [];
+  let alignedCount = 0;
+  let unalignedCount = 0;
+  let ambiguousCount = 0;
+
+  for (const w of result.words) {
+    const aligned = w.status === 'ALIGNED' && w.acousticRange !== null;
+    const rangeForSource = w.sourceRange ?? w.acousticRange;
+    const sourceRate = rangeForSource?.sampleRateHz ?? result.resamplingLineage.originalSampleRateHz;
+    const startPos: SourceSamplePosition | null =
+      aligned && rangeForSource ? asSourceSamplePosition(rangeForSource.startSample) : null;
+    const endPos: SourceSamplePosition | null =
+      aligned && rangeForSource ? asSourceSamplePosition(rangeForSource.endSample) : null;
+
+    if (aligned) alignedCount += 1;
+    else if (w.status === 'AMBIGUOUS') ambiguousCount += 1;
+    else unalignedCount += 1;
+
+    tokens.push({
+      tokenId: w.wordId,
+      originalToken: w.originalSurface,
+      alignmentNormalizedText: w.normalizedForm,
+      displayNormalizedText: w.normalizedForm,
+      sourceStartSample: startPos,
+      sourceEndSample: endPos,
+      derivedStartSec: startPos !== null ? sourceSampleToDisplaySec(startPos, sourceRate) : null,
+      derivedEndSec: endPos !== null ? sourceSampleToDisplaySec(endPos, sourceRate) : null,
+      sampleRate: sourceRate,
+      alignmentState:
+        w.status === 'ALIGNED'
+          ? 'ALIGNED'
+          : w.status === 'AMBIGUOUS'
+            ? 'AMBIGUOUS'
+            : w.status === 'ALIGNMENT_FAILED'
+              ? 'FAILED'
+              : 'UNALIGNED',
+      alignmentMethod:
+        aligned && result.backendMode === 'CTC_VITERBI_LOGPROBS'
+          ? 'CTC_VITERBI_FORCED_ALIGNMENT'
+          : aligned && result.backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
+            ? 'ASR_TOKEN_TIMESTAMP'
+            : 'NONE',
+      modelId: aligned ? result.modelId : null,
+      modelVersion: aligned ? result.modelRevision : null,
+      acousticScore: aligned ? w.rawModelScore : null,
+      evidenceProvenance: w.timingReliabilityReason,
+      warnings: w.warnings,
+    });
+  }
+
+  return {
+    tokens,
+    alignedCount,
+    approximateCount: 0,
+    unalignedCount,
+    ambiguousCount,
+  };
+}
+
+/**
+ * Extracts timed word intervals `(word, startSec, endSec)` solely from genuinely aligned words.
+ */
+export function extractTimedWordsFromHamtaResult(
+  result: AlignmentResult,
+): { readonly wordId: string; readonly word: string; readonly startSec: number; readonly endSec: number; readonly rawScore: number | null }[] {
+  const out: {
+    readonly wordId: string;
+    readonly word: string;
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly rawScore: number | null;
+  }[] = [];
+
+  for (const w of result.words as readonly AlignedWord[]) {
+    if (
+      (w.status === 'ALIGNED' || w.granularity === 'WORD_LEVEL' || w.granularity === 'TOKEN_LEVEL') &&
+      w.acousticRange &&
+      w.acousticRange.endSec > w.acousticRange.startSec
+    ) {
+      out.push({
+        wordId: w.wordId,
+        word: w.originalSurface,
+        startSec: w.acousticRange.startSec,
+        endSec: w.acousticRange.endSec,
+        rawScore: w.rawModelScore,
+      });
+    }
+  }
+  return out;
 }

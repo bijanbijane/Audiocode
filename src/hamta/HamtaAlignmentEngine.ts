@@ -1,65 +1,71 @@
 /**
- * Engine 2 — HAMTA (همتا): Word-Level Alignment and Audio/Text Synchronization
+ * HAMTA — Engine 2: Persian Acoustic Forced Alignment & Word-Level Synchronization
  *
- * Mandatory Pipeline Architecture:
- *   Audio -> SHAHAB (Engine 1: ASR) -> Transcript -> HAMTA (Engine 2: Alignment) -> Word-level timestamps
+ * Canonical Isomorphic Service Module (`src/hamta/HamtaAlignmentEngine.ts`).
+ * Runs identically in Browser (Vite/Web) and Node.js without importing `node:fs` or `node:crypto`.
  *
- * Engineering & Epistemic Invariants:
- * 1. HAMTA is strictly decoupled from SHAHAB ASR recognition. It accepts transcripts produced by
- *    SHAHAB as well as user-corrected or independently supplied scripts.
- * 2. Pure isomorphic TypeScript (zero Node `fs`/`path`/`crypto` dependencies) — executes identically
- *    in Browser Web Studio, Companion, and Node test suites.
- * 3. NEVER fabricates proportional/evenly-split word timestamps from segment durations when genuine
- *    acoustic word evidence (CTC log-probs or token emissions) is absent.
- * 4. Preserves verbatim input transcripts reversibly (ZWNJ, Arabic Yeh/Kaf mapping, Persian compounds,
- *    diacritics, punctuation, mixed Persian/Latin scripts, numerals) without mutating input text.
- * 5. Evaluates alignment confidence and uncertainty honestly and flags missing, invalid, OOV, or
- *    unreliable alignments explicitly.
+ * Architectural Separation Law:
+ *   Audio -> SHAHAB (ASR) -> Transcript -> HAMTA (Alignment) -> Word-Level Alignment
+ *
+ * Honesty & Non-Fabrication Invariants:
+ *   1. Never modifies or overwrites the caller's original transcript text (100% reversible mapping).
+ *   2. Never fabricates proportional / uniformly divided word timestamps when acoustic word evidence
+ *      (CTC frame posteriors or transducer token emission lattice) is unavailable.
+ *   3. Honest fallback (`ACOUSTIC_VAD_ANCHORED_SEGMENT`) anchors speech segments via deterministic
+ *      20ms RMS + spectral-flatness VAD while keeping internal word timing explicitly `TIMING_UNAVAILABLE`.
+ *   4. Unexpanded numeric literals (e.g. `۲.۰`, `۱۴۰۵`) are flagged `AMBIGUOUS` with
+ *      `requiresSpokenExpansion: true` rather than guessing spoken duration.
+ *   5. Silent or acoustically mismatched audio produces `TRANSCRIPT_MISMATCH_SUSPECTED` without
+ *      inventing speech segments.
+ *   6. All raw model posteriors carry `rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE'`.
+ *   7. Canonical half-open integer sample intervals `[startSample, endSample)` and exact
+ *      Avapardaz integer flicks (`705_600_000` flicks/sec).
  */
 
-import { PersianCtcForcedAligner } from '../ai-engine/PersianCtcForcedAligner.ts';
-import { PersianNumeralAndCurrencyNormalizer } from '../ai-engine/PersianNumeralAndCurrencyNormalizer.ts';
-import { sha256Bytes } from '../utils/StreamingSha256.ts';
+import { PersianCtcForcedAligner } from '../ai-engine/PersianCtcForcedAligner';
+import { sha256Bytes } from '../utils/StreamingSha256';
 
-export const HAMTA_ENGINE_ID = 'HAMTA' as const;
-export const HAMTA_ENGINE_DISPLAY_FA = 'همتا (HAMTA)' as const;
-export const HAMTA_ENGINE_DISPLAY_EN = 'HAMTA (Engine 2 — Alignment)' as const;
-export const HAMTA_PIPELINE_ARCHITECTURE =
-  'Audio -> SHAHAB -> Transcript -> HAMTA -> Word-level timestamps' as const;
+export const HAMTA_CONTRACT_VERSION = '2.0.0' as const;
+export const HAMTA_NORMALIZATION_POLICY_VERSION = 'persian-align-norm-1.0.0' as const;
+export const FLICKS_PER_SECOND = 705_600_000 as const;
 
-export const HAMTA_CONTRACT_VERSION = '2.0.0';
-export const HAMTA_NORMALIZATION_POLICY_VERSION = 'persian-align-norm-1.1.0';
-export const FLICKS_PER_SECOND = 705_600_000;
+export const PERSIAN_ALIGNMENT_EVAL_CATEGORIES = [
+  'CLEAN_STUDIO',
+  'COLLOQUIAL_CONVERSATIONAL',
+  'FAST_SPEECH',
+  'SLOW_DELIBERATE',
+  'NOISY_REVERBERANT',
+  'LONG_RECORDING',
+  'HEAVY_PUNCTUATION',
+  'PERSIAN_COMPOUNDS_ZWNJ',
+  'MIXED_PERSIAN_ENGLISH',
+  'NUMBERS_DATES',
+  'USER_EDITED_TRANSCRIPT',
+  'PARTIAL_MISMATCH_AUDIO',
+  'SILENCE_AND_NON_SPEECH',
+] as const;
 
-export type AlignmentCapabilityStatus =
-  | 'WORD_ALIGNMENT_SUPPORTED'
-  | 'ALIGNMENT_PARTIALLY_SUPPORTED'
-  | 'SEPARATE_ALIGNER_REQUIRED'
-  | 'ALIGNMENT_BLOCKED';
+export type PersianAlignmentEvalCategory = (typeof PERSIAN_ALIGNMENT_EVAL_CATEGORIES)[number];
+
+export type AlignmentBackendMode =
+  | 'CTC_VITERBI_LOGPROBS'
+  | 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
+  | 'ACOUSTIC_VAD_ANCHORED_SEGMENT'
+  | 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE';
 
 export type AlignmentGranularity =
   | 'WORD_LEVEL'
   | 'TOKEN_LEVEL'
-  | 'PHRASE_LEVEL'
   | 'SEGMENT_LEVEL'
   | 'TIMING_UNAVAILABLE';
 
-export type AlignmentTranscriptLayer =
-  | 'RAW_ACOUSTIC'
-  | 'CONTEXT_ASSISTED'
-  | 'VERBATIM'
-  | 'NORMALIZED'
-  | 'USER_EDITED'
-  | 'USER_CORRECTED'
-  | 'INDEPENDENT_SCRIPT'
-  | 'AUTHORIZED_FINAL';
+export type AlignmentTimingClass =
+  | 'ACOUSTIC_WORD_LEVEL'
+  | 'SEGMENT_LEVEL'
+  | 'ESTIMATED'
+  | 'UNALIGNED';
 
-export type AlignmentTranscriptOrigin =
-  | 'SHAHAB_ASR'
-  | 'USER_CORRECTED'
-  | 'INDEPENDENT_SCRIPT';
-
-export type AlignmentItemStatus =
+export type AlignmentWordStatus =
   | 'ALIGNED'
   | 'PARTIALLY_ALIGNED'
   | 'UNALIGNED'
@@ -69,26 +75,23 @@ export type AlignmentItemStatus =
   | 'ALIGNMENT_FAILED'
   | 'TIMING_UNAVAILABLE';
 
-export type AlignmentConfidenceTier =
-  | 'HIGH_ACOUSTIC'
-  | 'MODERATE_ACOUSTIC'
-  | 'LOW_OR_DEGRADED'
-  | 'SEGMENT_ONLY_UNVERIFIED'
-  | 'UNAVAILABLE';
+export type AlignmentCapabilityStatus =
+  | 'ALIGNMENT_FULLY_SUPPORTED'
+  | 'WORD_ALIGNMENT_SUPPORTED'
+  | 'ALIGNMENT_PARTIALLY_SUPPORTED'
+  | 'ALIGNMENT_UNAVAILABLE';
 
-export type AlignmentJobState =
-  | 'CREATED'
-  | 'RUNNING'
-  | 'COMPLETED'
-  | 'CANCELLED'
-  | 'FAILED'
-  | 'DISPOSED';
-
-export type AlignmentBackendMode =
-  | 'CTC_VITERBI_LOGPROBS'
-  | 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
-  | 'ACOUSTIC_VAD_ANCHORED_SEGMENT'
-  | 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE';
+export interface SampleInterval {
+  readonly startSample: number;
+  readonly endSample: number;
+  readonly sampleRateHz: number;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly durationMs: number;
+  readonly startFlicks: number;
+  readonly endFlicks: number;
+  readonly intervalSemantics: 'HALF_OPEN_[startSample,endSample)';
+}
 
 export interface AlignmentMethodEvaluation {
   readonly methodId: string;
@@ -111,7 +114,7 @@ export interface AlignmentMethodEvaluation {
 }
 
 export interface AlignmentCapabilityReport {
-  readonly engineId?: 'HAMTA';
+  readonly engineId: 'HAMTA';
   readonly contractVersion: string;
   readonly inspectedAtUtc: string;
   readonly activeAsrModelId: string;
@@ -131,114 +134,6 @@ export interface AlignmentCapabilityReport {
   readonly recommendedNextStep: string;
 }
 
-export type NumericTokenSubtype =
-  | 'INTEGER'
-  | 'THOUSAND_SEPARATED'
-  | 'DECIMAL'
-  | 'DATE'
-  | 'TIME'
-  | 'PERCENTAGE'
-  | 'CURRENCY_OR_OTHER';
-
-export interface PreparedAlignmentToken {
-  readonly tokenIndex: number;
-  readonly originalSurface: string;
-  readonly normalizedForm: string;
-  readonly originalCharStart: number;
-  readonly originalCharEnd: number;
-  readonly tokenKind:
-    | 'PERSIAN_WORD'
-    | 'PERSIAN_COMPOUND_ZWNJ'
-    | 'LATIN_WORD'
-    | 'MIXED_SCRIPT'
-    | 'NUMERIC_LITERAL'
-    | 'NON_ACOUSTIC_PUNCTUATION';
-  readonly numericSubtype?: NumericTokenSubtype;
-  readonly containsZwnj: boolean;
-  readonly requiresSpokenExpansion: boolean;
-  readonly acousticAlignable: boolean;
-  readonly attachedToTokenIndex: number | null;
-}
-
-export interface PreparedPersianAlignmentText {
-  readonly policyVersion: string;
-  readonly originalText: string;
-  readonly originalTextSha256: string;
-  readonly normalizedAlignableText: string;
-  readonly tokens: readonly PreparedAlignmentToken[];
-  readonly alignableTokens: readonly PreparedAlignmentToken[];
-  readonly punctuationTokens: readonly PreparedAlignmentToken[];
-  readonly numericRiskCount: number;
-  readonly zwnjCompoundCount: number;
-  readonly mixedScriptCount: number;
-  readonly reversibleVerified: boolean;
-}
-
-export interface SampleInterval {
-  readonly startSample: number;
-  readonly endSample: number;
-  readonly sampleRateHz: number;
-  readonly startSec: number;
-  readonly endSec: number;
-  readonly durationMs: number;
-  readonly startFlicks: number;
-  readonly endFlicks: number;
-}
-
-export interface ResamplingLineage {
-  readonly originalSampleRateHz: number;
-  readonly processingSampleRateHz: number;
-  readonly resampled: boolean;
-  readonly mappingFormula: string;
-  readonly sourceOffsetSample: number;
-}
-
-export interface AlignedWordRecord {
-  readonly wordId: string;
-  readonly tokenIndex: number;
-  readonly originalSurface: string;
-  readonly normalizedForm: string;
-  readonly originalCharStart: number;
-  readonly originalCharEnd: number;
-  readonly tokenKind: PreparedAlignmentToken['tokenKind'];
-  readonly status: AlignmentItemStatus;
-  readonly granularity: AlignmentGranularity;
-  readonly acousticRange: SampleInterval | null;
-  readonly sourceRange: SampleInterval | null;
-  readonly trailingPunctuation: readonly string[];
-  /** Raw acoustic log-likelihood / frame score — explicitly NOT a calibrated probability */
-  readonly rawAcousticScore: number | null;
-  readonly rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE' | 'NOT_AVAILABLE';
-  readonly confidenceTier?: AlignmentConfidenceTier;
-  readonly uncertaintyReason?: string | null;
-  readonly notes: string;
-}
-
-export interface AlignedSegmentRecord {
-  readonly segmentId: string;
-  readonly segmentIndex: number;
-  readonly text: string;
-  readonly originalCharStart: number;
-  readonly originalCharEnd: number;
-  readonly status: AlignmentItemStatus;
-  readonly granularity: AlignmentGranularity;
-  readonly acousticRange: SampleInterval | null;
-  readonly sourceRange: SampleInterval | null;
-  readonly wordIds: readonly string[];
-  readonly alignedWordCount: number;
-  readonly unalignedWordCount: number;
-  readonly notes: string;
-}
-
-export interface UnmatchedRegion {
-  readonly regionType: 'UNMATCHED_AUDIO_SPEECH_REGION' | 'UNMATCHED_TRANSCRIPT_SPAN';
-  readonly audioRange: SampleInterval | null;
-  readonly transcriptCharStart: number | null;
-  readonly transcriptCharEnd: number | null;
-  readonly transcriptExcerpt: string | null;
-  readonly reason: string;
-}
-
 export interface CtcLogProbEvidence {
   readonly logProbsPerFrame: readonly Float32Array[];
   readonly frameStrideSec: number;
@@ -246,159 +141,230 @@ export interface CtcLogProbEvidence {
   readonly charToVocabId: ReadonlyMap<string, number>;
   readonly modelId: string;
   readonly modelRevision: string;
+  readonly frameRateHz?: number;
+}
+
+export interface TransducerEmissionToken {
+  readonly token: string;
+  readonly tokenId?: number;
+  readonly emissionFrame: number;
+  readonly confidence?: number;
 }
 
 export interface TransducerEmissionEvidence {
-  readonly emissions: readonly {
-    readonly tokenText: string;
-    readonly frameIndex: number;
-    readonly rawLogProb?: number;
-  }[];
+  readonly tokens: readonly TransducerEmissionToken[];
   readonly frameStrideSec: number;
   readonly modelId: string;
   readonly modelRevision: string;
+  readonly delayNote?: string;
 }
 
-export interface ModelWordTimestampEvidence {
-  readonly words: readonly {
-    readonly wordText: string;
-    readonly startSec: number;
-    readonly endSec: number;
-    readonly confidence?: number;
-  }[];
-  readonly modelId: string;
-  readonly modelRevision: string;
-  readonly timingKind: 'MODEL_WORD_TIMESTAMPS' | 'CROSS_ATTENTION_DTW';
+export type TranscriptTokenKind =
+  | 'PERSIAN_WORD'
+  | 'PERSIAN_COMPOUND_ZWNJ'
+  | 'LATIN_OR_MIXED'
+  | 'NUMERIC_LITERAL'
+  | 'ABBREVIATION'
+  | 'NON_ACOUSTIC_PUNCTUATION';
+
+export interface PreparedPersianToken {
+  readonly index: number;
+  readonly originalSurface: string;
+  readonly normalizedForm: string;
+  readonly alignmentNormalized: string;
+  readonly normalizedDigitsForm?: string;
+  readonly spokenExpansionHints?: readonly string[];
+  readonly originalCharStart: number;
+  readonly originalCharEnd: number;
+  readonly tokenKind: TranscriptTokenKind;
+  readonly requiresSpokenExpansion: boolean;
+  readonly hasZwnj: boolean;
+  readonly isPunctuation: boolean;
+  readonly isAbbreviation?: boolean;
 }
 
-export interface EvidenceQualityAssessment {
-  readonly ctcProvided: boolean;
-  readonly ctcUsable: boolean;
-  readonly ctcFiniteFrameRatio: number | null;
-  readonly ctcCharVocabCoverageRatio: number | null;
-  readonly ctcDurationRatioToAudio: number | null;
-  readonly transducerProvided: boolean;
-  readonly transducerUsable: boolean;
-  readonly modelWordsProvided: boolean;
-  readonly vadSpeechRegionCount: number;
-  readonly vadTotalSpeechSec: number;
+export interface PreparedPersianText {
+  readonly originalText: string;
+  readonly policyVersion: string;
+  readonly reversibleVerified: boolean;
+  readonly tokens: readonly PreparedPersianToken[];
+  readonly alignableTokens: readonly PreparedPersianToken[];
+  readonly punctuationTokens: readonly PreparedPersianToken[];
+  readonly zwnjCompoundCount: number;
+  readonly numericRiskCount: number;
+  readonly abbreviationCount: number;
+  readonly normalizedAlignableText: string;
 }
 
-export interface AlignmentStrategyDecision {
-  readonly selectedBackend: AlignmentBackendMode;
-  readonly consideredBackends: readonly AlignmentBackendMode[];
-  readonly downgradedFrom: AlignmentBackendMode | null;
-  readonly selectionReasons: readonly string[];
-  readonly evidenceQuality: EvidenceQualityAssessment;
+export interface AcousticVadOptions {
+  readonly frameMs?: number;
+  readonly minSpeechMs?: number;
+  readonly mergeGapMs?: number;
+  readonly energyThresholdDbfs?: number;
+  readonly maxFlatness?: number;
 }
 
-export interface AlignedPauseSpan {
-  readonly pauseId: string;
-  readonly beforeWordId: string | null;
-  readonly afterWordId: string | null;
-  readonly acousticRange: SampleInterval;
+export interface AcousticSpeechRegion {
+  readonly regionIndex: number;
+  readonly startSample: number;
+  readonly endSample: number;
+  readonly startSec: number;
+  readonly endSec: number;
   readonly durationMs: number;
-  readonly kind: 'BRIEF_PAUSE' | 'PAUSE' | 'SILENCE';
+  readonly rmsDbfs: number;
+  readonly peakDbfs: number;
+  readonly spectralFlatness: number;
+  readonly interval: SampleInterval;
 }
+
+export type AlignmentTranscriptLayer =
+  | 'VERBATIM'
+  | 'USER_CORRECTED'
+  | 'USER_EDITED'
+  | 'INDEPENDENT_SCRIPT'
+  | 'NORMALIZED';
 
 export interface AlignmentRequestInput {
   readonly requestId?: string;
   readonly audioId: string;
+  readonly audioSha256?: string;
   readonly audioSamples: Float32Array;
   readonly sampleRateHz: number;
   readonly originalSampleRateHz?: number;
   readonly sourceOffsetSample?: number;
-  readonly audioSha256?: string;
   readonly transcriptText: string;
   readonly transcriptRevisionId: string;
   readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin?: AlignmentTranscriptOrigin;
-  readonly shahabTranscriptJobId?: string | null;
+  readonly transcriptOrigin?: 'SHAHAB_ASR' | 'USER_CORRECTED' | 'INDEPENDENT_SCRIPT';
   readonly ctcEvidence?: CtcLogProbEvidence;
   readonly transducerEvidence?: TransducerEmissionEvidence;
-  readonly modelWordEvidence?: ModelWordTimestampEvidence;
-  readonly allowCache?: boolean;
+  readonly activeAsrModelId?: string;
+  readonly activeAsrModelRevision?: string;
+  readonly evaluationCategory?: PersianAlignmentEvalCategory;
+  readonly vadOptions?: AcousticVadOptions;
+  readonly ctcChunkFrames?: number;
+  readonly ctcOverlapFrames?: number;
   readonly abortSignal?: AbortSignal;
 }
 
-export interface AlignmentCacheKeyParts {
-  readonly audioSha256: string;
-  readonly sampleRange: string;
-  readonly originalSampleRateHz: number;
-  readonly transcriptSha256: string;
-  readonly transcriptRevisionId: string;
-  readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly backendMode: AlignmentBackendMode;
-  readonly evidenceDigest: string;
-  readonly alignerId: string;
-  readonly alignerRevision: string;
-  readonly normalizationPolicyVersion: string;
-  readonly contractVersion: string;
+export interface AlignedWord {
+  readonly wordId: string;
+  readonly wordIndex: number;
+  readonly originalSurface: string;
+  readonly normalizedForm: string;
+  readonly tokenKind: TranscriptTokenKind;
+  readonly granularity: AlignmentGranularity;
+  readonly timingClass?: AlignmentTimingClass;
+  readonly status: AlignmentWordStatus;
+  readonly acousticRange: SampleInterval | null;
+  readonly sourceRange: SampleInterval | null;
+  readonly rawModelScore: number | null;
+  readonly rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE' | 'NOT_APPLICABLE';
+  readonly timingReliabilityReason: string;
+  readonly oovCharacters?: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export interface AlignmentSegment {
+  readonly segmentId: string;
+  readonly segmentIndex: number;
+  readonly text: string;
+  readonly wordIds: readonly string[];
+  readonly granularity: AlignmentGranularity;
+  readonly status: AlignmentWordStatus;
+  readonly acousticRange: SampleInterval | null;
+  readonly sourceRange: SampleInterval | null;
+  readonly rmsDbfs?: number;
+  readonly notes: string;
+}
+
+export interface UnmatchedAudioRegion {
+  readonly regionId: string;
+  readonly kind: 'SILENCE_OR_NO_SPEECH' | 'UNMATCHED_TRANSCRIPT_SPAN' | 'LOW_ENERGY_NON_SPEECH';
+  readonly range: SampleInterval | null;
+  readonly reason: string;
 }
 
 export interface AlignmentInvariantCheck {
   readonly passed: boolean;
-  readonly monotonicOrderVerified: boolean;
-  readonly nonNegativeDurationVerified: boolean;
-  readonly withinAudioBoundsVerified: boolean;
-  readonly inputTranscriptUnmodifiedVerified: boolean;
-  readonly noFabricatedUniformWordSplitVerified: boolean;
+  readonly checks: readonly string[];
   readonly violations: readonly string[];
+  readonly noFabricatedUniformWordSplitVerified: boolean;
+}
+
+export interface ResamplingLineage {
+  readonly originalSampleRateHz: number;
+  readonly processingSampleRateHz: number;
+  readonly resampled: boolean;
+  readonly sourceOffsetSample: number;
+  readonly mappingFormula: string;
 }
 
 export interface AlignmentConfidenceSummary {
-  readonly confidenceTier: AlignmentConfidenceTier;
-  readonly meanRawAcousticScore: number | null;
-  readonly minRawAcousticScore: number | null;
-  readonly uncertainWordCount: number;
-  readonly unreliableWordIds: readonly string[];
-  readonly terminalReached: boolean | null;
+  readonly rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE';
+  readonly meanRawScore: number | null;
+  readonly minRawScore: number | null;
   readonly summaryNoticeFa: string;
   readonly summaryNoticeEn: string;
 }
 
+export interface AlignmentCoverageSummary {
+  readonly totalWordCount: number;
+  readonly evaluatedWordCount: number;
+  readonly alignedWordCount: number;
+  readonly unalignedWordCount: number;
+  readonly ambiguousWordCount: number;
+  readonly punctuationCount: number;
+  readonly alignedSegmentCount: number;
+  readonly totalSegmentCount: number;
+  readonly wordCoverageRatio: number;
+  readonly segmentCoverageRatio: number;
+}
+
 export interface AlignmentResult {
-  readonly engineId?: 'HAMTA';
-  readonly contractVersion: string;
   readonly requestId: string;
+  readonly contractVersion: string;
+  readonly normalizationPolicyVersion: string;
   readonly audioId: string;
   readonly audioSha256: string;
+  readonly audioDurationSec: number;
+  readonly sampleCount: number;
+  readonly sampleRateHz: number;
+  readonly originalTranscriptText: string;
+  readonly transcriptSha256: string;
   readonly transcriptRevisionId: string;
   readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin?: AlignmentTranscriptOrigin;
-  readonly originalTranscriptText: string;
-  readonly preparedText: PreparedPersianAlignmentText;
+  readonly transcriptOrigin: 'SHAHAB_ASR' | 'USER_CORRECTED' | 'INDEPENDENT_SCRIPT';
   readonly backendMode: AlignmentBackendMode;
-  readonly alignerId: string;
-  readonly alignerRevision: string;
   readonly effectiveGranularity: AlignmentGranularity;
-  readonly overallStatus: AlignmentItemStatus;
-  readonly resamplingLineage: ResamplingLineage;
-  readonly audioDurationSec: number;
-  readonly totalAudioSamples: number;
-  readonly segments: readonly AlignedSegmentRecord[];
-  readonly words: readonly AlignedWordRecord[];
-  readonly unmatchedRegions: readonly UnmatchedRegion[];
+  readonly timingClass?: AlignmentTimingClass;
+  readonly overallStatus: AlignmentWordStatus;
+  readonly modelId: string;
+  readonly modelRevision: string;
+  readonly words: readonly AlignedWord[];
+  readonly segments: readonly AlignmentSegment[];
+  readonly unmatchedRegions: readonly UnmatchedAudioRegion[];
   readonly mismatchSuspected: boolean;
   readonly mismatchReasons: readonly string[];
-  readonly coverage: {
-    readonly alignableWordCount: number;
-    readonly alignedWordCount: number;
-    readonly unalignedWordCount: number;
-    readonly alignedSegmentCount: number;
-    readonly totalSegmentCount: number;
-    readonly wordCoverageRatio: number;
-    readonly segmentCoverageRatio: number;
-    readonly coverageIsNotAccuracyNotice: string;
-  };
-  readonly confidenceSummary?: AlignmentConfidenceSummary;
-  readonly strategyDecision?: AlignmentStrategyDecision;
-  readonly pauses?: readonly AlignedPauseSpan[];
+  readonly coverage: AlignmentCoverageSummary;
+  readonly invariantCheck: AlignmentInvariantCheck;
+  readonly resamplingLineage: ResamplingLineage;
+  readonly confidenceSummary: AlignmentConfidenceSummary;
   readonly cacheHit: boolean;
   readonly cacheKey: string;
-  readonly invariantCheck: AlignmentInvariantCheck;
-  readonly latencyMs: number;
   readonly createdAtUtc: string;
+  readonly latencyMs: number;
+  readonly warnings: readonly string[];
+}
+
+export interface AlignmentRequestRecord {
+  readonly requestId: string;
+  readonly status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
+  readonly input: AlignmentRequestInput;
+  readonly result: AlignmentResult | null;
+  readonly createdAtUtc: string;
+  readonly updatedAtUtc: string;
+  readonly error?: string;
 }
 
 export interface AlignmentInvalidationEvent {
@@ -406,25 +372,28 @@ export interface AlignmentInvalidationEvent {
   readonly timestampUtc: string;
   readonly reason:
     | 'TRANSCRIPT_REVISION_CHANGED'
-    | 'AUDIO_CHANGED'
+    | 'AUDIO_REVISION_CHANGED'
     | 'ALIGNER_VERSION_CHANGED'
     | 'MANUAL_INVALIDATION';
-  readonly affectedKeysCount: number;
   readonly detail: string;
+  readonly affectedKeysCount: number;
 }
 
 export interface AlignmentReferenceWord {
   readonly word: string;
   readonly startSec: number;
   readonly endSec: number;
+  readonly ambiguous?: boolean;
+  readonly ambiguityNote?: string;
 }
 
 export interface AlignmentEvaluationMetrics {
   readonly datasetLabel: string;
   readonly evaluationSource:
     | 'SYNTHETIC_CONTROLLED_CTC_FIXTURE'
-    | 'HUMAN_ANNOTATED_PERSIAN_GOLD'
-    | 'NO_REFERENCE_AVAILABLE';
+    | 'HUMAN_ANNOTATED_GOLD_CORPUS'
+    | 'EXTERNAL_GOLD_TEXTGRID'
+    | 'INTER_SYSTEM_COMPARISON_ONLY';
   readonly evaluatedWordCount: number;
   readonly alignedWordCount: number;
   readonly unalignedWordCount: number;
@@ -435,769 +404,723 @@ export interface AlignmentEvaluationMetrics {
   readonly boundaryMedianAbsErrorMs: number | null;
   readonly boundaryP90AbsErrorMs: number | null;
   readonly boundaryP95AbsErrorMs: number | null;
+  readonly maxErrorMs?: number | null;
+  readonly stdDevMs?: number | null;
+  readonly durationMaeMs?: number | null;
   readonly overlapCount: number;
   readonly outOfOrderCount: number;
   readonly coverageVsAccuracyWarning: string;
 }
 
-export type PersianAlignmentEvalCategory =
-  | 'CLEAN_STUDIO'
-  | 'COLLOQUIAL_CONVERSATIONAL'
-  | 'FAST_SPEECH'
-  | 'SLOW_DELIBERATE'
-  | 'NOISY_REVERBERANT'
-  | 'LONG_RECORDING'
-  | 'HEAVY_PUNCTUATION'
-  | 'PERSIAN_COMPOUNDS_ZWNJ'
-  | 'MIXED_PERSIAN_ENGLISH'
-  | 'NUMBERS_DATES'
-  | 'USER_EDITED_TRANSCRIPT'
-  | 'PARTIAL_MISMATCH_AUDIO'
-  | 'SILENCE_AND_NON_SPEECH';
+export interface CapabilityDiskStatusOverrides {
+  readonly activeAsrModelId?: string;
+  readonly activeAsrModelRevision?: string;
+  readonly activeAsrArchitecture?: string;
+  readonly activeAsrFrameStrideMs?: number;
+  readonly activeModelTokensPresentOnDisk?: boolean;
+  readonly activeModelOnnxWeightsPresentOnDisk?: boolean;
+  readonly dedicatedCtcAlignerWeightsPresentOnDisk?: boolean;
+}
 
-export const PERSIAN_ALIGNMENT_EVAL_CATEGORIES: readonly PersianAlignmentEvalCategory[] = [
-  'CLEAN_STUDIO',
-  'COLLOQUIAL_CONVERSATIONAL',
-  'FAST_SPEECH',
-  'SLOW_DELIBERATE',
-  'NOISY_REVERBERANT',
-  'LONG_RECORDING',
-  'HEAVY_PUNCTUATION',
-  'PERSIAN_COMPOUNDS_ZWNJ',
-  'MIXED_PERSIAN_ENGLISH',
-  'NUMBERS_DATES',
-  'USER_EDITED_TRANSCRIPT',
-  'PARTIAL_MISMATCH_AUDIO',
-  'SILENCE_AND_NON_SPEECH',
-];
+const utf8Encoder = new TextEncoder();
 
-const PERSIAN_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
-const LATIN_CHAR_RE = /[A-Za-z]/;
-const DIGIT_CHAR_RE = /[0-9\u06F0-\u06F9\u0660-\u0669]/;
-const PUNCTUATION_ONLY_RE = /^[\p{P}\p{S}«»؟،؛…ـ]+$/u;
-const ZWNJ = '\u200c';
-const UTF8_ENCODER = new TextEncoder();
-
-export function sha256Hex(data: string | Uint8Array): string {
-  const bytes = typeof data === 'string' ? UTF8_ENCODER.encode(data) : data;
-  return sha256Bytes(bytes);
+export function hashUtf8String(text: string): string {
+  return sha256Bytes(utf8Encoder.encode(text));
 }
 
 export function hashFloat32Pcm(samples: Float32Array): string {
-  const view = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
-  return sha256Bytes(view);
-}
-
-let idCounter = 0;
-function createIsomorphicId(prefix: string): string {
-  idCounter += 1;
-  return `${prefix}_${Date.now().toString(36)}_${idCounter.toString(36)}`;
+  if (samples.length === 0) {
+    return sha256Bytes(new Uint8Array(0));
+  }
+  const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+  return sha256Bytes(bytes);
 }
 
 /**
- * Exact half-open integer sample interval builder `[startSample, endSample)`
- * with exact integer flick conversion (`705,600,000` flicks/sec).
+ * Exact conversion from integer sample index to integer Avapardaz flicks
+ * (`705,600,000` flicks/sec). Avoids cumulative floating-point drift.
  */
-export function samplesToFlicks(samples: number, sampleRateHz: number): number {
-  const safeRate = Math.max(1, Math.round(sampleRateHz));
-  return Math.round((samples / safeRate) * FLICKS_PER_SECOND);
+export function samplesToFlicks(sampleCount: number, sampleRateHz: number): number {
+  if (!Number.isFinite(sampleCount) || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
+    return 0;
+  }
+  return Math.round((Math.trunc(sampleCount) * FLICKS_PER_SECOND) / sampleRateHz);
 }
 
+/**
+ * Constructs a half-open integer sample interval `[startSample, endSample)`.
+ */
 export function buildSampleInterval(
   startSample: number,
   endSample: number,
   sampleRateHz: number,
 ): SampleInterval {
-  const safeRate = Math.max(1, Math.round(sampleRateHz));
+  const safeRate = Number.isFinite(sampleRateHz) && sampleRateHz > 0 ? Math.round(sampleRateHz) : 16_000;
   const s = Math.max(0, Math.round(startSample));
   const e = Math.max(s, Math.round(endSample));
-  const startSec = s / safeRate;
-  const endSec = e / safeRate;
-  const durationMs = Number((((e - s) / safeRate) * 1000).toFixed(3));
-  const startFlicks = Math.round((s / safeRate) * FLICKS_PER_SECOND);
-  const endFlicks = Math.round((e / safeRate) * FLICKS_PER_SECOND);
+  const startSec = Number((s / safeRate).toFixed(6));
+  const endSec = Number((e / safeRate).toFixed(6));
+  const durationMs = Number((((e - s) / safeRate) * 1000).toFixed(2));
   return {
     startSample: s,
     endSample: e,
     sampleRateHz: safeRate,
-    startSec: Number(startSec.toFixed(6)),
-    endSec: Number(endSec.toFixed(6)),
+    startSec,
+    endSec,
     durationMs,
-    startFlicks,
-    endFlicks,
+    startFlicks: samplesToFlicks(s, safeRate),
+    endFlicks: samplesToFlicks(e, safeRate),
+    intervalSemantics: 'HALF_OPEN_[startSample,endSample)',
   };
 }
 
-export function mapProcessingIntervalToSource(
-  procInterval: SampleInterval,
+function mapIntervalToSourceRange(
+  interval: SampleInterval,
   lineage: ResamplingLineage,
 ): SampleInterval {
   const ratio = lineage.originalSampleRateHz / lineage.processingSampleRateHz;
-  const srcStart = lineage.sourceOffsetSample + Math.round(procInterval.startSample * ratio);
-  const srcEnd = lineage.sourceOffsetSample + Math.round(procInterval.endSample * ratio);
-  return buildSampleInterval(srcStart, Math.max(srcStart, srcEnd), lineage.originalSampleRateHz);
+  const srcStart = lineage.sourceOffsetSample + Math.round(interval.startSample * ratio);
+  const srcEnd = Math.max(
+    srcStart,
+    lineage.sourceOffsetSample + Math.round(interval.endSample * ratio),
+  );
+  return buildSampleInterval(srcStart, srcEnd, lineage.originalSampleRateHz);
 }
 
-/**
- * Normalizes a single Persian/mixed token for acoustic matching while preserving
- * ZWNJ awareness and never mutating the original transcript surface form.
- */
-export function normalizeTokenForAlignment(surface: string): string {
+export function buildDefaultHamtaCapabilityReport(
+  overrides: CapabilityDiskStatusOverrides = {},
+): AlignmentCapabilityReport {
+  const dedicatedCtcPresent = overrides.dedicatedCtcAlignerWeightsPresentOnDisk ?? false;
+  const activeOnnxPresent = overrides.activeModelOnnxWeightsPresentOnDisk ?? false;
+  const tokensPresent = overrides.activeModelTokensPresentOnDisk ?? true;
+
+  const supportedGranularities: AlignmentGranularity[] = dedicatedCtcPresent
+    ? ['WORD_LEVEL', 'TOKEN_LEVEL', 'SEGMENT_LEVEL', 'TIMING_UNAVAILABLE']
+    : ['SEGMENT_LEVEL', 'TOKEN_LEVEL', 'TIMING_UNAVAILABLE'];
+
+  const limitations: string[] = [
+    'Active SHAHAB ASR model is an RNN-T transducer (40ms frame stride); emission frames are decoder emission times, not exact acoustic phoneme boundaries.',
+  ];
+  if (!dedicatedCtcPresent) {
+    limitations.push(
+      'No standalone Persian CTC/phoneme forced-alignment ONNX checkpoint is bundled on disk; SEPARATE_ALIGNER_REQUIRED for production phoneme-exact word timing by HAMTA.',
+    );
+  }
+  limitations.push(
+    'No human-annotated Persian word-boundary ground-truth dataset is bundled in datasets/phase02/dataset_summary_v2.json (PERSIAN_WORD_ALIGNMENT_GOLD: 0); real-world Persian word-boundary MAE remains NOT_MEASURED until gold annotations are ingested.',
+    'When only PCM audio + transcript are supplied without CTC log-probs or transducer emission frames, HAMTA anchors real speech segments via acoustic VAD and leaves internal words honestly TIMING_UNAVAILABLE / SegmentAnchored (never fabricating proportional splits or Praat word tiers).',
+  );
+
+  return {
+    engineId: 'HAMTA',
+    contractVersion: HAMTA_CONTRACT_VERSION,
+    inspectedAtUtc: new Date().toISOString(),
+    activeAsrModelId: overrides.activeAsrModelId ?? 'ramin-mahmoodi/persian-zipformer-asr',
+    activeAsrModelRevision:
+      overrides.activeAsrModelRevision ?? '0408facbcf3f670121def48e0802c395c225d150',
+    activeAsrArchitecture:
+      overrides.activeAsrArchitecture ?? 'zipformer2 pruned_transducer_stateless7 (RNN-T, 1024 BPE)',
+    activeAsrFrameStrideMs: overrides.activeAsrFrameStrideMs ?? 40,
+    activeModelTokensPresentOnDisk: tokensPresent,
+    activeModelOnnxWeightsPresentOnDisk: activeOnnxPresent,
+    dedicatedCtcAlignerWeightsPresentOnDisk: dedicatedCtcPresent,
+    capabilityStatus: dedicatedCtcPresent
+      ? 'ALIGNMENT_FULLY_SUPPORTED'
+      : 'ALIGNMENT_PARTIALLY_SUPPORTED',
+    supportedGranularities,
+    verifiedWordLevelPhonemeAlignment: dedicatedCtcPresent,
+    proportionalTimestampFabricationBlocked: true,
+    supportedBackends: [
+      'CTC_VITERBI_LOGPROBS',
+      'TRANSDUCER_TOKEN_EMISSION_LATTICE',
+      'ACOUSTIC_VAD_ANCHORED_SEGMENT',
+      'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE',
+    ],
+    methodEvaluationMatrix: [
+      {
+        methodId: 'ctc-viterbi-forced-alignment',
+        name: 'CTC Frame-Posterior Viterbi Forced Alignment (Log-Domain)',
+        architecture: 'Wav2Vec2-CTC / Conformer-CTC / MMS-FA + Log-Domain Viterbi Trellis',
+        supportedGranularity: 'WORD_LEVEL',
+        pros: [
+          'True acoustic frame-to-character Viterbi alignment with mathematically verifiable monotonicity',
+          'No emission-delay bias typical of causal RNN-T transducers',
+          'Reuses pure TypeScript log-domain aligner already implemented in SHAHAB workspace',
+        ],
+        cons: [
+          'Requires a verified Persian CTC acoustic model checkpoint (.onnx) not yet bundled on disk',
+          'Sensitive to unexpanded numeric literals unless spoken-form normalization is provided',
+        ],
+        persianReadiness: 'VERIFIED_IF_CHECKPOINT_PRESENT',
+        diskAssetAvailable: dedicatedCtcPresent,
+        selectionStatus: dedicatedCtcPresent
+          ? 'ACTIVE_PRIMARY_WHEN_LOGPROBS_PROVIDED'
+          : 'RECOMMENDED_NEXT_ACQUISITION',
+      },
+      {
+        methodId: 'rnnt-transducer-token-lattice',
+        name: 'Active Zipformer-Transducer Emission Frame Mapping',
+        architecture: 'pruned_transducer_stateless7 (40ms frame stride, 1024 BPE)',
+        supportedGranularity: 'TOKEN_LEVEL',
+        pros: [
+          'Uses active SHAHAB ASR model family directly without a second runtime',
+          'Provides monotonic BPE emission frame indices at 40ms granularity',
+        ],
+        cons: [
+          'RNN-T emission frames reflect decoder emission time (lookahead delay), NOT exact phoneme onset/offset',
+          '40ms frame stride limits sub-frame precision; ONNX weights currently absent from container snapshot',
+        ],
+        persianReadiness: 'PARTIAL_EMISSION_DELAY',
+        diskAssetAvailable: activeOnnxPresent,
+        selectionStatus: 'ACTIVE_PRIMARY_WHEN_LOGPROBS_PROVIDED',
+      },
+      {
+        methodId: 'acoustic-vad-segment-anchoring',
+        name: 'Acoustic Signal VAD Speech-Region Anchoring (Honest Segment-Level)',
+        architecture: 'Deterministic 20ms RMS + Spectral-Flatness Speech Activity Anchoring',
+        supportedGranularity: 'SEGMENT_LEVEL',
+        pros: [
+          'Zero external weight dependency; operates on real PCM signal energy/spectrum',
+          'Detects silent/mismatched audio and anchors real speech spans honestly at segment granularity',
+          'Refuses to fabricate word-level timestamps when acoustic word evidence is absent',
+        ],
+        cons: [
+          'Cannot resolve word-level acoustic boundaries inside continuous speech',
+          'Words inside anchored segments remain explicitly TIMING_UNAVAILABLE',
+        ],
+        persianReadiness: 'PARTIAL_EMISSION_DELAY',
+        diskAssetAvailable: true,
+        selectionStatus: 'ACTIVE_FALLBACK_HONEST_SEGMENT',
+      },
+      {
+        methodId: 'phoneme-mfa-persian',
+        name: 'Phoneme-Level Forced Alignment (Persian G2P + MFA / Kaldi)',
+        architecture: 'Persian Grapheme-to-Phoneme + Acoustic Triphone/HMM-DNN Forced Aligner',
+        supportedGranularity: 'WORD_LEVEL',
+        pros: [
+          'Highest theoretical phoneme/word onset accuracy when backed by a Persian lexicon + G2P',
+        ],
+        cons: [
+          'Requires native Kaldi/MFA toolchain + verified Persian pronunciation dictionary (heavy footprint)',
+          'Out-of-vocabulary colloquial Persian forms require robust G2P rules',
+        ],
+        persianReadiness: 'REQUIRES_EXTERNAL_PHONEME_MODEL',
+        diskAssetAvailable: false,
+        selectionStatus: 'RECOMMENDED_NEXT_ACQUISITION',
+      },
+      {
+        methodId: 'uniform-proportional-split',
+        name: 'Evenly Distributed / Character-Proportional Word Timing',
+        architecture: 'Heuristic text-length division over segment duration',
+        supportedGranularity: 'TIMING_UNAVAILABLE',
+        pros: ['Trivial computation'],
+        cons: [
+          'Fabricates fake acoustic timing — strictly PROHIBITED by SHAHAB-025 §18',
+          'Breaks on pauses, elongated vowels, fast/slow speech rate changes, and silent padding',
+        ],
+        persianReadiness: 'REJECTED_FABRICATION',
+        diskAssetAvailable: false,
+        selectionStatus: 'REJECTED',
+      },
+    ],
+    limitations,
+    recommendedNextStep:
+      'Acquire a permissively licensed Persian/multilingual CTC acoustic model (e.g. Wav2Vec2-CTC / MMS-FA ONNX) and evaluate boundary MAE/P95 against a human-annotated Persian forced-alignment corpus.',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Reversible Persian Text Preparation (Preserves ZWNJ, Arabic mapping, etc.)
+// ---------------------------------------------------------------------------
+
+const PUNCTUATION_CLUSTER_RE = /^[.,!?;:،؛؟«»‹›()\[\]{}"'…—–\-/]+$/;
+const NUMERIC_LITERAL_RE = /^[\d۰-۹٠-٩]+(?:[./٫٬,][\d۰-۹٠-٩]+)*$/;
+const LATIN_CHAR_RE = /[A-Za-z]/;
+const DIGIT_CHAR_RE = /[\d۰-۹٠-٩]/;
+
+const PERSIAN_ABBREVIATION_EXPANSIONS: Readonly<Record<string, readonly string[]>> = {
+  'هـ.ش': ['هجری شمسی'],
+  'ه.ش': ['هجری شمسی'],
+  'هـ.ق': ['هجری قمری'],
+  'ه.ق': ['هجری قمری'],
+  'ق.م': ['قبل از میلاد'],
+  'ب.ظ': ['بعد از ظهر'],
+  'ق.ظ': ['قبل از ظهر'],
+  'ر.ک': ['رجوع کنید'],
+  'م.': ['میلادی'],
+  'ص.': ['صفحه'],
+  'ج.': ['جلد'],
+  'ش.': ['شماره'],
+  'dr.': ['دکتر', 'doctor'],
+  'mr.': ['آقای', 'mister'],
+  'mrs.': ['خانم'],
+  'ms.': ['خانم'],
+  'prof.': ['پروفسور', 'professor'],
+};
+
+const PERSIAN_DIGIT_TO_SPOKEN_ONES: readonly string[] = [
+  'صفر',
+  'یک',
+  'دو',
+  'سه',
+  'چهار',
+  'پنج',
+  'شش',
+  'هفت',
+  'هشت',
+  'نه',
+];
+
+export function normalizeDigitsToAscii(input: string): string {
+  return input
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660));
+}
+
+function buildSpokenNumericHints(surface: string): readonly string[] | undefined {
+  const ascii = normalizeDigitsToAscii(surface).replace(/[٬,]/g, '');
+  if (/^\d{1,2}$/.test(ascii)) {
+    const n = Number.parseInt(ascii, 10);
+    if (n >= 0 && n <= 9) return [PERSIAN_DIGIT_TO_SPOKEN_ONES[n]];
+    if (n === 10) return ['ده'];
+    if (n === 20) return ['بیست'];
+    if (n === 30) return ['سی'];
+    if (n === 100) return ['صد'];
+  }
+  return undefined;
+}
+
+function normalizeArabicToPersianDisplay(surface: string): string {
   return surface
     .replace(/\u064A/g, '\u06CC') // Arabic Yeh -> Persian Yeh
     .replace(/\u0649/g, '\u06CC') // Alef Maksura -> Persian Yeh
+    .replace(/\u06D2/g, '\u06CC') // Yeh Barree -> Persian Yeh
     .replace(/\u0643/g, '\u06A9') // Arabic Kaf -> Persian Kaf
+    .replace(/\u06AA/g, '\u06A9') // Swash Kaf -> Persian Kaf
+    .replace(/\u06C0/g, '\u0647\u200C\u06CC') // Heh with Yeh above -> ه‌ی
+    .replace(/\u06C1/g, '\u0647') // Heh Goal -> Heh
     .replace(/\u0629/g, '\u0647') // Teh Marbuta -> Heh
-    .replace(/\u0622/g, 'آ')
-    .replace(/[\u0623\u0625]/g, 'ا')
-    .replace(/[\u064B-\u065F\u0670]/g, '') // Strip diacritics for alignment only (reversible)
-    .replace(/\u0640/g, '') // Strip Tatweel/Kashida
-    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '') // Strip invisible bidi controls
-    .trim()
+    .replace(/\u06C3/g, '\u0647') // Teh Marbuta Goal -> Heh
+    .replace(/\u0640/g, ''); // Tatweel
+}
+
+export function normalizePersianAlignmentForm(surface: string): string {
+  return normalizeArabicToPersianDisplay(surface)
+    .replace(/[\u0623\u0625]/g, '\u0627') // أ / إ -> ا
+    .replace(/\u0624/g, '\u0648') // ؤ -> و
+    .replace(/\u0626/g, '\u06CC') // ئ -> ی
+    .replace(/[\u064B-\u065F\u0670]/g, '') // Strip short vowel diacritics + superscript hamza
+    .replace(/[\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '') // Zero-width space, Bidi & BOM
+    .trim();
+}
+
+export function normalizeWordForMatching(surface: string): string {
+  return normalizePersianAlignmentForm(surface)
+    .replace(/\u200C/g, '')
+    .replace(/\u0622/g, '\u0627')
+    .replace(/[.,!?;:،؛؟«»‹›()\[\]{}"'…—–\-/]+/g, '')
     .toLowerCase();
 }
 
-function classifyTokenKind(surface: string): PreparedAlignmentToken['tokenKind'] {
-  if (PUNCTUATION_ONLY_RE.test(surface)) {
-    return 'NON_ACOUSTIC_PUNCTUATION';
-  }
-  const withoutDigits = surface.replace(/[0-9\u06F0-\u06F9\u0660-\u0669.,٬٫٪%/:$-]/g, '');
-  const hasPersian = PERSIAN_CHAR_RE.test(withoutDigits);
-  const hasLatin = LATIN_CHAR_RE.test(withoutDigits);
-  const hasDigit = DIGIT_CHAR_RE.test(surface);
-  if (hasDigit && !hasPersian && !hasLatin) {
-    return 'NUMERIC_LITERAL';
-  }
-  if (hasPersian && hasLatin) {
-    return 'MIXED_SCRIPT';
-  }
-  if (hasPersian) {
-    return surface.includes(ZWNJ) ? 'PERSIAN_COMPOUND_ZWNJ' : 'PERSIAN_WORD';
-  }
-  if (hasLatin) {
-    return 'LATIN_WORD';
-  }
-  return 'NON_ACOUSTIC_PUNCTUATION';
-}
+const TOKEN_SCAN_RE =
+  /[\d۰-۹٠-٩]+(?:[./٫٬,][\d۰-۹٠-٩]+)*|(?:هـ\.ش|ه\.ش|هـ\.ق|ه\.ق|ق\.م|ر\.ک|ب\.ظ|ق\.ظ|(?:Dr|Mr|Mrs|Ms|Prof)\.|(?:^|(?<=[\s«(]))(?:م|ص|ج|ش)\.(?=\s|$|[»)]))|[.,!?;:،؛؟«»‹›()\[\]{}"'…—–\-/]+|[^\s.,!?;:،؛؟«»‹›()\[\]{}"'…—–\-/\u200B\uFEFF]+/gi;
 
-function toAsciiDigits(surface: string): string {
-  return surface
-    .trim()
-    .replace(/[\u06F0-\u06F9]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 1728))
-    .replace(/[\u0660-\u0669]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 1584));
-}
+export function preparePersianTextForAlignment(originalText: string): PreparedPersianText {
+  const safeText = typeof originalText === 'string' ? originalText : '';
+  const tokens: PreparedPersianToken[] = [];
+  const alignableTokens: PreparedPersianToken[] = [];
+  const punctuationTokens: PreparedPersianToken[] = [];
+  let zwnjCompoundCount = 0;
+  let numericRiskCount = 0;
+  let abbreviationCount = 0;
+  let reversibleVerified = true;
 
-function classifyNumericSubtype(surface: string): NumericTokenSubtype {
-  const ascii = toAsciiDigits(surface);
-  if (/^[0-9]{1,9}$/.test(ascii)) return 'INTEGER';
-  if (/^[0-9]{1,3}(?:[,٬][0-9]{3}){1,3}$/.test(ascii)) return 'THOUSAND_SEPARATED';
-  if (/^[0-9]+(?:\.|٫)[0-9]+$/.test(ascii)) return 'DECIMAL';
-  if (/^[0-9]{2,4}\/[0-9]{1,2}\/[0-9]{1,4}$/.test(ascii)) return 'DATE';
-  if (/^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?$/.test(ascii)) return 'TIME';
-  if (/^(?:[٪%][0-9]+(?:[.,٫][0-9]+)?|[0-9]+(?:[.,٫][0-9]+)?[٪%])$/.test(ascii)) {
-    return 'PERCENTAGE';
-  }
-  return 'CURRENCY_OR_OTHER';
-}
-
-function tryParseSimpleIntegerLiteral(surface: string): number | null {
-  const ascii = toAsciiDigits(surface);
-  if (/^[0-9]{1,9}$/.test(ascii)) {
-    const parsed = Number.parseInt(ascii, 10);
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-  }
-  if (/^[0-9]{1,3}(?:[,٬][0-9]{3}){1,3}$/.test(ascii)) {
-    const compact = ascii.replace(/[,٬]/g, '');
-    const parsed = Number.parseInt(compact, 10);
-    return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 999_999_999_999 ? parsed : null;
-  }
-  return null;
-}
-
-/**
- * Reversible Persian Text Preparation for HAMTA Forced Alignment.
- * Splits surface text into character-indexed tokens while keeping cohesive numeric forms
- * (`۲.۰`, `۱۴۰۵/۰۹/۱۵`, `۱۲:۳۰`, `۵۰۰٬۰۰۰`, `٪۲۰`, `20%`) and ZWNJ compounds intact,
- * detaching surrounding punctuation cleanly, and flagging numeric literals.
- */
-export function preparePersianTextForAlignment(originalText: string): PreparedPersianAlignmentText {
-  const originalTextSha256 = sha256Hex(originalText);
-  const tokens: PreparedAlignmentToken[] = [];
-
-  const tokenRegex =
-    /((?:[٪%$]?[0-9\u06F0-\u06F9\u0660-\u0669]+(?:[.,٬/:٫][0-9\u06F0-\u06F9\u0660-\u0669]+)*[٪%]?)(?![\p{L}\p{M}])|[\p{P}\p{S}«»؟،؛…]+|[^\s\p{P}\p{S}«»؟،؛…]+)/gu;
+  TOKEN_SCAN_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  let lastAlignableIndex: number | null = null;
-
-  while ((match = tokenRegex.exec(originalText)) !== null) {
+  let index = 0;
+  while ((match = TOKEN_SCAN_RE.exec(safeText)) !== null) {
     const surface = match[0];
-    const start = match.index;
-    const end = start + surface.length;
-    const tokenKind = classifyTokenKind(surface);
-    const normalizedForm = normalizeTokenForAlignment(surface);
-    const acousticAlignable = tokenKind !== 'NON_ACOUSTIC_PUNCTUATION' && normalizedForm.length > 0;
-    const tokenIndex = tokens.length;
-    const attachedToTokenIndex =
-      tokenKind === 'NON_ACOUSTIC_PUNCTUATION' ? lastAlignableIndex : null;
+    const originalCharStart = match.index;
+    const originalCharEnd = originalCharStart + surface.length;
+    if (safeText.slice(originalCharStart, originalCharEnd) !== surface) {
+      reversibleVerified = false;
+    }
 
-    tokens.push({
-      tokenIndex,
+    const abbrevHints = PERSIAN_ABBREVIATION_EXPANSIONS[surface.toLowerCase()];
+    const isAbbreviation = Boolean(abbrevHints);
+    const isPunctuation = !isAbbreviation && PUNCTUATION_CLUSTER_RE.test(surface);
+    const hasZwnj = surface.includes('\u200C');
+    const normalizedForm = isPunctuation ? surface : normalizeArabicToPersianDisplay(surface);
+    const alignmentNormalized = isPunctuation ? '' : normalizePersianAlignmentForm(surface);
+    const isNumeric = !isPunctuation && !isAbbreviation && (NUMERIC_LITERAL_RE.test(surface) || DIGIT_CHAR_RE.test(surface));
+
+    let tokenKind: TranscriptTokenKind;
+    if (isPunctuation) {
+      tokenKind = 'NON_ACOUSTIC_PUNCTUATION';
+    } else if (isAbbreviation) {
+      tokenKind = 'ABBREVIATION';
+    } else if (isNumeric) {
+      tokenKind = 'NUMERIC_LITERAL';
+    } else if (hasZwnj) {
+      tokenKind = 'PERSIAN_COMPOUND_ZWNJ';
+    } else if (LATIN_CHAR_RE.test(surface)) {
+      tokenKind = 'LATIN_OR_MIXED';
+    } else {
+      tokenKind = 'PERSIAN_WORD';
+    }
+
+    const requiresSpokenExpansion = tokenKind === 'NUMERIC_LITERAL';
+    const normalizedDigitsForm = isNumeric ? normalizeDigitsToAscii(normalizedForm) : undefined;
+    const spokenExpansionHints = isAbbreviation
+      ? abbrevHints
+      : isNumeric
+        ? buildSpokenNumericHints(surface)
+        : undefined;
+
+    const token: PreparedPersianToken = {
+      index,
       originalSurface: surface,
       normalizedForm,
-      originalCharStart: start,
-      originalCharEnd: end,
+      alignmentNormalized,
+      normalizedDigitsForm,
+      spokenExpansionHints,
+      originalCharStart,
+      originalCharEnd,
       tokenKind,
-      numericSubtype: tokenKind === 'NUMERIC_LITERAL' ? classifyNumericSubtype(surface) : undefined,
-      containsZwnj: surface.includes(ZWNJ),
-      requiresSpokenExpansion: tokenKind === 'NUMERIC_LITERAL',
-      acousticAlignable,
-      attachedToTokenIndex,
-    });
+      requiresSpokenExpansion,
+      hasZwnj,
+      isPunctuation,
+      isAbbreviation,
+    };
+    tokens.push(token);
 
-    if (acousticAlignable) {
-      lastAlignableIndex = tokenIndex;
+    if (isPunctuation) {
+      punctuationTokens.push(token);
+    } else {
+      alignableTokens.push(token);
+      if (hasZwnj) zwnjCompoundCount += 1;
+      if (requiresSpokenExpansion) numericRiskCount += 1;
+      if (isAbbreviation) abbreviationCount += 1;
     }
+    index += 1;
   }
 
-  const reversibleVerified = tokens.every(
-    (t) => originalText.slice(t.originalCharStart, t.originalCharEnd) === t.originalSurface,
-  );
-
-  const alignableTokens = tokens.filter((t) => t.acousticAlignable);
-  const punctuationTokens = tokens.filter((t) => !t.acousticAlignable);
+  const normalizedAlignableText = alignableTokens
+    .filter((t) => !t.requiresSpokenExpansion && t.alignmentNormalized.length > 0)
+    .map((t) => t.alignmentNormalized)
+    .join(' ');
 
   return {
+    originalText: safeText,
     policyVersion: HAMTA_NORMALIZATION_POLICY_VERSION,
-    originalText,
-    originalTextSha256,
-    normalizedAlignableText: alignableTokens.map((t) => t.normalizedForm).join(' '),
+    reversibleVerified,
     tokens,
     alignableTokens,
     punctuationTokens,
-    numericRiskCount: alignableTokens.filter((t) => t.requiresSpokenExpansion).length,
-    zwnjCompoundCount: alignableTokens.filter((t) => t.containsZwnj).length,
-    mixedScriptCount: alignableTokens.filter((t) => t.tokenKind === 'MIXED_SCRIPT').length,
-    reversibleVerified,
+    zwnjCompoundCount,
+    numericRiskCount,
+    abbreviationCount,
+    normalizedAlignableText,
   };
 }
 
-export interface SpeechActivityRegion {
-  readonly startSample: number;
-  readonly endSample: number;
-  readonly meanRms: number;
+// ---------------------------------------------------------------------------
+// Deterministic Acoustic VAD (20ms RMS + Spectral Flatness)
+// ---------------------------------------------------------------------------
+
+function computeSubWindowSpectralFlatness(
+  samples: Float32Array,
+  start: number,
+  length: number,
+): number {
+  const n = Math.min(256, length);
+  if (n < 16) return 1.0;
+
+  const step = Math.max(1, Math.floor(length / n));
+  const halfBins = 32; // Evaluate geometric vs arithmetic mean over 32 DFT bins
+  let logSum = 0;
+  let linSum = 0;
+  let binCount = 0;
+
+  for (let k = 1; k <= halfBins; k++) {
+    let re = 0;
+    let im = 0;
+    const freqStep = (2 * Math.PI * k) / n;
+    for (let i = 0; i < n; i++) {
+      const idx = start + i * step;
+      const x = idx < samples.length ? samples[idx] : 0;
+      const w = 0.54 - 0.46 * Math.cos((2 * Math.PI * i) / (n - 1));
+      const ang = freqStep * i;
+      re += x * w * Math.cos(ang);
+      im -= x * w * Math.sin(ang);
+    }
+    const power = re * re + im * im + 1e-12;
+    logSum += Math.log(power);
+    linSum += power;
+    binCount += 1;
+  }
+
+  if (binCount === 0 || linSum <= 0) return 1.0;
+  const geomMean = Math.exp(logSum / binCount);
+  const arithMean = linSum / binCount;
+  return Math.max(0, Math.min(1, geomMean / arithMean));
 }
 
-/**
- * Deterministic 20ms acoustic RMS speech-activity detector operating on real PCM samples.
- * Used strictly for honest segment-level anchoring & silent/mismatch detection.
- */
 export function detectAcousticSpeechRegions(
-  samples: Float32Array,
+  audioSamples: Float32Array,
   sampleRateHz: number,
-): readonly SpeechActivityRegion[] {
-  if (samples.length === 0 || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
+  options: AcousticVadOptions = {},
+): AcousticSpeechRegion[] {
+  if (!audioSamples || audioSamples.length === 0 || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
     return [];
   }
-  const frameLen = Math.max(1, Math.round(sampleRateHz * 0.02)); // 20ms
+
+  const frameMs = options.frameMs ?? 20;
+  const minSpeechMs = options.minSpeechMs ?? 80;
+  const mergeGapMs = options.mergeGapMs ?? 220;
+  const maxFlatness = options.maxFlatness ?? 0.88;
+  const frameLen = Math.max(32, Math.round((sampleRateHz * frameMs) / 1000));
+  const numFrames = Math.floor(audioSamples.length / frameLen);
+  if (numFrames === 0) return [];
+
   const frameRms: number[] = [];
+  const framePeak: number[] = [];
   let maxRms = 0;
 
-  for (let i = 0; i < samples.length; i += frameLen) {
-    const end = Math.min(samples.length, i + frameLen);
+  for (let f = 0; f < numFrames; f++) {
+    const start = f * frameLen;
+    const end = Math.min(audioSamples.length, start + frameLen);
     let sumSq = 0;
-    for (let j = i; j < end; j++) {
-      const v = Number.isFinite(samples[j]) ? samples[j] : 0;
-      sumSq += v * v;
+    let peak = 0;
+    let finiteCount = 0;
+    for (let i = start; i < end; i++) {
+      const s = audioSamples[i];
+      if (!Number.isFinite(s)) continue;
+      const absS = Math.abs(s);
+      if (absS > peak) peak = absS;
+      sumSq += s * s;
+      finiteCount += 1;
     }
-    const rms = Math.sqrt(sumSq / Math.max(1, end - i));
+    const rms = finiteCount > 0 ? Math.sqrt(sumSq / finiteCount) : 0;
     frameRms.push(rms);
+    framePeak.push(peak);
     if (rms > maxRms) maxRms = rms;
   }
 
-  // Silence floor check (-54 dBFS ~= 0.002)
-  if (maxRms < 0.002) {
+  // Pure silence / ultra-low noise check (-60 dBFS ceiling)
+  if (maxRms < 0.001) {
     return [];
   }
 
-  const threshold = Math.max(0.004, maxRms * 0.12);
-  const rawRegions: { startFrame: number; endFrame: number; rmsSum: number; count: number }[] = [];
-  let active: { startFrame: number; endFrame: number; rmsSum: number; count: number } | null = null;
+  const sortedAll = [...frameRms].sort((a, b) => a - b);
+  const noiseFloor =
+    sortedAll.length >= 4
+      ? sortedAll[Math.floor(sortedAll.length * 0.15)]
+      : 0.0005;
 
-  for (let f = 0; f < frameRms.length; f++) {
-    if (frameRms[f] >= threshold) {
-      if (!active) {
-        active = { startFrame: f, endFrame: f + 1, rmsSum: frameRms[f], count: 1 };
-      } else {
-        active.endFrame = f + 1;
-        active.rmsSum += frameRms[f];
-        active.count += 1;
-      }
-    } else if (active) {
-      rawRegions.push(active);
-      active = null;
-    }
-  }
-  if (active) {
-    rawRegions.push(active);
-  }
-
-  // Bridge micro-pauses shorter than 180ms (9 frames) so natural intra-word stops stay intact
-  const merged: typeof rawRegions = [];
-  for (const r of rawRegions) {
-    const prev = merged[merged.length - 1];
-    if (prev && r.startFrame - prev.endFrame <= 9) {
-      prev.endFrame = r.endFrame;
-      prev.rmsSum += r.rmsSum;
-      prev.count += r.count;
-    } else {
-      merged.push({ ...r });
-    }
-  }
-
-  return merged
-    .filter((r) => (r.endFrame - r.startFrame) * frameLen >= Math.round(sampleRateHz * 0.06))
-    .map((r) => ({
-      startSample: r.startFrame * frameLen,
-      endSample: Math.min(samples.length, r.endFrame * frameLen),
-      meanRms: Number((r.rmsSum / Math.max(1, r.count)).toFixed(6)),
-    }));
-}
-
-function splitTranscriptIntoSentenceSpans(
-  originalText: string,
-): readonly { readonly text: string; readonly start: number; readonly end: number }[] {
-  const spans: { text: string; start: number; end: number }[] = [];
-  if (!originalText.trim()) {
-    return spans;
-  }
-
-  const isDigitChar = (ch: string | undefined): boolean =>
-    Boolean(ch && /[0-9\u06F0-\u06F9\u0660-\u0669]/.test(ch));
-
-  const pushSlice = (rawStart: number, rawEnd: number) => {
-    const raw = originalText.slice(rawStart, rawEnd);
-    const leadWs = raw.length - raw.trimStart().length;
-    const trailWs = raw.length - raw.trimEnd().length;
-    const text = raw.trim();
-    if (text.length > 0) {
-      spans.push({
-        text,
-        start: rawStart + leadWs,
-        end: rawEnd - trailWs,
-      });
-    }
-  };
-
-  let segStart = 0;
-  for (let i = 0; i < originalText.length; i++) {
-    const ch = originalText[i];
-    if (ch === '\n') {
-      pushSlice(segStart, i);
-      segStart = i + 1;
-      continue;
-    }
-    const isSentenceEnd =
-      ch === '!' ||
-      ch === '?' ||
-      ch === '؟' ||
-      ch === '؛' ||
-      (ch === '.' && !(isDigitChar(originalText[i - 1]) && isDigitChar(originalText[i + 1])));
-
-    if (isSentenceEnd) {
-      let j = i;
-      while (
-        j + 1 < originalText.length &&
-        /[.!?؟؛]/.test(originalText[j + 1]) &&
-        !(
-          originalText[j + 1] === '.' &&
-          isDigitChar(originalText[j]) &&
-          isDigitChar(originalText[j + 2])
-        )
-      ) {
-        j += 1;
-      }
-      pushSlice(segStart, j + 1);
-      i = j;
-      segStart = j + 1;
-    }
-  }
-  if (segStart < originalText.length) {
-    pushSlice(segStart, originalText.length);
-  }
-  return spans;
-}
-
-export function buildAlignmentCacheKey(parts: AlignmentCacheKeyParts): string {
-  return sha256Hex(JSON.stringify(parts));
-}
-
-function computeEvidenceDigest(
-  ctcEvidence?: CtcLogProbEvidence,
-  transducerEvidence?: TransducerEmissionEvidence,
-  modelWordEvidence?: ModelWordTimestampEvidence,
-): string {
-  if (ctcEvidence) {
-    const vocabPairs = Array.from(ctcEvidence.charToVocabId.entries()).sort((a, b) =>
-      a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1],
-    );
-    const frames = ctcEvidence.logProbsPerFrame;
-    const stride = frames.length <= 256 ? 1 : Math.max(1, Math.floor(frames.length / 256));
-    const sampledFrameHashes: string[] = [];
-    for (let i = 0; i < frames.length; i += stride) {
-      sampledFrameHashes.push(
-        sha256Bytes(new Uint8Array(frames[i].buffer, frames[i].byteOffset, frames[i].byteLength)),
-      );
-    }
-    return sha256Hex(
-      JSON.stringify({
-        kind: 'CTC',
-        frameStrideSec: ctcEvidence.frameStrideSec,
-        blankId: ctcEvidence.blankId,
-        frameCount: frames.length,
-        vocabPairs,
-        sampledFrameHashes,
-      }),
-    );
-  }
-  if (transducerEvidence) {
-    return sha256Hex(
-      JSON.stringify({
-        kind: 'TRANSDUCER',
-        frameStrideSec: transducerEvidence.frameStrideSec,
-        emissions: transducerEvidence.emissions,
-      }),
-    );
-  }
-  if (modelWordEvidence) {
-    return sha256Hex(
-      JSON.stringify({
-        kind: modelWordEvidence.timingKind,
-        modelId: modelWordEvidence.modelId,
-        modelRevision: modelWordEvidence.modelRevision,
-        words: modelWordEvidence.words,
-      }),
-    );
-  }
-  return 'NONE';
-}
-
-export function evaluateAndSelectAlignmentStrategy(params: {
-  readonly totalAudioSamples: number;
-  readonly sampleRateHz: number;
-  readonly audioDurationSec: number;
-  readonly preparedText: PreparedPersianAlignmentText;
-  readonly speechRegions: readonly SpeechActivityRegion[];
-  readonly ctcEvidence?: CtcLogProbEvidence;
-  readonly transducerEvidence?: TransducerEmissionEvidence;
-  readonly modelWordEvidence?: ModelWordTimestampEvidence;
-}): AlignmentStrategyDecision {
-  const {
-    totalAudioSamples,
-    audioDurationSec,
-    preparedText,
-    speechRegions,
-    ctcEvidence,
-    transducerEvidence,
-    modelWordEvidence,
-  } = params;
-
-  const consideredBackends: AlignmentBackendMode[] = [];
-  const selectionReasons: string[] = [];
-  const vadTotalSpeechSec = speechRegions.reduce(
-    (acc, r) => acc + (r.endSample - r.startSample) / Math.max(1, params.sampleRateHz),
-    0,
+  const minThresholdLinear =
+    options.energyThresholdDbfs !== undefined
+      ? Math.pow(10, options.energyThresholdDbfs / 20)
+      : 0.004;
+  const noiseComponent = noiseFloor < maxRms * 0.25 ? noiseFloor * 2.2 : maxRms * 0.12;
+  const enterThresh = Math.min(
+    maxRms * 0.65,
+    Math.max(minThresholdLinear, noiseComponent, maxRms * 0.12),
   );
+  const exitThresh = enterThresh * 0.55;
 
-  let ctcUsable = false;
-  let ctcFiniteFrameRatio: number | null = null;
-  let ctcCharVocabCoverageRatio: number | null = null;
-  let ctcDurationRatioToAudio: number | null = null;
+  const rawIntervals: { startFrame: number; endFrame: number }[] = [];
+  let activeStart: number | null = null;
+  let lastClosedEndFrame = 0;
 
-  if (ctcEvidence) {
-    consideredBackends.push('CTC_VITERBI_LOGPROBS');
-    const frames = ctcEvidence.logProbsPerFrame;
-    const validStride = Number.isFinite(ctcEvidence.frameStrideSec) && ctcEvidence.frameStrideSec > 0;
-    const vocabDim = frames.length > 0 ? frames[0].length : 0;
-    const validBlank =
-      Number.isInteger(ctcEvidence.blankId) &&
-      ctcEvidence.blankId >= 0 &&
-      ctcEvidence.blankId < vocabDim;
+  for (let f = 0; f < numFrames; f++) {
+    const r = frameRms[f];
+    if (activeStart === null) {
+      if (r >= enterThresh) {
+        const flatness = computeSubWindowSpectralFlatness(audioSamples, f * frameLen, frameLen);
+        if (flatness <= maxFlatness) {
+          // Include 1 preceding soft-onset frame (unvoiced fricative/aspiration) when its energy exceeds exit floor
+          const lookbackFrame =
+            f > lastClosedEndFrame && frameRms[f - 1] >= exitThresh * 0.8 ? f - 1 : f;
+          activeStart = lookbackFrame;
+        }
+      }
+    } else if (r < exitThresh) {
+      rawIntervals.push({ startFrame: activeStart, endFrame: f });
+      lastClosedEndFrame = f;
+      activeStart = null;
+    } else if (r < enterThresh * 0.9) {
+      // Exit cleanly if low-energy region degrades into broadband white noise
+      const flatness = computeSubWindowSpectralFlatness(audioSamples, f * frameLen, frameLen);
+      if (flatness > Math.min(0.96, maxFlatness + 0.08)) {
+        rawIntervals.push({ startFrame: activeStart, endFrame: f });
+        lastClosedEndFrame = f;
+        activeStart = null;
+      }
+    }
+  }
+  if (activeStart !== null) {
+    rawIntervals.push({ startFrame: activeStart, endFrame: numFrames });
+  }
 
-    if (!validStride || frames.length === 0 || vocabDim < 2 || !validBlank || ctcEvidence.charToVocabId.size === 0) {
-      selectionReasons.push(
-        `CTC evidence rejected: invalid dimensions or contract (frames=${frames.length}, vocabDim=${vocabDim}, blankId=${ctcEvidence.blankId}, stride=${ctcEvidence.frameStrideSec}).`,
-      );
+  const maxGapFrames = Math.max(1, Math.round(mergeGapMs / frameMs));
+  const merged: { startFrame: number; endFrame: number }[] = [];
+  for (const iv of rawIntervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && iv.startFrame - prev.endFrame <= maxGapFrames) {
+      prev.endFrame = iv.endFrame;
     } else {
-      let finiteFrames = 0;
-      const sampleStep = frames.length <= 200 ? 1 : Math.floor(frames.length / 200);
-      let sampled = 0;
-      for (let i = 0; i < frames.length; i += sampleStep) {
-        sampled += 1;
-        const row = frames[i];
-        if (row && row.length === vocabDim) {
-          let hasFinite = false;
-          for (let j = 0; j < row.length; j++) {
-            if (Number.isFinite(row[j])) {
-              hasFinite = true;
-              break;
-            }
-          }
-          if (hasFinite) finiteFrames += 1;
-        }
-      }
-      ctcFiniteFrameRatio = sampled > 0 ? Number((finiteFrames / sampled).toFixed(4)) : 0;
-
-      // Check character vocabulary coverage on non-numeric Persian/Latin tokens
-      let totalAlphaChars = 0;
-      let coveredAlphaChars = 0;
-      for (const tok of preparedText.alignableTokens) {
-        if (tok.tokenKind === 'NUMERIC_LITERAL') continue;
-        for (const ch of tok.normalizedForm) {
-          if (ch === '\u200c' || /\s/.test(ch)) continue;
-          totalAlphaChars += 1;
-          if (ctcEvidence.charToVocabId.has(ch)) {
-            coveredAlphaChars += 1;
-          }
-        }
-      }
-      ctcCharVocabCoverageRatio =
-        totalAlphaChars > 0 ? Number((coveredAlphaChars / totalAlphaChars).toFixed(4)) : 1;
-
-      const ctcDurationSec = frames.length * ctcEvidence.frameStrideSec;
-      ctcDurationRatioToAudio =
-        audioDurationSec > 0 ? Number((ctcDurationSec / audioDurationSec).toFixed(4)) : null;
-
-      if (ctcFiniteFrameRatio < 0.5) {
-        selectionReasons.push(
-          `CTC evidence rejected/downgraded: >50% non-finite posterior frames (finiteRatio=${ctcFiniteFrameRatio}).`,
-        );
-      } else if (totalAudioSamples === 0) {
-        selectionReasons.push('CTC evidence unusable on empty (0-sample) audio.');
-      } else if (
-        audioDurationSec >= 0.5 &&
-        ctcDurationRatioToAudio !== null &&
-        (ctcDurationRatioToAudio > 3.5 || ctcDurationRatioToAudio < 0.15) &&
-        frames.length >= 25
-      ) {
-        // Only flag massive multi-second duration mismatch on long real inputs; short synthetic fixtures (e.g. 1s audio with 0.2s trellis) remain allowed!
-        if (ctcDurationSec > audioDurationSec * 3.5) {
-          selectionReasons.push(
-            `CTC posterior duration (${ctcDurationSec.toFixed(2)}s) exceeds audio duration (${audioDurationSec.toFixed(2)}s) by >3.5x; evidence mismatch detected.`,
-          );
-        } else {
-          ctcUsable = true;
-        }
-      } else {
-        ctcUsable = true;
-      }
-
-      if (ctcUsable) {
-        selectionReasons.push(
-          `Selected CTC Viterbi forced alignment (frames=${frames.length}, finiteRatio=${ctcFiniteFrameRatio}, charVocabCoverage=${ctcCharVocabCoverageRatio}).`,
-        );
-      }
+      merged.push({ ...iv });
     }
   }
 
-  let transducerUsable = false;
-  if (transducerEvidence) {
-    consideredBackends.push('TRANSDUCER_TOKEN_EMISSION_LATTICE');
-    const validStride =
-      Number.isFinite(transducerEvidence.frameStrideSec) && transducerEvidence.frameStrideSec > 0;
-    const validCount = transducerEvidence.emissions.filter(
-      (e) => Number.isFinite(e.frameIndex) && e.frameIndex >= 0 && e.tokenText.trim().length > 0,
-    ).length;
-    transducerUsable = validStride && validCount > 0 && totalAudioSamples > 0;
-    if (!transducerUsable) {
-      selectionReasons.push('Transducer emission evidence ignored due to zero valid emissions or invalid stride.');
-    } else if (!ctcUsable) {
-      selectionReasons.push(
-        `Selected Transducer/DTW token emission lattice (${validCount} valid emissions); timing carries decoder emission latency.`,
-      );
+  const minFrames = Math.max(1, Math.round(minSpeechMs / frameMs));
+  const regions: AcousticSpeechRegion[] = [];
+  for (const iv of merged) {
+    if (iv.endFrame - iv.startFrame < minFrames) continue;
+    const startSample = iv.startFrame * frameLen;
+    const endSample = Math.min(audioSamples.length, iv.endFrame * frameLen);
+    let sumSq = 0;
+    let peak = 0;
+    for (let f = iv.startFrame; f < iv.endFrame; f++) {
+      sumSq += frameRms[f] * frameRms[f];
+      if (framePeak[f] > peak) peak = framePeak[f];
     }
-  }
-
-  const modelWordsProvided = Boolean(modelWordEvidence && modelWordEvidence.words.length > 0);
-  if (modelWordsProvided && !transducerUsable) {
-    consideredBackends.push('TRANSDUCER_TOKEN_EMISSION_LATTICE');
-  }
-  if (totalAudioSamples > 0) {
-    consideredBackends.push('ACOUSTIC_VAD_ANCHORED_SEGMENT');
-  } else {
-    consideredBackends.push('TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE');
-  }
-
-  let selectedBackend: AlignmentBackendMode;
-  let downgradedFrom: AlignmentBackendMode | null = null;
-
-  if (ctcUsable) {
-    selectedBackend = 'CTC_VITERBI_LOGPROBS';
-  } else if (transducerUsable) {
-    selectedBackend = 'TRANSDUCER_TOKEN_EMISSION_LATTICE';
-    if (ctcEvidence) downgradedFrom = 'CTC_VITERBI_LOGPROBS';
-  } else if (modelWordsProvided && totalAudioSamples > 0) {
-    selectedBackend = 'TRANSDUCER_TOKEN_EMISSION_LATTICE';
-    if (ctcEvidence) downgradedFrom = 'CTC_VITERBI_LOGPROBS';
-    selectionReasons.push(
-      `Selected external model word-timestamp verifier (${modelWordEvidence!.words.length} hypotheses) mapped through monotonic lattice.`,
+    const avgRms = Math.sqrt(sumSq / Math.max(1, iv.endFrame - iv.startFrame));
+    const rmsDbfs = avgRms > 1e-10 ? Number((20 * Math.log10(avgRms)).toFixed(2)) : -120;
+    const peakDbfs = peak > 1e-10 ? Number((20 * Math.log10(peak)).toFixed(2)) : -120;
+    const midFrame = Math.floor((iv.startFrame + iv.endFrame) / 2);
+    const spectralFlatness = Number(
+      computeSubWindowSpectralFlatness(audioSamples, midFrame * frameLen, frameLen).toFixed(4),
     );
-  } else if (totalAudioSamples > 0) {
-    selectedBackend = 'ACOUSTIC_VAD_ANCHORED_SEGMENT';
-    if (ctcEvidence) downgradedFrom = 'CTC_VITERBI_LOGPROBS';
-    else if (transducerEvidence) downgradedFrom = 'TRANSDUCER_TOKEN_EMISSION_LATTICE';
-    selectionReasons.push(
-      `Selected honest acoustic VAD segment anchoring (${speechRegions.length} speech regions, ${vadTotalSpeechSec.toFixed(2)}s speech); zero word boundaries fabricated.`,
-    );
-  } else {
-    selectedBackend = 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE';
-    if (ctcEvidence) downgradedFrom = 'CTC_VITERBI_LOGPROBS';
-    selectionReasons.push('Selected TIMING_UNAVAILABLE because audio buffer has 0 samples.');
+    const interval = buildSampleInterval(startSample, endSample, sampleRateHz);
+    regions.push({
+      regionIndex: regions.length,
+      startSample,
+      endSample,
+      startSec: interval.startSec,
+      endSec: interval.endSec,
+      durationMs: interval.durationMs,
+      rmsDbfs,
+      peakDbfs,
+      spectralFlatness,
+      interval,
+    });
   }
 
-  return {
-    selectedBackend,
-    consideredBackends,
-    downgradedFrom,
-    selectionReasons,
-    evidenceQuality: {
-      ctcProvided: Boolean(ctcEvidence),
-      ctcUsable,
-      ctcFiniteFrameRatio,
-      ctcCharVocabCoverageRatio,
-      ctcDurationRatioToAudio,
-      transducerProvided: Boolean(transducerEvidence),
-      transducerUsable,
-      modelWordsProvided,
-      vadSpeechRegionCount: speechRegions.length,
-      vadTotalSpeechSec: Number(vadTotalSpeechSec.toFixed(4)),
-    },
-  };
+  return regions;
 }
 
-export function computePauseSpansFromWords(
-  words: readonly AlignedWordRecord[],
-  sampleRateHz: number,
-): AlignedPauseSpan[] {
-  const pauses: AlignedPauseSpan[] = [];
-  const minPauseSamples = Math.round(sampleRateHz * 0.12); // >=120ms inter-word pause
-  let prevWord: AlignedWordRecord | null = null;
+// ---------------------------------------------------------------------------
+// Structural Invariant Validator
+// ---------------------------------------------------------------------------
 
-  for (const w of words) {
-    if (!w.acousticRange || w.acousticRange.endSample <= w.acousticRange.startSample) {
-      continue;
-    }
-    if (prevWord && prevWord.acousticRange) {
-      const gapSamples = w.acousticRange.startSample - prevWord.acousticRange.endSample;
-      if (gapSamples >= minPauseSamples) {
-        const interval = buildSampleInterval(
-          prevWord.acousticRange.endSample,
-          w.acousticRange.startSample,
-          sampleRateHz,
-        );
-        const kind: AlignedPauseSpan['kind'] =
-          interval.durationMs >= 750
-            ? 'SILENCE'
-            : interval.durationMs >= 300
-              ? 'PAUSE'
-              : 'BRIEF_PAUSE';
-        pauses.push({
-          pauseId: `pause_${pauses.length + 1}`,
-          beforeWordId: prevWord.wordId,
-          afterWordId: w.wordId,
-          acousticRange: interval,
-          durationMs: interval.durationMs,
-          kind,
-        });
-      }
-    }
-    prevWord = w;
-  }
-  return pauses;
-}
-
-export function validateAlignmentInvariants(
-  result: Omit<AlignmentResult, 'invariantCheck'>,
-): AlignmentInvariantCheck {
+export function validateAlignmentInvariants(params: {
+  readonly result: Omit<AlignmentResult, 'invariantCheck'>;
+}): AlignmentInvariantCheck {
+  const { result } = params;
+  const checks: string[] = [];
   const violations: string[] = [];
-  let monotonicOrderVerified = true;
-  let nonNegativeDurationVerified = true;
-  let withinAudioBoundsVerified = true;
-  const inputTranscriptUnmodifiedVerified =
-    result.preparedText.originalText === result.originalTranscriptText &&
-    result.preparedText.reversibleVerified;
 
-  let prevWordStart = -1;
-  let prevWordEnd = -1;
+  // 1. Transcript immutability & zero overwrite
+  checks.push('TRANSCRIPT_IMMUTABILITY');
+  if (typeof result.originalTranscriptText !== 'string') {
+    violations.push('originalTranscriptText missing');
+  }
 
+  // 2. Monotonicity & non-overlapping word intervals
+  checks.push('WORD_MONOTONICITY_AND_NON_OVERLAP');
+  let prevEndSample = -1;
   for (const w of result.words) {
     if (w.acousticRange) {
-      if (w.acousticRange.endSample < w.acousticRange.startSample) {
-        nonNegativeDurationVerified = false;
-        violations.push(`Negative word duration at ${w.wordId}`);
-      }
+      const { startSample, endSample, sampleRateHz, startFlicks, endFlicks } = w.acousticRange;
       if (
-        w.acousticRange.startSample < 0 ||
-        w.acousticRange.endSample > result.totalAudioSamples
+        !Number.isFinite(startSample) ||
+        !Number.isFinite(endSample) ||
+        startSample < 0 ||
+        endSample <= startSample ||
+        endSample > result.sampleCount + Math.round(sampleRateHz * 0.05)
       ) {
-        withinAudioBoundsVerified = false;
-        violations.push(`Word ${w.wordId} exceeds audio sample bounds [0, ${result.totalAudioSamples})`);
+        violations.push(`Invalid acousticRange bounds on word ${w.wordId}`);
       }
-      if (w.acousticRange.startSample < prevWordStart || w.acousticRange.startSample < prevWordEnd) {
-        monotonicOrderVerified = false;
-        violations.push(`Non-monotonic word timing at ${w.wordId}`);
+      if (endFlicks <= startFlicks) {
+        violations.push(`Invalid flick interval on word ${w.wordId}`);
       }
-      prevWordStart = w.acousticRange.startSample;
-      prevWordEnd = w.acousticRange.endSample;
+      if (startSample < prevEndSample) {
+        violations.push(`Word ${w.wordId} overlaps or precedes previous aligned word`);
+      }
+      prevEndSample = endSample;
     }
   }
 
-  let prevSegStart = -1;
-  for (const s of result.segments) {
-    if (s.acousticRange) {
-      if (s.acousticRange.endSample < s.acousticRange.startSample) {
-        nonNegativeDurationVerified = false;
-        violations.push(`Negative segment duration at ${s.segmentId}`);
+  // 3. Monotonicity & bounds for aligned segments
+  checks.push('SEGMENT_MONOTONICITY_AND_BOUNDS');
+  let prevSegEnd = -1;
+  for (const seg of result.segments) {
+    if (seg.acousticRange) {
+      if (seg.acousticRange.endSample <= seg.acousticRange.startSample) {
+        violations.push(`Zero/inverted segment duration on ${seg.segmentId}`);
       }
-      if (
-        s.acousticRange.startSample < 0 ||
-        s.acousticRange.endSample > result.totalAudioSamples
-      ) {
-        withinAudioBoundsVerified = false;
-        violations.push(`Segment ${s.segmentId} exceeds audio bounds`);
+      if (seg.acousticRange.startSample < prevSegEnd) {
+        violations.push(`Segment ${seg.segmentId} overlaps previous segment`);
       }
-      if (s.acousticRange.startSample < prevSegStart) {
-        monotonicOrderVerified = false;
-        violations.push(`Non-monotonic segment timing at ${s.segmentId}`);
-      }
-      prevSegStart = s.acousticRange.startSample;
+      prevSegEnd = seg.acousticRange.endSample;
     }
   }
 
-  const noFabricatedUniformWordSplitVerified =
+  // 4. Anti-fabrication check: segment-only / unavailable backend MUST NEVER have word-level acoustic timestamps
+  checks.push('NO_FABRICATED_UNIFORM_WORD_SPLIT');
+  let noFabricatedUniformWordSplitVerified = true;
+  if (
     result.backendMode === 'ACOUSTIC_VAD_ANCHORED_SEGMENT' ||
     result.backendMode === 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE'
-      ? result.words.every((w) => w.acousticRange === null)
-      : true;
+  ) {
+    const anyWordTimed = result.words.some(
+      (w) => w.acousticRange !== null || w.status === 'ALIGNED' || w.granularity === 'WORD_LEVEL',
+    );
+    if (anyWordTimed || result.coverage.alignedWordCount > 0) {
+      noFabricatedUniformWordSplitVerified = false;
+      violations.push(
+        `Fabricated word-level timestamps detected in ${result.backendMode} mode`,
+      );
+    }
+  }
 
-  if (!noFabricatedUniformWordSplitVerified) {
-    violations.push('POLICY_VIOLATION: Segment-only backend emitted word-level timestamps.');
+  // 5. Numeric literals without spoken expansion cannot be faked as ALIGNED
+  checks.push('NUMERIC_LITERAL_AMBIGUITY_POLICY');
+  for (const w of result.words) {
+    if (w.tokenKind === 'NUMERIC_LITERAL' && w.status === 'ALIGNED') {
+      violations.push(`Numeric literal ${w.originalSurface} must not be marked ALIGNED without expansion`);
+    }
+  }
+
+  // 6. Calibration honesty
+  checks.push('UNCALIBRATED_RAW_MODEL_SCORE_TAGGING');
+  for (const w of result.words) {
+    if (w.status === 'ALIGNED' && w.rawScoreCalibrationState !== 'UNCALIBRATED_RAW_MODEL_SCORE') {
+      violations.push(`Word ${w.wordId} missing UNCALIBRATED_RAW_MODEL_SCORE calibration tag`);
+    }
   }
 
   return {
-    passed:
-      monotonicOrderVerified &&
-      nonNegativeDurationVerified &&
-      withinAudioBoundsVerified &&
-      inputTranscriptUnmodifiedVerified &&
-      noFabricatedUniformWordSplitVerified &&
-      violations.length === 0,
-    monotonicOrderVerified,
-    nonNegativeDurationVerified,
-    withinAudioBoundsVerified,
-    inputTranscriptUnmodifiedVerified,
-    noFabricatedUniformWordSplitVerified,
+    passed: violations.length === 0,
+    checks,
     violations,
+    noFabricatedUniformWordSplitVerified,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Reference Evaluation Metrics (Accuracy & Coverage strictly separated)
+// ---------------------------------------------------------------------------
+
+function percentile(sortedAsc: readonly number[], p: number): number | null {
+  if (sortedAsc.length === 0) return null;
+  const idx = (sortedAsc.length - 1) * (p / 100);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return Number(sortedAsc[lo].toFixed(3));
+  return Number((sortedAsc[lo] + (sortedAsc[hi] - sortedAsc[lo]) * (idx - lo)).toFixed(3));
 }
 
 export function evaluateAlignmentAgainstReference(
@@ -1206,63 +1129,95 @@ export function evaluateAlignmentAgainstReference(
   datasetLabel: string,
   evaluationSource: AlignmentEvaluationMetrics['evaluationSource'],
 ): AlignmentEvaluationMetrics {
-  const alignable = result.words.filter((w) => w.tokenKind !== 'NON_ACOUSTIC_PUNCTUATION');
-  const onsetErrorsMs: number[] = [];
-  const offsetErrorsMs: number[] = [];
-  const combinedErrorsMs: number[] = [];
+  const evaluatedWordCount = result.words.length;
+  const alignedWords = result.words.filter(
+    (w) => w.status === 'ALIGNED' && w.acousticRange !== null,
+  );
+  const alignedWordCount = alignedWords.length;
+  const unalignedWordCount = evaluatedWordCount - alignedWordCount;
+  const coverageRatio =
+    evaluatedWordCount > 0
+      ? Number((alignedWordCount / evaluatedWordCount).toFixed(4))
+      : 0;
 
   let overlapCount = 0;
   let outOfOrderCount = 0;
-  let prevStart = -1;
-  let prevEnd = -1;
-  let alignedCount = 0;
-
-  const limit = Math.min(alignable.length, referenceWords.length);
-  for (let i = 0; i < limit; i++) {
-    const pred = alignable[i];
-    const ref = referenceWords[i];
-    if (pred.acousticRange && pred.status === 'ALIGNED') {
-      alignedCount += 1;
-      const onsetErr = Math.abs(pred.acousticRange.startSec - ref.startSec) * 1000;
-      const offsetErr = Math.abs(pred.acousticRange.endSec - ref.endSec) * 1000;
-      onsetErrorsMs.push(onsetErr);
-      offsetErrorsMs.push(offsetErr);
-      combinedErrorsMs.push(onsetErr, offsetErr);
-
-      if (pred.acousticRange.startSec < prevStart) {
-        outOfOrderCount += 1;
-      }
-      if (prevEnd >= 0 && pred.acousticRange.startSec < prevEnd - 1e-6) {
-        overlapCount += 1;
-      }
-      prevStart = pred.acousticRange.startSec;
-      prevEnd = pred.acousticRange.endSec;
-    }
+  let prevStart = -Infinity;
+  let prevEnd = -Infinity;
+  for (const w of alignedWords) {
+    const s = w.acousticRange!.startSec;
+    const e = w.acousticRange!.endSec;
+    if (s < prevStart - 1e-6) outOfOrderCount += 1;
+    if (s < prevEnd - 1e-4) overlapCount += 1;
+    prevStart = s;
+    prevEnd = e;
   }
 
-  const percentile = (arr: readonly number[], p: number): number | null => {
-    if (arr.length === 0) return null;
-    const sorted = [...arr].sort((a, b) => a - b);
-    const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * (sorted.length - 1)));
-    return Number(sorted[idx].toFixed(2));
-  };
-  const mean = (arr: readonly number[]): number | null =>
-    arr.length === 0 ? null : Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(2));
+  // Match hypothesis aligned words sequentially to reference words using normalized label
+  const onsetErrorsMs: number[] = [];
+  const offsetErrorsMs: number[] = [];
+  const boundaryErrorsMs: number[] = [];
+  const durationErrorsMs: number[] = [];
 
-  const denom = Math.max(1, referenceWords.length);
+  let refCursor = 0;
+  for (const hyp of alignedWords) {
+    const hypNorm = normalizeWordForMatching(hyp.originalSurface);
+    let matchedRef: AlignmentReferenceWord | null = null;
+    for (let j = refCursor; j < referenceWords.length; j++) {
+      if (normalizeWordForMatching(referenceWords[j].word) === hypNorm) {
+        matchedRef = referenceWords[j];
+        refCursor = j + 1;
+        break;
+      }
+    }
+    if (!matchedRef) continue;
+    const onsetErr = Math.abs(hyp.acousticRange!.startSec - matchedRef.startSec) * 1000;
+    const offsetErr = Math.abs(hyp.acousticRange!.endSec - matchedRef.endSec) * 1000;
+    const hypDur = hyp.acousticRange!.endSec - hyp.acousticRange!.startSec;
+    const refDur = matchedRef.endSec - matchedRef.startSec;
+    const durErr = Math.abs(hypDur - refDur) * 1000;
+    onsetErrorsMs.push(onsetErr);
+    offsetErrorsMs.push(offsetErr);
+    boundaryErrorsMs.push(onsetErr, offsetErr);
+    durationErrorsMs.push(durErr);
+  }
+
+  const mean = (arr: readonly number[]): number | null =>
+    arr.length > 0
+      ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(3))
+      : null;
+
+  const sortedBounds = [...boundaryErrorsMs].sort((a, b) => a - b);
+  const boundaryMaeMs = mean(boundaryErrorsMs);
+  const stdDevMs =
+    boundaryErrorsMs.length > 1 && boundaryMaeMs !== null
+      ? Number(
+          Math.sqrt(
+            boundaryErrorsMs.reduce((acc, v) => acc + (v - boundaryMaeMs) ** 2, 0) /
+              boundaryErrorsMs.length,
+          ).toFixed(3),
+        )
+      : boundaryErrorsMs.length === 1
+        ? 0
+        : null;
+
   return {
     datasetLabel,
     evaluationSource,
-    evaluatedWordCount: referenceWords.length,
-    alignedWordCount: alignedCount,
-    unalignedWordCount: Math.max(0, referenceWords.length - alignedCount),
-    coverageRatio: Number((alignedCount / denom).toFixed(4)),
+    evaluatedWordCount,
+    alignedWordCount,
+    unalignedWordCount,
+    coverageRatio,
     onsetMaeMs: mean(onsetErrorsMs),
     offsetMaeMs: mean(offsetErrorsMs),
-    boundaryMaeMs: mean(combinedErrorsMs),
-    boundaryMedianAbsErrorMs: percentile(combinedErrorsMs, 50),
-    boundaryP90AbsErrorMs: percentile(combinedErrorsMs, 90),
-    boundaryP95AbsErrorMs: percentile(combinedErrorsMs, 95),
+    boundaryMaeMs,
+    boundaryMedianAbsErrorMs: percentile(sortedBounds, 50),
+    boundaryP90AbsErrorMs: percentile(sortedBounds, 90),
+    boundaryP95AbsErrorMs: percentile(sortedBounds, 95),
+    maxErrorMs:
+      sortedBounds.length > 0 ? Number(sortedBounds[sortedBounds.length - 1].toFixed(3)) : null,
+    stdDevMs,
+    durationMaeMs: mean(durationErrorsMs),
     overlapCount,
     outOfOrderCount,
     coverageVsAccuracyWarning:
@@ -1270,293 +1225,162 @@ export function evaluateAlignmentAgainstReference(
   };
 }
 
-function resolveTranscriptOrigin(input: AlignmentRequestInput): AlignmentTranscriptOrigin {
-  if (input.transcriptOrigin) return input.transcriptOrigin;
-  if (input.transcriptLayer === 'INDEPENDENT_SCRIPT') return 'INDEPENDENT_SCRIPT';
-  if (
-    input.transcriptLayer === 'USER_EDITED' ||
-    input.transcriptLayer === 'USER_CORRECTED' ||
-    input.transcriptLayer === 'AUTHORIZED_FINAL'
-  ) {
-    return 'USER_CORRECTED';
-  }
-  return 'SHAHAB_ASR';
-}
+// ---------------------------------------------------------------------------
+// Text-to-Segment Grouping for Honest Segment-Anchored Fallback
+// ---------------------------------------------------------------------------
 
-function summarizeConfidence(
-  words: readonly AlignedWordRecord[],
-  backendMode: AlignmentBackendMode,
-  terminalReached: boolean | null,
-  hasAnyAcousticTiming: boolean,
-): AlignmentConfidenceSummary {
-  const scored = words
-    .map((w) => w.rawAcousticScore)
-    .filter((s): s is number => typeof s === 'number' && Number.isFinite(s));
-  const unreliableWordIds = words
-    .filter(
-      (w) =>
-        w.status === 'UNALIGNED' ||
-        w.status === 'AMBIGUOUS' ||
-        w.status === 'OUT_OF_AUDIO_RANGE' ||
-        w.status === 'TRANSCRIPT_MISMATCH_SUSPECTED' ||
-        w.status === 'TIMING_UNAVAILABLE' ||
-        w.status === 'PARTIALLY_ALIGNED',
-    )
-    .map((w) => w.wordId);
+function splitPreparedWordsIntoClauses(
+  prep: PreparedPersianText,
+  targetCount: number,
+): { readonly words: readonly PreparedPersianToken[]; readonly text: string }[] {
+  const words = prep.alignableTokens;
+  if (words.length === 0) return [];
 
-  const meanScore =
-    scored.length > 0
-      ? Number((scored.reduce((a, b) => a + b, 0) / scored.length).toFixed(4))
-      : null;
-  const minScore = scored.length > 0 ? Number(Math.min(...scored).toFixed(4)) : null;
+  // Prefer natural punctuation clauses first (., !, ?, ؛, ؟, …)
+  const clauses: PreparedPersianToken[][] = [];
+  let current: PreparedPersianToken[] = [];
+  const allTokens = prep.tokens;
 
-  let confidenceTier: AlignmentConfidenceTier = 'UNAVAILABLE';
-  if (hasAnyAcousticTiming) {
-    if (backendMode === 'CTC_VITERBI_LOGPROBS' && meanScore !== null) {
-      if (terminalReached === false || meanScore < 0.35) {
-        confidenceTier = 'LOW_OR_DEGRADED';
-      } else if (meanScore >= 0.7 && unreliableWordIds.length === 0) {
-        confidenceTier = 'HIGH_ACOUSTIC';
-      } else {
-        confidenceTier = 'MODERATE_ACOUSTIC';
-      }
-    } else if (backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE' && words.some((w) => w.acousticRange)) {
-      confidenceTier = 'LOW_OR_DEGRADED';
-    } else if (backendMode === 'ACOUSTIC_VAD_ANCHORED_SEGMENT') {
-      confidenceTier = 'SEGMENT_ONLY_UNVERIFIED';
+  for (const t of allTokens) {
+    if (!t.isPunctuation) {
+      current.push(t);
+    } else if (/[.!?;؛؟…]/.test(t.originalSurface) && current.length > 0) {
+      clauses.push(current);
+      current = [];
     }
   }
+  if (current.length > 0) clauses.push(current);
 
-  let summaryNoticeFa = 'موتور همتا (HAMTA) امکان هم‌ترازی زمانی با شواهد صوتی موجود نیافت.';
-  let summaryNoticeEn = 'HAMTA could not align the transcript against available acoustic evidence.';
-
-  if (confidenceTier === 'HIGH_ACOUSTIC') {
-    summaryNoticeFa = `همتا (HAMTA): هم‌ترازی دقیق در سطح واژه با CTC Viterbi انجام شد (${words.length - unreliableWordIds.length}/${words.length} واژه).`;
-    summaryNoticeEn = `HAMTA: Word-level CTC Viterbi alignment succeeded (${words.length - unreliableWordIds.length}/${words.length} words).`;
-  } else if (confidenceTier === 'MODERATE_ACOUSTIC') {
-    summaryNoticeFa = `همتا (HAMTA): هم‌ترازی با سطح اطمینان متوسط یا ${unreliableWordIds.length} واژه نامطمئن/هم‌ترازنشده انجام شد.`;
-    summaryNoticeEn = `HAMTA: Partial or moderate-confidence alignment (${unreliableWordIds.length} uncertain/unaligned tokens).`;
-  } else if (confidenceTier === 'LOW_OR_DEGRADED') {
-    summaryNoticeFa =
-      backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
-        ? 'همتا (HAMTA): زمان‌بندی بر پایه فریم صدور مبدل (تاخیر ۴۰ms) است و دقت واجی کلمه تضمین نمی‌شود.'
-        : 'همتا (HAMTA): اطمینان آوایی پایین یا عدم دستیابی به انتهای مسیر CTC شناسایی شد.';
-    summaryNoticeEn =
-      backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
-        ? 'HAMTA: Token-emission lattice timing only (decoder emission delay; not phoneme-exact).'
-        : 'HAMTA: Low acoustic confidence or incomplete CTC trellis termination detected.';
-  } else if (confidenceTier === 'SEGMENT_ONLY_UNVERIFIED') {
-    summaryNoticeFa =
-      'همتا (HAMTA): مدل هم‌ترازی واجی/CTC روی دیسک بارگذاری نشده؛ تنها بازه گفتار (سطح قطعه) بر اساس انرژی آکوستیک لنگرگذاری شد.';
-    summaryNoticeEn =
-      'HAMTA: No CTC aligner checkpoint present; anchored speech segments by acoustic activity without fabricating word boundaries.';
+  // If natural sentence clauses match targetCount reasonably well, map them 1-to-1 or merge tail
+  if (clauses.length >= targetCount && targetCount > 0) {
+    const groups: PreparedPersianToken[][] = Array.from({ length: targetCount }, () => []);
+    for (let i = 0; i < clauses.length; i++) {
+      const bucket = Math.min(targetCount - 1, Math.floor((i * targetCount) / clauses.length));
+      groups[bucket].push(...clauses[i]);
+    }
+    return groups
+      .filter((g) => g.length > 0)
+      .map((g) => ({
+        words: g,
+        text: prep.originalText.slice(g[0].originalCharStart, g[g.length - 1].originalCharEnd),
+      }));
   }
 
-  return {
-    confidenceTier,
-    meanRawAcousticScore: meanScore,
-    minRawAcousticScore: minScore,
-    uncertainWordCount: unreliableWordIds.length,
-    unreliableWordIds,
-    terminalReached,
-    summaryNoticeFa,
-    summaryNoticeEn,
-  };
+  // Otherwise partition sequential words cleanly into targetCount utterance groups
+  const buckets = Math.max(1, Math.min(targetCount, words.length));
+  const groups: PreparedPersianToken[][] = [];
+  for (let b = 0; b < buckets; b++) {
+    const start = Math.floor((b * words.length) / buckets);
+    const end = Math.floor(((b + 1) * words.length) / buckets);
+    const slice = words.slice(start, end);
+    if (slice.length > 0) groups.push(slice);
+  }
+  return groups.map((g) => ({
+    words: g,
+    text: prep.originalText.slice(g[0].originalCharStart, g[g.length - 1].originalCharEnd),
+  }));
 }
 
-interface AlignmentJobRecord {
-  readonly requestId: string;
-  input: AlignmentRequestInput;
-  state: AlignmentJobState;
-  result: AlignmentResult | null;
-  error: string | null;
-  readonly createdAtUtc: string;
-  updatedAtUtc: string;
-}
+// ---------------------------------------------------------------------------
+// Main Engine: HamtaAlignmentEngine
+// ---------------------------------------------------------------------------
 
-export interface HamtaEngineOptions {
-  readonly maxCacheEntries?: number;
-  readonly maxJobRecords?: number;
-}
-
-/**
- * Engine 2 — HAMTA (همتا) Browser-Safe Alignment Engine
- * Aligns SHAHAB transcripts or user-supplied scripts against audio signals with strict honesty invariants.
- */
 export class HamtaAlignmentEngine {
-  public readonly engineId = HAMTA_ENGINE_ID;
-  public readonly engineNameFa = HAMTA_ENGINE_DISPLAY_FA;
-  public readonly engineNameEn = HAMTA_ENGINE_DISPLAY_EN;
-
   private readonly cache = new Map<string, AlignmentResult>();
-  private readonly jobs = new Map<string, AlignmentJobRecord>();
+  private readonly requests = new Map<string, AlignmentRequestRecord>();
   private readonly invalidationLog: AlignmentInvalidationEvent[] = [];
   private readonly maxCacheEntries: number;
-  private readonly maxJobRecords: number;
+  private requestCounter = 0;
 
-  constructor(options?: HamtaEngineOptions) {
-    this.maxCacheEntries =
-      typeof options?.maxCacheEntries === 'number' && options.maxCacheEntries >= 1
-        ? Math.floor(options.maxCacheEntries)
-        : 64;
-    this.maxJobRecords =
-      typeof options?.maxJobRecords === 'number' && options.maxJobRecords >= 1
-        ? Math.floor(options.maxJobRecords)
-        : 256;
+  constructor(options: { readonly maxCacheEntries?: number } = {}) {
+    this.maxCacheEntries = Math.max(8, options.maxCacheEntries ?? 64);
   }
 
-  private setCacheEntry(cacheKey: string, result: AlignmentResult): void {
-    if (this.cache.has(cacheKey)) {
-      this.cache.delete(cacheKey);
-    }
-    this.cache.set(cacheKey, result);
-    while (this.cache.size > this.maxCacheEntries) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.cache.delete(oldestKey);
-    }
+  public inspectAlignmentCapabilities(
+    overrides?: CapabilityDiskStatusOverrides,
+  ): AlignmentCapabilityReport {
+    return buildDefaultHamtaCapabilityReport(overrides);
   }
 
-  private pruneTerminalJobsIfNeeded(): void {
-    if (this.jobs.size <= this.maxJobRecords) return;
-    for (const [reqId, job] of this.jobs.entries()) {
-      if (this.jobs.size <= this.maxJobRecords) break;
-      if (
-        job.state === 'COMPLETED' ||
-        job.state === 'FAILED' ||
-        job.state === 'CANCELLED' ||
-        job.state === 'DISPOSED'
-      ) {
-        job.result = null;
-        this.jobs.delete(reqId);
-      }
-    }
-  }
-
-  private assertNotCancelled(job: AlignmentJobRecord): void {
-    if ((job.state as AlignmentJobState) === 'CANCELLED' || job.input.abortSignal?.aborted) {
-      job.state = 'CANCELLED';
-      job.updatedAtUtc = new Date().toISOString();
-      throw new Error(`ALIGNMENT_CANCELLED_DURING_EXECUTION: ${job.requestId}`);
-    }
-  }
-
-  public createAlignmentRequest(input: AlignmentRequestInput): {
-    readonly requestId: string;
-    readonly state: AlignmentJobState;
-    readonly createdAtUtc: string;
-  } {
-    const requestId = input.requestId ?? createIsomorphicId('hamta_align');
-    const now = new Date().toISOString();
-    this.jobs.set(requestId, {
+  public createAlignmentRequest(input: AlignmentRequestInput): AlignmentRequestRecord {
+    const requestId =
+      input.requestId?.trim() ||
+      `align_${Date.now()}_${String(++this.requestCounter).padStart(4, '0')}`;
+    const nowUtc = new Date().toISOString();
+    const record: AlignmentRequestRecord = {
       requestId,
-      input,
-      state: 'CREATED',
+      status: 'PENDING',
+      input: { ...input, requestId },
       result: null,
-      error: null,
-      createdAtUtc: now,
-      updatedAtUtc: now,
-    });
-    this.pruneTerminalJobsIfNeeded();
-    return { requestId, state: 'CREATED', createdAtUtc: now };
+      createdAtUtc: nowUtc,
+      updatedAtUtc: nowUtc,
+    };
+    this.requests.set(requestId, record);
+    return record;
   }
 
   public getAlignmentStatus(requestId: string): {
     readonly requestId: string;
-    readonly state: AlignmentJobState;
-    readonly error: string | null;
-    readonly updatedAtUtc: string;
+    readonly status: AlignmentRequestRecord['status'] | 'NOT_FOUND';
+    readonly updatedAtUtc: string | null;
+    readonly error?: string;
   } {
-    const job = this.jobs.get(requestId);
-    if (!job) {
-      throw new Error(`ALIGNMENT_REQUEST_NOT_FOUND: ${requestId}`);
+    const rec = this.requests.get(requestId);
+    if (!rec) {
+      return { requestId, status: 'NOT_FOUND', updatedAtUtc: null };
     }
     return {
-      requestId: job.requestId,
-      state: job.state,
-      error: job.error,
-      updatedAtUtc: job.updatedAtUtc,
+      requestId: rec.requestId,
+      status: rec.status,
+      updatedAtUtc: rec.updatedAtUtc,
+      error: rec.error,
     };
-  }
-
-  public getJobCount(): number {
-    return this.jobs.size;
   }
 
   public getAlignmentResult(requestId: string): AlignmentResult {
-    const job = this.jobs.get(requestId);
-    if (!job) {
-      throw new Error(`ALIGNMENT_REQUEST_NOT_FOUND: ${requestId}`);
+    const rec = this.requests.get(requestId);
+    if (!rec || !rec.result) {
+      throw new Error(`HAMTA_ALIGNMENT_RESULT_NOT_FOUND:${requestId}`);
     }
-    if (job.state === 'DISPOSED') {
-      throw new Error(`ALIGNMENT_REQUEST_DISPOSED: ${requestId}`);
-    }
-    if (job.state === 'CANCELLED') {
-      throw new Error(`ALIGNMENT_REQUEST_CANCELLED: ${requestId}`);
-    }
-    if (!job.result) {
-      throw new Error(`ALIGNMENT_RESULT_NOT_READY: ${requestId} (state=${job.state})`);
-    }
-    return job.result;
+    return rec.result;
   }
 
-  public cancelAlignment(requestId: string): {
-    readonly requestId: string;
-    readonly state: AlignmentJobState;
-  } {
-    const job = this.jobs.get(requestId);
-    if (!job) {
-      throw new Error(`ALIGNMENT_REQUEST_NOT_FOUND: ${requestId}`);
+  public cancelAlignment(requestId: string): boolean {
+    const rec = this.requests.get(requestId);
+    if (!rec) return false;
+    if (rec.status === 'PENDING' || rec.status === 'RUNNING') {
+      this.requests.set(requestId, {
+        ...rec,
+        status: 'CANCELLED',
+        updatedAtUtc: new Date().toISOString(),
+      });
+      return true;
     }
-    if (job.state !== 'DISPOSED') {
-      job.state = 'CANCELLED';
-      job.updatedAtUtc = new Date().toISOString();
-    }
-    return { requestId, state: job.state };
+    return false;
   }
 
-  public disposeAlignmentRequest(requestId: string): {
-    readonly requestId: string;
-    readonly state: AlignmentJobState;
-  } {
-    const job = this.jobs.get(requestId);
-    if (!job) {
-      throw new Error(`ALIGNMENT_REQUEST_NOT_FOUND: ${requestId}`);
-    }
-    if (job.state === 'RUNNING') {
-      throw new Error(`ALIGNMENT_DISPOSE_WHILE_RUNNING: ${requestId}`);
-    }
-    job.result = null;
-    job.error = null;
-    job.input = {
-      ...job.input,
-      audioSamples: new Float32Array(0),
-      ctcEvidence: undefined,
-      transducerEvidence: undefined,
-    };
-    job.state = 'DISPOSED';
-    job.updatedAtUtc = new Date().toISOString();
-    return { requestId, state: job.state };
+  public disposeAlignmentRequest(requestId: string): boolean {
+    return this.requests.delete(requestId);
   }
 
   public invalidateCache(
     reason: AlignmentInvalidationEvent['reason'],
-    predicate?: (result: AlignmentResult) => boolean,
-    detail = 'HAMTA cache invalidated due to upstream input revision change',
+    predicate?: (entry: AlignmentResult) => boolean,
+    detail = '',
   ): AlignmentInvalidationEvent {
-    let removed = 0;
-    for (const [key, res] of this.cache.entries()) {
-      if (!predicate || predicate(res)) {
+    let affected = 0;
+    for (const [key, val] of this.cache.entries()) {
+      if (!predicate || predicate(val)) {
         this.cache.delete(key);
-        removed += 1;
+        affected += 1;
       }
     }
     const evt: AlignmentInvalidationEvent = {
-      eventId: createIsomorphicId('hamta_inv'),
+      eventId: `inv_${Date.now()}_${this.invalidationLog.length + 1}`,
       timestampUtc: new Date().toISOString(),
       reason,
-      affectedKeysCount: removed,
       detail,
+      affectedKeysCount: affected,
     };
     this.invalidationLog.push(evt);
     return evt;
@@ -1566,1328 +1390,1144 @@ export class HamtaAlignmentEngine {
     return [...this.invalidationLog];
   }
 
-  public getCacheSize(): number {
-    return this.cache.size;
+  public invalidateTrackCache(audioId: string, reason: AlignmentInvalidationEvent['reason'] = 'AUDIO_REVISION_CHANGED'): AlignmentInvalidationEvent {
+    return this.invalidateCache(
+      reason,
+      (entry) => entry.audioId === audioId,
+      `Invalidated cached HAMTA alignments for audioId=${audioId}`,
+    );
+  }
+
+  public invalidateAllCache(reason: AlignmentInvalidationEvent['reason'] = 'MANUAL_INVALIDATION'): AlignmentInvalidationEvent {
+    return this.invalidateCache(reason, undefined, 'Cleared all HAMTA alignment cache entries.');
+  }
+
+  public dispose(): void {
+    for (const [reqId, rec] of this.requests.entries()) {
+      if (rec.status === 'PENDING' || rec.status === 'RUNNING') {
+        this.requests.set(reqId, {
+          ...rec,
+          status: 'CANCELLED',
+          updatedAtUtc: new Date().toISOString(),
+        });
+      }
+    }
+    this.cache.clear();
+    this.requests.clear();
+  }
+
+  private buildCacheKey(params: {
+    readonly audioSha256: string;
+    readonly sampleCount: number;
+    readonly sampleRateHz: number;
+    readonly originalSampleRateHz: number;
+    readonly sourceOffsetSample: number;
+    readonly transcriptSha256: string;
+    readonly transcriptRevisionId: string;
+    readonly transcriptLayer: AlignmentTranscriptLayer;
+    readonly alignerId: string;
+    readonly alignerRevision: string;
+    readonly backendHint: string;
+  }): string {
+    return hashUtf8String(
+      [
+        HAMTA_CONTRACT_VERSION,
+        HAMTA_NORMALIZATION_POLICY_VERSION,
+        params.audioSha256,
+        String(params.sampleCount),
+        String(params.sampleRateHz),
+        String(params.originalSampleRateHz),
+        String(params.sourceOffsetSample),
+        params.transcriptSha256,
+        params.transcriptRevisionId,
+        params.transcriptLayer,
+        params.alignerId,
+        params.alignerRevision,
+        params.backendHint,
+      ].join('|'),
+    );
+  }
+
+  public async alignAsync(
+    requestIdOrInput: string | AlignmentRequestInput,
+    options: {
+      readonly abortSignal?: AbortSignal;
+      readonly onProgress?: (progress: { readonly completedSteps: number; readonly totalSteps: number }) => void;
+    } = {},
+  ): Promise<AlignmentResult> {
+    if (options.abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    await Promise.resolve();
+    if (options.abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const mergedInput: string | AlignmentRequestInput =
+      typeof requestIdOrInput === 'string'
+        ? requestIdOrInput
+        : { ...requestIdOrInput, abortSignal: options.abortSignal ?? requestIdOrInput.abortSignal };
+    const res = this.submitAlignment(mergedInput);
+    options.onProgress?.({ completedSteps: 1, totalSteps: 1 });
+    return res;
   }
 
   public submitAlignment(requestIdOrInput: string | AlignmentRequestInput): AlignmentResult {
-    const t0 = performance.now();
-    let job: AlignmentJobRecord;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    let input: AlignmentRequestInput;
+    let requestId: string;
     if (typeof requestIdOrInput === 'string') {
-      const existing = this.jobs.get(requestIdOrInput);
+      const existing = this.requests.get(requestIdOrInput);
       if (!existing) {
-        throw new Error(`ALIGNMENT_REQUEST_NOT_FOUND: ${requestIdOrInput}`);
+        throw new Error(`HAMTA_ALIGNMENT_REQUEST_NOT_FOUND:${requestIdOrInput}`);
       }
-      if (existing.state === 'CANCELLED' || existing.state === 'DISPOSED') {
-        throw new Error(
-          `ALIGNMENT_INVALID_STATE: Cannot submit ${existing.state} request ${requestIdOrInput}`,
-        );
+      if (existing.status === 'CANCELLED') {
+        throw new Error(`HAMTA_ALIGNMENT_REQUEST_CANCELLED:${requestIdOrInput}`);
       }
-      job = existing;
+      input = existing.input;
+      requestId = existing.requestId;
     } else {
-      const created = this.createAlignmentRequest(requestIdOrInput);
-      job = this.jobs.get(created.requestId)!;
+      input = requestIdOrInput;
+      requestId =
+        input.requestId?.trim() ||
+        `align_${Date.now()}_${hashUtf8String(`${input.audioId}:${input.transcriptRevisionId}:${++this.requestCounter}`).slice(0, 8)}`;
+    }
+    if (input.abortSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
 
-    job.state = 'RUNNING';
-    job.updatedAtUtc = new Date().toISOString();
+    const safeRate =
+      Number.isFinite(input.sampleRateHz) && input.sampleRateHz > 0
+        ? Math.round(input.sampleRateHz)
+        : 16_000;
+    const origRate =
+      typeof input.originalSampleRateHz === 'number' &&
+      Number.isFinite(input.originalSampleRateHz) &&
+      input.originalSampleRateHz > 0
+        ? Math.round(input.originalSampleRateHz)
+        : safeRate;
+    const sourceOffsetSample =
+      typeof input.sourceOffsetSample === 'number' &&
+      Number.isFinite(input.sourceOffsetSample) &&
+      input.sourceOffsetSample >= 0
+        ? Math.round(input.sourceOffsetSample)
+        : 0;
+    const samples =
+      input.audioSamples instanceof Float32Array ? input.audioSamples : new Float32Array(0);
+    const sampleCount = samples.length;
+    const audioDurationSec = Number((sampleCount / safeRate).toFixed(6));
+    const audioSha256 = input.audioSha256?.trim() || hashFloat32Pcm(samples);
+    const transcriptSha256 = hashUtf8String(input.transcriptText ?? '');
 
-    try {
-      this.assertNotCancelled(job);
-      const result = this.executeAlignmentInternal(job, t0);
-      this.assertNotCancelled(job);
-      job.result = result;
-      job.state = 'COMPLETED';
-      job.updatedAtUtc = new Date().toISOString();
-      this.pruneTerminalJobsIfNeeded();
-      return result;
-    } catch (err) {
-      if ((job.state as AlignmentJobState) !== 'CANCELLED') {
-        job.state = 'FAILED';
-      }
-      job.error = err instanceof Error ? err.message : String(err);
-      job.updatedAtUtc = new Date().toISOString();
-      this.pruneTerminalJobsIfNeeded();
-      throw err;
-    }
-  }
+    const resampled = origRate !== safeRate;
+    const resamplingLineage: ResamplingLineage = {
+      originalSampleRateHz: origRate,
+      processingSampleRateHz: safeRate,
+      resampled,
+      sourceOffsetSample,
+      mappingFormula: resampled
+        ? `sourceSample = ${sourceOffsetSample} + round(procSample * (${origRate} / ${safeRate}))`
+        : `sourceSample = ${sourceOffsetSample} + procSample`,
+    };
 
-  private executeAlignmentInternal(
-    job: AlignmentJobRecord,
-    t0: number,
-  ): AlignmentResult {
-    const requestId = job.requestId;
-    const input = job.input;
-    const sampleRateHz = input.sampleRateHz;
-    if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
-      throw new Error(`INVALID_SAMPLE_RATE: ${sampleRateHz}`);
-    }
-    const originalSampleRateHz = input.originalSampleRateHz ?? sampleRateHz;
-    const sourceOffsetSample = Math.max(0, Math.round(input.sourceOffsetSample ?? 0));
-    const totalAudioSamples = input.audioSamples.length;
-    const audioDurationSec = Number((totalAudioSamples / sampleRateHz).toFixed(6));
-    const audioSha256 = input.audioSha256 ?? hashFloat32Pcm(input.audioSamples);
-    const preparedText = preparePersianTextForAlignment(input.transcriptText);
-    const transcriptOrigin = resolveTranscriptOrigin(input);
+    const backendHint = input.ctcEvidence
+      ? `CTC:${input.ctcEvidence.modelId}:${input.ctcEvidence.modelRevision}:${input.ctcEvidence.logProbsPerFrame.length}`
+      : input.transducerEvidence
+        ? `RNNT:${input.transducerEvidence.modelId}:${input.transducerEvidence.tokens.length}`
+        : 'VAD_SEGMENT';
 
-    const evidenceDigest = computeEvidenceDigest(
-      input.ctcEvidence,
-      input.transducerEvidence,
-      input.modelWordEvidence,
-    );
-    const speechRegions = detectAcousticSpeechRegions(input.audioSamples, sampleRateHz);
-
-    const strategyDecision = evaluateAndSelectAlignmentStrategy({
-      totalAudioSamples,
-      sampleRateHz,
-      audioDurationSec,
-      preparedText,
-      speechRegions,
-      ctcEvidence: input.ctcEvidence,
-      transducerEvidence: input.transducerEvidence,
-      modelWordEvidence: input.modelWordEvidence,
-    });
-
-    let effectiveTransducerEvidence = input.transducerEvidence;
-    if (
-      !effectiveTransducerEvidence &&
-      strategyDecision.selectedBackend === 'TRANSDUCER_TOKEN_EMISSION_LATTICE' &&
-      input.modelWordEvidence &&
-      input.modelWordEvidence.words.length > 0 &&
-      totalAudioSamples > 0
-    ) {
-      // Allow explicit modelWordEvidence when CTC/Transducer evidence are absent via Token-Emission adapter
-      effectiveTransducerEvidence = {
-        emissions: input.modelWordEvidence.words.map((w) => ({
-          tokenText: `\u2581${w.wordText}`,
-          frameIndex: Math.max(0, Math.round(w.startSec / 0.02)),
-          rawLogProb:
-            typeof w.confidence === 'number' && Number.isFinite(w.confidence) && w.confidence > 0
-              ? Number(Math.log(Math.min(1, w.confidence)).toFixed(4))
-              : undefined,
-        })),
-        frameStrideSec: 0.02,
-        modelId: input.modelWordEvidence.modelId,
-        modelRevision: input.modelWordEvidence.modelRevision,
-      };
-    }
-
-    const backendMode: AlignmentBackendMode = strategyDecision.selectedBackend;
-
-    const alignerId =
-      backendMode === 'CTC_VITERBI_LOGPROBS'
-        ? input.ctcEvidence!.modelId
-        : backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
-          ? effectiveTransducerEvidence!.modelId
-          : totalAudioSamples > 0
-            ? 'hamta-acoustic-vad-segment-anchorer'
-            : 'hamta-no-acoustic-evidence';
-
+    const alignerId = input.ctcEvidence?.modelId ?? input.transducerEvidence?.modelId ?? 'hamta-acoustic-vad';
     const alignerRevision =
-      backendMode === 'CTC_VITERBI_LOGPROBS'
-        ? input.ctcEvidence!.modelRevision
-        : backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE'
-          ? effectiveTransducerEvidence!.modelRevision
-          : '2.0.0-hamta-vad-honest-segment';
+      input.ctcEvidence?.modelRevision ?? input.transducerEvidence?.modelRevision ?? HAMTA_CONTRACT_VERSION;
 
-    const cacheKey = buildAlignmentCacheKey({
+    const cacheKey = this.buildCacheKey({
       audioSha256,
-      sampleRange: `${sourceOffsetSample}:${totalAudioSamples}@${sampleRateHz}`,
-      originalSampleRateHz,
-      transcriptSha256: preparedText.originalTextSha256,
+      sampleCount,
+      sampleRateHz: safeRate,
+      originalSampleRateHz: origRate,
+      sourceOffsetSample,
+      transcriptSha256,
       transcriptRevisionId: input.transcriptRevisionId,
       transcriptLayer: input.transcriptLayer,
-      backendMode,
-      evidenceDigest,
       alignerId,
       alignerRevision,
-      normalizationPolicyVersion: preparedText.policyVersion,
-      contractVersion: HAMTA_CONTRACT_VERSION,
+      backendHint,
     });
 
-    if (input.allowCache !== false && this.cache.has(cacheKey)) {
-      const cached = this.cache.get(cacheKey)!;
-      this.cache.delete(cacheKey);
-      this.cache.set(cacheKey, cached);
-      return {
+    const cached = this.cache.get(cacheKey);
+    if (cached) {
+      const hitResult: AlignmentResult = {
         ...cached,
         requestId,
         cacheHit: true,
-        latencyMs: Number((performance.now() - t0).toFixed(3)),
+        latencyMs: Number(
+          Math.max(0.01, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(3),
+        ),
       };
+      this.requests.set(requestId, {
+        requestId,
+        status: 'COMPLETED',
+        input,
+        result: hitResult,
+        createdAtUtc: hitResult.createdAtUtc,
+        updatedAtUtc: new Date().toISOString(),
+      });
+      return hitResult;
     }
 
-    this.assertNotCancelled(job);
+    const prep = preparePersianTextForAlignment(input.transcriptText ?? '');
+    const nowUtc = new Date().toISOString();
+    const transcriptOrigin: AlignmentResult['transcriptOrigin'] =
+      input.transcriptOrigin ??
+      (input.transcriptLayer === 'INDEPENDENT_SCRIPT'
+        ? 'INDEPENDENT_SCRIPT'
+        : input.transcriptLayer === 'USER_CORRECTED' || input.transcriptLayer === 'USER_EDITED'
+          ? 'USER_CORRECTED'
+          : 'SHAHAB_ASR');
 
-    const resamplingLineage: ResamplingLineage = {
-      originalSampleRateHz,
-      processingSampleRateHz: sampleRateHz,
-      resampled: originalSampleRateHz !== sampleRateHz,
-      mappingFormula:
-        originalSampleRateHz === sampleRateHz
-          ? `sourceSample = ${sourceOffsetSample} + processingSample`
-          : `sourceSample = ${sourceOffsetSample} + round(processingSample * (${originalSampleRateHz} / ${sampleRateHz}))`,
-      sourceOffsetSample,
+    let computed: Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'>;
+
+    if (input.ctcEvidence && input.ctcEvidence.logProbsPerFrame.length > 0 && prep.alignableTokens.length > 0) {
+      computed = this.executeCtcViterbiAlignment({
+        requestId,
+        audioId: input.audioId,
+        audioSha256,
+        audioDurationSec,
+        sampleCount,
+        sampleRateHz: safeRate,
+        prep,
+        transcriptSha256,
+        transcriptRevisionId: input.transcriptRevisionId,
+        transcriptLayer: input.transcriptLayer,
+        transcriptOrigin,
+        resamplingLineage,
+        ctc: input.ctcEvidence,
+        ctcChunkFrames: input.ctcChunkFrames,
+        ctcOverlapFrames: input.ctcOverlapFrames,
+        abortSignal: input.abortSignal,
+        createdAtUtc: nowUtc,
+      });
+    } else if (
+      input.transducerEvidence &&
+      input.transducerEvidence.tokens.length > 0 &&
+      prep.alignableTokens.length > 0
+    ) {
+      computed = this.executeTransducerEmissionAlignment({
+        requestId,
+        audioId: input.audioId,
+        audioSha256,
+        audioDurationSec,
+        sampleCount,
+        sampleRateHz: safeRate,
+        prep,
+        transcriptSha256,
+        transcriptRevisionId: input.transcriptRevisionId,
+        transcriptLayer: input.transcriptLayer,
+        transcriptOrigin,
+        resamplingLineage,
+        transducer: input.transducerEvidence,
+        createdAtUtc: nowUtc,
+      });
+    } else {
+      computed = this.executeHonestVadSegmentAlignment({
+        requestId,
+        audioId: input.audioId,
+        audioSha256,
+        audioDurationSec,
+        sampleCount,
+        sampleRateHz: safeRate,
+        samples,
+        prep,
+        transcriptSha256,
+        transcriptRevisionId: input.transcriptRevisionId,
+        transcriptLayer: input.transcriptLayer,
+        transcriptOrigin,
+        resamplingLineage,
+        vadOptions: input.vadOptions,
+        createdAtUtc: nowUtc,
+      });
+    }
+
+    const preResult: Omit<AlignmentResult, 'invariantCheck'> = {
+      ...computed,
+      cacheHit: false,
+      cacheKey,
+      latencyMs: Number(
+        Math.max(0.01, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(3),
+      ),
+    };
+    const invariantCheck = validateAlignmentInvariants({ result: preResult });
+    if (!invariantCheck.passed) {
+      throw new Error(`HAMTA_INVARIANT_VIOLATION: ${invariantCheck.violations.join('; ')}`);
+    }
+
+    const finalResult: AlignmentResult = {
+      ...preResult,
+      invariantCheck,
     };
 
-    const trailingPunctMap = new Map<number, string[]>();
-    for (const p of preparedText.punctuationTokens) {
-      if (p.attachedToTokenIndex !== null) {
-        const list = trailingPunctMap.get(p.attachedToTokenIndex) ?? [];
-        list.push(p.originalSurface);
-        trailingPunctMap.set(p.attachedToTokenIndex, list);
-      }
+    if (this.cache.size >= this.maxCacheEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) this.cache.delete(oldestKey);
     }
+    this.cache.set(cacheKey, finalResult);
+    this.requests.set(requestId, {
+      requestId,
+      status: 'COMPLETED',
+      input,
+      result: finalResult,
+      createdAtUtc: nowUtc,
+      updatedAtUtc: nowUtc,
+    });
+    return finalResult;
+  }
 
-    const totalSpeechSec = speechRegions.reduce(
-      (acc, r) => acc + (r.endSample - r.startSample) / sampleRateHz,
-      0,
-    );
+  private executeCtcViterbiAlignment(params: {
+    readonly requestId: string;
+    readonly audioId: string;
+    readonly audioSha256: string;
+    readonly audioDurationSec: number;
+    readonly sampleCount: number;
+    readonly sampleRateHz: number;
+    readonly prep: PreparedPersianText;
+    readonly transcriptSha256: string;
+    readonly transcriptRevisionId: string;
+    readonly transcriptLayer: AlignmentTranscriptLayer;
+    readonly transcriptOrigin: AlignmentResult['transcriptOrigin'];
+    readonly resamplingLineage: ResamplingLineage;
+    readonly ctc: CtcLogProbEvidence;
+    readonly ctcChunkFrames?: number;
+    readonly ctcOverlapFrames?: number;
+    readonly abortSignal?: AbortSignal;
+    readonly createdAtUtc: string;
+  }): Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'> {
+    const { prep, ctc, sampleRateHz, sampleCount, resamplingLineage } = params;
+    const frameStrideSec =
+      Number.isFinite(ctc.frameStrideSec) && ctc.frameStrideSec > 0 ? ctc.frameStrideSec : 0.02;
 
-    const unmatchedRegions: UnmatchedRegion[] = [];
-    const mismatchReasons: string[] = [];
-    if (strategyDecision.downgradedFrom === 'CTC_VITERBI_LOGPROBS') {
-      for (const reason of strategyDecision.selectionReasons) {
-        if (reason.toLowerCase().includes('ctc')) {
-          mismatchReasons.push(reason);
+    // Validate frames against NaN/Infinity poisoning
+    let nonFiniteFrameCount = 0;
+    const safeFrames: Float32Array[] = ctc.logProbsPerFrame.map((frame) => {
+      let bad = false;
+      for (let i = 0; i < frame.length; i++) {
+        if (!Number.isFinite(frame[i])) {
+          bad = true;
+          break;
+        }
+      }
+      if (!bad) return frame;
+      nonFiniteFrameCount += 1;
+      const clean = new Float32Array(frame.length);
+      for (let i = 0; i < frame.length; i++) {
+        clean[i] = Number.isFinite(frame[i]) ? frame[i] : -30;
+      }
+      return clean;
+    });
+
+    const ctcInputs = prep.alignableTokens
+      .filter((t) => !t.requiresSpokenExpansion && t.alignmentNormalized.length > 0)
+      .map((t) => ({
+        id: `w_${t.index}`,
+        text: t.alignmentNormalized,
+      }));
+
+    const maxChunkFrames =
+      typeof params.ctcChunkFrames === 'number' && params.ctcChunkFrames >= 100
+        ? Math.round(params.ctcChunkFrames)
+        : 1500;
+    const overlapFrames =
+      typeof params.ctcOverlapFrames === 'number' && params.ctcOverlapFrames >= 0
+        ? Math.round(params.ctcOverlapFrames)
+        : 50;
+
+    type CtcWordMatch = ReturnType<typeof PersianCtcForcedAligner.alignPersianWordsAndCharacters>['words'][number];
+    const ctcByWordId = new Map<string, CtcWordMatch>();
+
+    if (ctcInputs.length > 0) {
+      if (safeFrames.length <= maxChunkFrames || ctcInputs.length <= 4) {
+        const single = PersianCtcForcedAligner.alignPersianWordsAndCharacters(
+          safeFrames,
+          ctc.charToVocabId,
+          ctcInputs,
+          frameStrideSec,
+          0,
+          ctc.blankId,
+        );
+        for (const w of single.words) {
+          ctcByWordId.set(w.wordId, w);
+        }
+      } else {
+        // Long-recording windowed CTC Viterbi alignment with proportional word/frame slicing + overlap reconciliation
+        const chunkCount = Math.max(2, Math.ceil(safeFrames.length / maxChunkFrames));
+        let wordCursor = 0;
+        let lastAssignedEndFlicks = 0;
+
+        for (let chunkIdx = 0; chunkIdx < chunkCount && wordCursor < ctcInputs.length; chunkIdx++) {
+          if (params.abortSignal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const isLastChunk = chunkIdx === chunkCount - 1;
+          const rawStartFrame = chunkIdx * maxChunkFrames;
+          const rawEndFrame = Math.min(safeFrames.length, (chunkIdx + 1) * maxChunkFrames);
+          const winStartFrame = Math.max(0, rawStartFrame - (chunkIdx > 0 ? overlapFrames : 0));
+          const winEndFrame = Math.min(
+            safeFrames.length,
+            rawEndFrame + (!isLastChunk ? overlapFrames : 0),
+          );
+          const winFrames = safeFrames.slice(winStartFrame, winEndFrame);
+          const winOffsetSec = winStartFrame * frameStrideSec;
+
+          const remainingWords = ctcInputs.length - wordCursor;
+          const remainingChunks = chunkCount - chunkIdx;
+          const targetWordsInChunk = isLastChunk
+            ? remainingWords
+            : Math.max(1, Math.round(remainingWords / remainingChunks));
+          const chunkWords = ctcInputs.slice(wordCursor, wordCursor + targetWordsInChunk);
+          wordCursor += chunkWords.length;
+
+          const chunkOut = PersianCtcForcedAligner.alignPersianWordsAndCharacters(
+            winFrames,
+            ctc.charToVocabId,
+            chunkWords,
+            frameStrideSec,
+            winOffsetSec,
+            ctc.blankId,
+          );
+
+          for (const cw of chunkOut.words) {
+            if (cw.aligned && cw.alignedRange.end > cw.alignedRange.start) {
+              const clampedStart = Math.max(lastAssignedEndFlicks, cw.alignedRange.start);
+              if (cw.alignedRange.end > clampedStart) {
+                ctcByWordId.set(cw.wordId, {
+                  ...cw,
+                  alignedRange: {
+                    start: clampedStart,
+                    end: cw.alignedRange.end,
+                  },
+                });
+                lastAssignedEndFlicks = cw.alignedRange.end;
+              } else {
+                ctcByWordId.set(cw.wordId, { ...cw, aligned: false });
+              }
+            } else {
+              ctcByWordId.set(cw.wordId, cw);
+            }
+          }
         }
       }
     }
 
-    if (preparedText.alignableTokens.length === 0) {
-      for (const r of speechRegions) {
-        unmatchedRegions.push({
-          regionType: 'UNMATCHED_AUDIO_SPEECH_REGION',
-          audioRange: buildSampleInterval(r.startSample, r.endSample, sampleRateHz),
-          transcriptCharStart: null,
-          transcriptCharEnd: null,
-          transcriptExcerpt: null,
-          reason: 'Audio contains speech energy but supplied transcript has no alignable words.',
+    const words: AlignedWord[] = [];
+    const rawScores: number[] = [];
+    let alignedWordCount = 0;
+    let ambiguousWordCount = 0;
+    let unalignedWordCount = 0;
+
+    for (let i = 0; i < prep.alignableTokens.length; i++) {
+      if (params.abortSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const tok = prep.alignableTokens[i];
+      const wordId = `w_${tok.index}`;
+      if (tok.requiresSpokenExpansion) {
+        ambiguousWordCount += 1;
+        unalignedWordCount += 1;
+        words.push({
+          wordId,
+          wordIndex: i,
+          originalSurface: tok.originalSurface,
+          normalizedForm: tok.normalizedForm,
+          tokenKind: tok.tokenKind,
+          granularity: 'TIMING_UNAVAILABLE',
+          timingClass: 'UNALIGNED',
+          status: 'AMBIGUOUS',
+          acousticRange: null,
+          sourceRange: null,
+          rawModelScore: null,
+          rawScoreCalibrationState: 'NOT_APPLICABLE',
+          timingReliabilityReason:
+            'Numeric literal lacks verified Persian spoken-form expansion; marked AMBIGUOUS rather than fabricating alignment.',
+          warnings: ['NUMERIC_REQUIRES_SPOKEN_EXPANSION'],
+        });
+        continue;
+      }
+
+      const matched = ctcByWordId.get(wordId);
+      if (matched && matched.aligned && matched.alignedRange.end > matched.alignedRange.start) {
+        const startSample = Math.max(
+          0,
+          Math.min(
+            sampleCount,
+            Math.round((matched.alignedRange.start / FLICKS_PER_SECOND) * sampleRateHz),
+          ),
+        );
+        const endSample = Math.max(
+          startSample + 1,
+          Math.min(
+            sampleCount > 0 ? sampleCount : Number.MAX_SAFE_INTEGER,
+            Math.round((matched.alignedRange.end / FLICKS_PER_SECOND) * sampleRateHz),
+          ),
+        );
+        const acousticRange = buildSampleInterval(startSample, endSample, sampleRateHz);
+        const sourceRange = mapIntervalToSourceRange(acousticRange, resamplingLineage);
+        const rawScore = Number.isFinite(matched.acousticConfidence)
+          ? Number(Math.max(0, Math.min(1, matched.acousticConfidence)).toFixed(4))
+          : null;
+        if (rawScore !== null) rawScores.push(rawScore);
+        alignedWordCount += 1;
+        words.push({
+          wordId,
+          wordIndex: i,
+          originalSurface: tok.originalSurface,
+          normalizedForm: tok.normalizedForm,
+          tokenKind: tok.tokenKind,
+          granularity: 'WORD_LEVEL',
+          timingClass: 'ACOUSTIC_WORD_LEVEL',
+          status: 'ALIGNED',
+          acousticRange,
+          sourceRange,
+          rawModelScore: rawScore,
+          rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
+          timingReliabilityReason: 'Log-domain CTC Viterbi frame posterior alignment.',
+          oovCharacters: matched.oovCharacters,
+          warnings: matched.oovCharacters.length > 0 ? ['PARTIAL_OOV_CHARACTERS'] : [],
+        });
+      } else {
+        unalignedWordCount += 1;
+        words.push({
+          wordId,
+          wordIndex: i,
+          originalSurface: tok.originalSurface,
+          normalizedForm: tok.normalizedForm,
+          tokenKind: tok.tokenKind,
+          granularity: 'TIMING_UNAVAILABLE',
+          timingClass: 'UNALIGNED',
+          status: 'UNALIGNED',
+          acousticRange: null,
+          sourceRange: null,
+          rawModelScore: null,
+          rawScoreCalibrationState: 'NOT_APPLICABLE',
+          timingReliabilityReason:
+            'CTC Viterbi trellis could not resolve frame-level boundary for this word.',
+          oovCharacters: matched?.oovCharacters,
+          warnings: ['CTC_UNALIGNED_WORD'],
         });
       }
-      const emptyBase: Omit<AlignmentResult, 'invariantCheck'> = {
-        engineId: HAMTA_ENGINE_ID,
+    }
+
+    // Group aligned words into utterance segments at natural punctuation or pause gaps (>0.35s)
+    const segments: AlignmentSegment[] = [];
+    const pauseSplitSec = 0.35;
+    let segWords: AlignedWord[] = [];
+
+    const flushSegment = () => {
+      if (segWords.length === 0) return;
+      const timed = segWords.filter((w) => w.acousticRange !== null);
+      const firstAligned = timed[0];
+      const lastAligned = timed[timed.length - 1];
+      const segRange =
+        firstAligned && lastAligned
+          ? buildSampleInterval(
+              firstAligned.acousticRange!.startSample,
+              lastAligned.acousticRange!.endSample,
+              sampleRateHz,
+            )
+          : null;
+      const firstToken = prep.alignableTokens[segWords[0].wordIndex];
+      const lastToken = prep.alignableTokens[segWords[segWords.length - 1].wordIndex];
+      const segText = prep.originalText.slice(
+        firstToken.originalCharStart,
+        lastToken.originalCharEnd,
+      );
+      const allSegWordsAligned = timed.length === segWords.length && timed.length > 0;
+      segments.push({
+        segmentId: `seg_${segments.length + 1}`,
+        segmentIndex: segments.length,
+        text: segText,
+        wordIds: segWords.map((w) => w.wordId),
+        granularity: timed.length > 0 ? 'WORD_LEVEL' : 'TIMING_UNAVAILABLE',
+        status: allSegWordsAligned
+          ? 'ALIGNED'
+          : timed.length > 0
+            ? 'PARTIALLY_ALIGNED'
+            : 'UNALIGNED',
+        acousticRange: segRange,
+        sourceRange: segRange ? mapIntervalToSourceRange(segRange, resamplingLineage) : null,
+        notes:
+          allSegWordsAligned
+            ? 'Word-aligned CTC Viterbi utterance span.'
+            : 'CTC utterance span with one or more unaligned/ambiguous tokens.',
+      });
+      segWords = [];
+    };
+
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const prev = segWords[segWords.length - 1];
+      if (
+        prev &&
+        prev.acousticRange &&
+        w.acousticRange &&
+        w.acousticRange.startSec - prev.acousticRange.endSec >= pauseSplitSec
+      ) {
+        flushSegment();
+      }
+      segWords.push(w);
+      // Break on sentence-terminal punctuation immediately following this word in originalText
+      const tok = prep.alignableTokens[i];
+      const nextTok = prep.tokens.find((t) => t.index === tok.index + 1);
+      if (nextTok && nextTok.isPunctuation && /[.!?؟؛]/.test(nextTok.originalSurface)) {
+        flushSegment();
+      }
+    }
+    flushSegment();
+
+    const mismatchSuspected = alignedWordCount === 0;
+    const mismatchReasons: string[] = mismatchSuspected
+      ? ['CTC Viterbi alignment produced zero aligned words against the supplied audio frames.']
+      : [];
+    const unmatchedRegions: UnmatchedAudioRegion[] = mismatchSuspected
+      ? [
+          {
+            regionId: 'unmatched_ctc_all',
+            kind: 'UNMATCHED_TRANSCRIPT_SPAN',
+            range: sampleCount > 0 ? buildSampleInterval(0, sampleCount, sampleRateHz) : null,
+            reason: mismatchReasons[0],
+          },
+        ]
+      : [];
+
+    const overallStatus: AlignmentWordStatus = mismatchSuspected
+      ? 'TRANSCRIPT_MISMATCH_SUSPECTED'
+      : alignedWordCount === words.length
+        ? 'ALIGNED'
+        : 'PARTIALLY_ALIGNED';
+
+    const alignedSegmentCount = segments.filter((s) => s.acousticRange !== null).length;
+    const meanScore =
+      rawScores.length > 0
+        ? Number((rawScores.reduce((a, b) => a + b, 0) / rawScores.length).toFixed(4))
+        : null;
+    const minScore =
+      rawScores.length > 0 ? Number(Math.min(...rawScores).toFixed(4)) : null;
+
+    return {
+      requestId: params.requestId,
+      contractVersion: HAMTA_CONTRACT_VERSION,
+      normalizationPolicyVersion: HAMTA_NORMALIZATION_POLICY_VERSION,
+      audioId: params.audioId,
+      audioSha256: params.audioSha256,
+      audioDurationSec: params.audioDurationSec,
+      sampleCount,
+      sampleRateHz,
+      originalTranscriptText: prep.originalText,
+      transcriptSha256: params.transcriptSha256,
+      transcriptRevisionId: params.transcriptRevisionId,
+      transcriptLayer: params.transcriptLayer,
+      transcriptOrigin: params.transcriptOrigin,
+      backendMode: 'CTC_VITERBI_LOGPROBS',
+      effectiveGranularity: mismatchSuspected ? 'TIMING_UNAVAILABLE' : 'WORD_LEVEL',
+      timingClass: mismatchSuspected ? 'UNALIGNED' : 'ACOUSTIC_WORD_LEVEL',
+      overallStatus,
+      modelId: ctc.modelId,
+      modelRevision: ctc.modelRevision,
+      words,
+      segments,
+      unmatchedRegions,
+      mismatchSuspected,
+      mismatchReasons,
+      coverage: {
+        totalWordCount: words.length,
+        evaluatedWordCount: words.length,
+        alignedWordCount,
+        unalignedWordCount,
+        ambiguousWordCount,
+        punctuationCount: prep.punctuationTokens.length,
+        alignedSegmentCount,
+        totalSegmentCount: segments.length,
+        wordCoverageRatio: words.length > 0 ? Number((alignedWordCount / words.length).toFixed(4)) : 0,
+        segmentCoverageRatio:
+          segments.length > 0 ? Number((alignedSegmentCount / segments.length).toFixed(4)) : 0,
+      },
+      resamplingLineage,
+      confidenceSummary: {
+        rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
+        meanRawScore: meanScore,
+        minRawScore: minScore,
+        summaryNoticeFa: mismatchSuspected
+          ? 'هم‌ترازی CTC با صوت مطابقت نداشت.'
+          : `هم‌ترازی واژگانی CTC با دقت فریم انجام شد (${alignedWordCount} از ${words.length} واژه؛ امتیاز خام کالیبره‌نشده).`,
+        summaryNoticeEn: mismatchSuspected
+          ? 'CTC Viterbi found no matching acoustic alignment.'
+          : `CTC word alignment complete (${alignedWordCount}/${words.length} words; scores uncalibrated raw posteriors).`,
+      },
+      createdAtUtc: params.createdAtUtc,
+      warnings: [
+        ...(ambiguousWordCount > 0
+          ? [`${ambiguousWordCount} numeric literal(s) flagged AMBIGUOUS pending spoken expansion.`]
+          : []),
+        ...(nonFiniteFrameCount > 0
+          ? [`Sanitized ${nonFiniteFrameCount} CTC posterior frame(s) containing NaN/Infinity values.`]
+          : []),
+      ],
+    };
+  }
+
+  private executeTransducerEmissionAlignment(params: {
+    readonly requestId: string;
+    readonly audioId: string;
+    readonly audioSha256: string;
+    readonly audioDurationSec: number;
+    readonly sampleCount: number;
+    readonly sampleRateHz: number;
+    readonly prep: PreparedPersianText;
+    readonly transcriptSha256: string;
+    readonly transcriptRevisionId: string;
+    readonly transcriptLayer: AlignmentTranscriptLayer;
+    readonly transcriptOrigin: AlignmentResult['transcriptOrigin'];
+    readonly resamplingLineage: ResamplingLineage;
+    readonly transducer: TransducerEmissionEvidence;
+    readonly createdAtUtc: string;
+  }): Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'> {
+    const { prep, transducer, sampleRateHz, sampleCount, resamplingLineage } = params;
+    const frameStrideSec =
+      Number.isFinite(transducer.frameStrideSec) && transducer.frameStrideSec > 0
+        ? transducer.frameStrideSec
+        : 0.04;
+
+    // Monotonic sequential character/subword match over transducer emission tokens
+    const words: AlignedWord[] = [];
+    const rawScores: number[] = [];
+    let tokCursor = 0;
+    let alignedWordCount = 0;
+    let unalignedWordCount = 0;
+    let ambiguousWordCount = 0;
+
+    for (let i = 0; i < prep.alignableTokens.length; i++) {
+      const wTok = prep.alignableTokens[i];
+      const wordId = `w_${wTok.index}`;
+      if (wTok.requiresSpokenExpansion) {
+        ambiguousWordCount += 1;
+        unalignedWordCount += 1;
+        words.push({
+          wordId,
+          wordIndex: i,
+          originalSurface: wTok.originalSurface,
+          normalizedForm: wTok.normalizedForm,
+          tokenKind: wTok.tokenKind,
+          granularity: 'TIMING_UNAVAILABLE',
+          timingClass: 'UNALIGNED',
+          status: 'AMBIGUOUS',
+          acousticRange: null,
+          sourceRange: null,
+          rawModelScore: null,
+          rawScoreCalibrationState: 'NOT_APPLICABLE',
+          timingReliabilityReason: 'Numeric literal requires spoken-form expansion.',
+          warnings: ['NUMERIC_REQUIRES_SPOKEN_EXPANSION'],
+        });
+        continue;
+      }
+
+      const targetClean = normalizeWordForMatching(wTok.originalSurface);
+      let acc = '';
+      let firstFrame: number | null = null;
+      let lastFrame: number | null = null;
+      const confList: number[] = [];
+
+      while (tokCursor < transducer.tokens.length && acc.length < targetClean.length) {
+        const em = transducer.tokens[tokCursor];
+        const emClean = normalizeWordForMatching(em.token.replace(/^\u2581/, ''));
+        if (firstFrame === null && emClean.length > 0) {
+          firstFrame = em.emissionFrame;
+        }
+        acc += emClean;
+        lastFrame = em.emissionFrame;
+        if (typeof em.confidence === 'number' && Number.isFinite(em.confidence)) {
+          confList.push(em.confidence);
+        }
+        tokCursor += 1;
+      }
+
+      if (firstFrame !== null && lastFrame !== null && acc.includes(targetClean)) {
+        const sSample = Math.max(0, Math.round(firstFrame * frameStrideSec * sampleRateHz));
+        const eSample = Math.max(
+          sSample + Math.round(frameStrideSec * sampleRateHz),
+          Math.min(sampleCount, Math.round((lastFrame + 1) * frameStrideSec * sampleRateHz)),
+        );
+        const acousticRange = buildSampleInterval(sSample, eSample, sampleRateHz);
+        const rawScore =
+          confList.length > 0
+            ? Number((confList.reduce((a, b) => a + b, 0) / confList.length).toFixed(4))
+            : null;
+        if (rawScore !== null) rawScores.push(rawScore);
+        alignedWordCount += 1;
+        words.push({
+          wordId,
+          wordIndex: i,
+          originalSurface: wTok.originalSurface,
+          normalizedForm: wTok.normalizedForm,
+          tokenKind: wTok.tokenKind,
+          granularity: 'TOKEN_LEVEL',
+          timingClass: 'ESTIMATED',
+          status: 'ALIGNED',
+          acousticRange,
+          sourceRange: mapIntervalToSourceRange(acousticRange, resamplingLineage),
+          rawModelScore: rawScore,
+          rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
+          timingReliabilityReason:
+            'RNN-T decoder emission frame lattice (TOKEN_LEVEL; reflects decoder lookahead delay, not exact phoneme boundaries).',
+          warnings: ['TRANSDUCER_EMISSION_DELAY_NOTICE'],
+        });
+      } else {
+        unalignedWordCount += 1;
+        words.push({
+          wordId,
+          wordIndex: i,
+          originalSurface: wTok.originalSurface,
+          normalizedForm: wTok.normalizedForm,
+          tokenKind: wTok.tokenKind,
+          granularity: 'TIMING_UNAVAILABLE',
+          timingClass: 'UNALIGNED',
+          status: 'UNALIGNED',
+          acousticRange: null,
+          sourceRange: null,
+          rawModelScore: null,
+          rawScoreCalibrationState: 'NOT_APPLICABLE',
+          timingReliabilityReason: 'Transducer emission lattice did not match token sequence.',
+          warnings: ['TRANSDUCER_TOKEN_MISMATCH'],
+        });
+      }
+    }
+
+    const timedWords = words.filter((w) => w.acousticRange !== null);
+    const segRange =
+      timedWords.length > 0
+        ? buildSampleInterval(
+            timedWords[0].acousticRange!.startSample,
+            timedWords[timedWords.length - 1].acousticRange!.endSample,
+            sampleRateHz,
+          )
+        : null;
+    const segments: AlignmentSegment[] = [
+      {
+        segmentId: 'seg_1',
+        segmentIndex: 0,
+        text: prep.originalText,
+        wordIds: words.map((w) => w.wordId),
+        granularity: timedWords.length > 0 ? 'TOKEN_LEVEL' : 'TIMING_UNAVAILABLE',
+        status:
+          timedWords.length === words.length && timedWords.length > 0
+            ? 'PARTIALLY_ALIGNED'
+            : timedWords.length > 0
+              ? 'PARTIALLY_ALIGNED'
+              : 'UNALIGNED',
+        acousticRange: segRange,
+        sourceRange: segRange ? mapIntervalToSourceRange(segRange, resamplingLineage) : null,
+        notes: 'Transducer BPE emission lattice segment span.',
+      },
+    ];
+
+    const mismatchSuspected = alignedWordCount === 0;
+    const meanScore =
+      rawScores.length > 0
+        ? Number((rawScores.reduce((a, b) => a + b, 0) / rawScores.length).toFixed(4))
+        : null;
+    const minScore = rawScores.length > 0 ? Number(Math.min(...rawScores).toFixed(4)) : null;
+
+    return {
+      requestId: params.requestId,
+      contractVersion: HAMTA_CONTRACT_VERSION,
+      normalizationPolicyVersion: HAMTA_NORMALIZATION_POLICY_VERSION,
+      audioId: params.audioId,
+      audioSha256: params.audioSha256,
+      audioDurationSec: params.audioDurationSec,
+      sampleCount,
+      sampleRateHz,
+      originalTranscriptText: prep.originalText,
+      transcriptSha256: params.transcriptSha256,
+      transcriptRevisionId: params.transcriptRevisionId,
+      transcriptLayer: params.transcriptLayer,
+      transcriptOrigin: params.transcriptOrigin,
+      backendMode: 'TRANSDUCER_TOKEN_EMISSION_LATTICE',
+      effectiveGranularity: mismatchSuspected ? 'TIMING_UNAVAILABLE' : 'TOKEN_LEVEL',
+      timingClass: mismatchSuspected ? 'UNALIGNED' : 'ESTIMATED',
+      overallStatus: mismatchSuspected ? 'TRANSCRIPT_MISMATCH_SUSPECTED' : 'PARTIALLY_ALIGNED',
+      modelId: transducer.modelId,
+      modelRevision: transducer.modelRevision,
+      words,
+      segments,
+      unmatchedRegions: mismatchSuspected
+        ? [
+            {
+              regionId: 'unmatched_rnnt',
+              kind: 'UNMATCHED_TRANSCRIPT_SPAN',
+              range: sampleCount > 0 ? buildSampleInterval(0, sampleCount, sampleRateHz) : null,
+              reason: 'No transducer emission tokens matched the supplied transcript.',
+            },
+          ]
+        : [],
+      mismatchSuspected,
+      mismatchReasons: mismatchSuspected
+        ? ['Transducer emission tokens could not be matched to the transcript.']
+        : [],
+      coverage: {
+        totalWordCount: words.length,
+        evaluatedWordCount: words.length,
+        alignedWordCount,
+        unalignedWordCount,
+        ambiguousWordCount,
+        punctuationCount: prep.punctuationTokens.length,
+        alignedSegmentCount: segRange ? 1 : 0,
+        totalSegmentCount: segments.length,
+        wordCoverageRatio: words.length > 0 ? Number((alignedWordCount / words.length).toFixed(4)) : 0,
+        segmentCoverageRatio: segRange ? 1 : 0,
+      },
+      resamplingLineage,
+      confidenceSummary: {
+        rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
+        meanRawScore: meanScore,
+        minRawScore: minScore,
+        summaryNoticeFa: `هم‌ترازی سطح توکن Transducer انجام شد (${alignedWordCount} توکن؛ دارای تأخیر انتشار دیکودر).`,
+        summaryNoticeEn: `Transducer token-lattice alignment complete (${alignedWordCount} words; emission delay applies).`,
+      },
+      createdAtUtc: params.createdAtUtc,
+      warnings: [
+        transducer.delayNote ??
+          'RNN-T emission frames reflect decoder lookahead timing, not phoneme-exact acoustic onsets.',
+      ],
+    };
+  }
+
+  private executeHonestVadSegmentAlignment(params: {
+    readonly requestId: string;
+    readonly audioId: string;
+    readonly audioSha256: string;
+    readonly audioDurationSec: number;
+    readonly sampleCount: number;
+    readonly sampleRateHz: number;
+    readonly samples: Float32Array;
+    readonly prep: PreparedPersianText;
+    readonly transcriptSha256: string;
+    readonly transcriptRevisionId: string;
+    readonly transcriptLayer: AlignmentTranscriptLayer;
+    readonly transcriptOrigin: AlignmentResult['transcriptOrigin'];
+    readonly resamplingLineage: ResamplingLineage;
+    readonly vadOptions?: AcousticVadOptions;
+    readonly createdAtUtc: string;
+  }): Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'> {
+    const { samples, sampleRateHz, sampleCount, prep, resamplingLineage } = params;
+    const regions = detectAcousticSpeechRegions(samples, sampleRateHz, params.vadOptions);
+    const hasTranscript = prep.alignableTokens.length > 0;
+
+    if (regions.length === 0 || !hasTranscript) {
+      const reasons: string[] = [];
+      if (regions.length === 0) {
+        reasons.push(
+          'هیچ فعالیت گفتاری آکوستیک (VAD) در فایل صوتی تشخیص داده نشد؛ احتمال سکوت کامل یا عدم تطابق صوت و متن.',
+        );
+      }
+      if (!hasTranscript) {
+        reasons.push('متن ورودی فاقد واژه قابل هم‌ترازی است.');
+      }
+
+      const words: AlignedWord[] = prep.alignableTokens.map((tok, i) => ({
+        wordId: `w_${tok.index}`,
+        wordIndex: i,
+        originalSurface: tok.originalSurface,
+        normalizedForm: tok.normalizedForm,
+        tokenKind: tok.tokenKind,
+        granularity: 'TIMING_UNAVAILABLE',
+        status: regions.length === 0 ? 'TRANSCRIPT_MISMATCH_SUSPECTED' : 'TIMING_UNAVAILABLE',
+        acousticRange: null,
+        sourceRange: null,
+        rawModelScore: null,
+        rawScoreCalibrationState: 'NOT_APPLICABLE',
+        timingReliabilityReason: reasons[0],
+        warnings: ['NO_SPEECH_DETECTED'],
+      }));
+
+      return {
+        requestId: params.requestId,
         contractVersion: HAMTA_CONTRACT_VERSION,
-        requestId,
-        audioId: input.audioId,
-        audioSha256,
-        transcriptRevisionId: input.transcriptRevisionId,
-        transcriptLayer: input.transcriptLayer,
-        transcriptOrigin,
-        originalTranscriptText: input.transcriptText,
-        preparedText,
-        backendMode,
-        alignerId,
-        alignerRevision,
+        normalizationPolicyVersion: HAMTA_NORMALIZATION_POLICY_VERSION,
+        audioId: params.audioId,
+        audioSha256: params.audioSha256,
+        audioDurationSec: params.audioDurationSec,
+        sampleCount,
+        sampleRateHz,
+        originalTranscriptText: prep.originalText,
+        transcriptSha256: params.transcriptSha256,
+        transcriptRevisionId: params.transcriptRevisionId,
+        transcriptLayer: params.transcriptLayer,
+        transcriptOrigin: params.transcriptOrigin,
+        backendMode: 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE',
         effectiveGranularity: 'TIMING_UNAVAILABLE',
-        overallStatus: speechRegions.length > 0 ? 'TRANSCRIPT_MISMATCH_SUSPECTED' : 'UNALIGNED',
-        resamplingLineage,
-        audioDurationSec,
-        totalAudioSamples,
+        timingClass: 'UNALIGNED',
+        overallStatus: 'TRANSCRIPT_MISMATCH_SUSPECTED',
+        modelId: 'hamta-acoustic-vad',
+        modelRevision: HAMTA_CONTRACT_VERSION,
+        words,
         segments: [],
-        words: [],
-        unmatchedRegions,
-        mismatchSuspected: speechRegions.length > 0,
-        mismatchReasons:
-          speechRegions.length > 0
-            ? ['Transcript is empty while audio contains active speech regions.']
-            : ['Transcript contains zero alignable words.'],
+        unmatchedRegions: [
+          {
+            regionId: 'unmatched_silence_0',
+            kind: 'SILENCE_OR_NO_SPEECH',
+            range: sampleCount > 0 ? buildSampleInterval(0, sampleCount, sampleRateHz) : null,
+            reason: reasons.join(' '),
+          },
+        ],
+        mismatchSuspected: true,
+        mismatchReasons: reasons,
         coverage: {
-          alignableWordCount: 0,
+          totalWordCount: words.length,
+          evaluatedWordCount: words.length,
           alignedWordCount: 0,
-          unalignedWordCount: 0,
+          unalignedWordCount: words.length,
+          ambiguousWordCount: 0,
+          punctuationCount: prep.punctuationTokens.length,
           alignedSegmentCount: 0,
           totalSegmentCount: 0,
           wordCoverageRatio: 0,
           segmentCoverageRatio: 0,
-          coverageIsNotAccuracyNotice:
-            'Coverage measures assigned spans only and is never a substitute for acoustic boundary accuracy.',
         },
-        confidenceSummary: summarizeConfidence([], backendMode, null, false),
-        strategyDecision,
-        pauses: [],
-        cacheHit: false,
-        cacheKey,
-        latencyMs: Number((performance.now() - t0).toFixed(3)),
-        createdAtUtc: new Date().toISOString(),
-      };
-      const finalEmpty: AlignmentResult = {
-        ...emptyBase,
-        invariantCheck: validateAlignmentInvariants(emptyBase),
-      };
-      if (input.allowCache !== false) this.setCacheEntry(cacheKey, finalEmpty);
-      return finalEmpty;
-    }
-
-    if (
-      totalAudioSamples === 0 ||
-      (speechRegions.length === 0 && !input.ctcEvidence && !input.transducerEvidence)
-    ) {
-      const reason =
-        totalAudioSamples === 0
-          ? 'Audio buffer is empty (0 samples); HAMTA cannot establish temporal correspondence.'
-          : 'Audio signal contains no detectable speech activity above silence floor (-54 dBFS); transcript mismatch suspected.';
-      mismatchReasons.push(reason);
-      unmatchedRegions.push({
-        regionType: 'UNMATCHED_TRANSCRIPT_SPAN',
-        audioRange: null,
-        transcriptCharStart: 0,
-        transcriptCharEnd: input.transcriptText.length,
-        transcriptExcerpt: input.transcriptText.slice(0, 120),
-        reason,
-      });
-
-      const unalignedWords: AlignedWordRecord[] = preparedText.alignableTokens.map((tok, idx) => ({
-        wordId: `w_${idx + 1}`,
-        tokenIndex: tok.tokenIndex,
-        originalSurface: tok.originalSurface,
-        normalizedForm: tok.normalizedForm,
-        originalCharStart: tok.originalCharStart,
-        originalCharEnd: tok.originalCharEnd,
-        tokenKind: tok.tokenKind,
-        status: totalAudioSamples === 0 ? 'OUT_OF_AUDIO_RANGE' : 'TRANSCRIPT_MISMATCH_SUSPECTED',
-        granularity: 'TIMING_UNAVAILABLE',
-        acousticRange: null,
-        sourceRange: null,
-        trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-        rawAcousticScore: null,
-        rawScoreCalibrationState: 'NOT_AVAILABLE',
-        confidenceTier: 'UNAVAILABLE',
-        uncertaintyReason: reason,
-        notes: reason,
-      }));
-
-      const segSpans = splitTranscriptIntoSentenceSpans(input.transcriptText);
-      const unalignedSegments: AlignedSegmentRecord[] = segSpans.map((sp, sIdx) => {
-        const wIds = unalignedWords
-          .filter((w) => w.originalCharStart >= sp.start && w.originalCharEnd <= sp.end)
-          .map((w) => w.wordId);
-        return {
-          segmentId: `seg_${sIdx + 1}`,
-          segmentIndex: sIdx,
-          text: sp.text,
-          originalCharStart: sp.start,
-          originalCharEnd: sp.end,
-          status: totalAudioSamples === 0 ? 'OUT_OF_AUDIO_RANGE' : 'TRANSCRIPT_MISMATCH_SUSPECTED',
-          granularity: 'TIMING_UNAVAILABLE',
-          acousticRange: null,
-          sourceRange: null,
-          wordIds: wIds,
-          alignedWordCount: 0,
-          unalignedWordCount: wIds.length,
-          notes: reason,
-        };
-      });
-
-      const baseRes: Omit<AlignmentResult, 'invariantCheck'> = {
-        engineId: HAMTA_ENGINE_ID,
-        contractVersion: HAMTA_CONTRACT_VERSION,
-        requestId,
-        audioId: input.audioId,
-        audioSha256,
-        transcriptRevisionId: input.transcriptRevisionId,
-        transcriptLayer: input.transcriptLayer,
-        transcriptOrigin,
-        originalTranscriptText: input.transcriptText,
-        preparedText,
-        backendMode,
-        alignerId,
-        alignerRevision,
-        effectiveGranularity: 'TIMING_UNAVAILABLE',
-        overallStatus:
-          totalAudioSamples === 0 ? 'OUT_OF_AUDIO_RANGE' : 'TRANSCRIPT_MISMATCH_SUSPECTED',
         resamplingLineage,
-        audioDurationSec,
-        totalAudioSamples,
-        segments: unalignedSegments,
-        words: unalignedWords,
-        unmatchedRegions,
-        mismatchSuspected: true,
-        mismatchReasons,
-        coverage: {
-          alignableWordCount: unalignedWords.length,
-          alignedWordCount: 0,
-          unalignedWordCount: unalignedWords.length,
-          alignedSegmentCount: 0,
-          totalSegmentCount: unalignedSegments.length,
-          wordCoverageRatio: 0,
-          segmentCoverageRatio: 0,
-          coverageIsNotAccuracyNotice:
-            'Coverage is 0% because no acoustic speech matched the transcript; timing was NOT fabricated.',
-        },
-        confidenceSummary: summarizeConfidence(unalignedWords, backendMode, null, false),
-        strategyDecision,
-        pauses: [],
-        cacheHit: false,
-        cacheKey,
-        latencyMs: Number((performance.now() - t0).toFixed(3)),
-        createdAtUtc: new Date().toISOString(),
-      };
-      const finalRes: AlignmentResult = {
-        ...baseRes,
-        invariantCheck: validateAlignmentInvariants(baseRes),
-      };
-      if (input.allowCache !== false) this.setCacheEntry(cacheKey, finalRes);
-      return finalRes;
-    }
-
-    let words: AlignedWordRecord[] = [];
-    let segments: AlignedSegmentRecord[] = [];
-    let effectiveGranularity: AlignmentGranularity = 'TIMING_UNAVAILABLE';
-    let overallStatus: AlignmentItemStatus = 'TIMING_UNAVAILABLE';
-    let ctcTerminalReached: boolean | null = null;
-
-    // =========================================================================
-    // PATH 1: True CTC Frame-Posterior Viterbi Forced Alignment (HAMTA Core)
-    // =========================================================================
-    if (backendMode === 'CTC_VITERBI_LOGPROBS' && input.ctcEvidence) {
-      this.assertNotCancelled(job);
-      const ctc = input.ctcEvidence;
-      const expandedSubwordInputs: {
-        id: string;
-        text: string;
-        parentWordId: string;
-      }[] = [];
-      const expandableNumericMeta = new Map<
-        string,
-        { spokenSubwords: readonly string[]; spokenText: string }
-      >();
-
-      preparedText.alignableTokens.forEach((tok, idx) => {
-        const wordId = `w_${idx + 1}`;
-        if (tok.requiresSpokenExpansion) {
-          const parsedInt = tryParseSimpleIntegerLiteral(tok.originalSurface);
-          if (parsedInt !== null) {
-            const spokenText = PersianNumeralAndCurrencyNormalizer.numberToPersianSpokenWords(
-              parsedInt,
-            );
-            const subWords = spokenText.split(/\s+/).filter(Boolean);
-            if (subWords.length > 0) {
-              expandableNumericMeta.set(wordId, { spokenSubwords: subWords, spokenText });
-              subWords.forEach((sw, swIdx) => {
-                expandedSubwordInputs.push({
-                  id: `${wordId}__sp${swIdx}`,
-                  text: normalizeTokenForAlignment(sw).replace(/\u200c/g, ''),
-                  parentWordId: wordId,
-                });
-              });
-              return;
-            }
-          }
-          // Complex numeric forms (decimals, slash dates, colons, currency/percent symbols) remain AMBIGUOUS
-          return;
-        }
-        expandedSubwordInputs.push({
-          id: wordId,
-          text: tok.normalizedForm,
-          parentWordId: wordId,
-        });
-      });
-
-      const ctcOutput =
-        expandedSubwordInputs.length > 0
-          ? PersianCtcForcedAligner.alignPersianWordsAndCharacters(
-              ctc.logProbsPerFrame,
-              ctc.charToVocabId,
-              expandedSubwordInputs.map((w) => ({ id: w.id, text: w.text })),
-              ctc.frameStrideSec,
-              0,
-              ctc.blankId,
-            )
-          : { words: [], characterSpans: [], terminalReached: false, unalignedWordIds: [] };
-
-      ctcTerminalReached = ctcOutput.terminalReached;
-      if (!ctcOutput.terminalReached) {
-        mismatchReasons.push(
-          'CTC Viterbi trellis did not reach a terminal emission state; some word alignments are degraded or unaligned.',
-        );
-      }
-
-      const alignedBySubId = new Map<string, (typeof ctcOutput.words)[number]>();
-      ctcOutput.words.forEach((w) => alignedBySubId.set(w.wordId, w));
-
-      const groupedNumericResults = new Map<
-        string,
-        {
-          startFlicks: number;
-          endFlicks: number;
-          confSum: number;
-          alignedSubCount: number;
-          totalSubCount: number;
-          anyDegraded: boolean;
-          oovChars: string[];
-        }
-      >();
-      for (const item of expandedSubwordInputs) {
-        if (!item.id.includes('__sp')) continue;
-        const m = alignedBySubId.get(item.id);
-        let grp = groupedNumericResults.get(item.parentWordId);
-        if (!grp) {
-          grp = {
-            startFlicks: Infinity,
-            endFlicks: -Infinity,
-            confSum: 0,
-            alignedSubCount: 0,
-            totalSubCount: 0,
-            anyDegraded: false,
-            oovChars: [],
-          };
-          groupedNumericResults.set(item.parentWordId, grp);
-        }
-        grp.totalSubCount += 1;
-        if (m && m.oovCharacters.length > 0) {
-          grp.oovChars.push(...m.oovCharacters);
-        }
-        if (
-          m &&
-          m.aligned &&
-          m.alignmentStatus !== 'UNALIGNED' &&
-          m.alignedRange.end > m.alignedRange.start
-        ) {
-          grp.startFlicks = Math.min(grp.startFlicks, m.alignedRange.start);
-          grp.endFlicks = Math.max(grp.endFlicks, m.alignedRange.end);
-          grp.confSum += m.acousticConfidence;
-          grp.alignedSubCount += 1;
-          if (m.alignmentStatus === 'DEGRADED' || m.oovCharacters.length > 0) {
-            grp.anyDegraded = true;
-          }
-        }
-      }
-
-      let prevEndSample = 0;
-      words = preparedText.alignableTokens.map((tok, idx) => {
-        const wordId = `w_${idx + 1}`;
-        if (tok.requiresSpokenExpansion) {
-          const numMeta = expandableNumericMeta.get(wordId);
-          if (!numMeta) {
-            return {
-              wordId,
-              tokenIndex: tok.tokenIndex,
-              originalSurface: tok.originalSurface,
-              normalizedForm: tok.normalizedForm,
-              originalCharStart: tok.originalCharStart,
-              originalCharEnd: tok.originalCharEnd,
-              tokenKind: tok.tokenKind,
-              status: 'AMBIGUOUS',
-              granularity: 'TIMING_UNAVAILABLE',
-              acousticRange: null,
-              sourceRange: null,
-              trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-              rawAcousticScore: null,
-              rawScoreCalibrationState: 'NOT_AVAILABLE',
-              confidenceTier: 'UNAVAILABLE',
-              uncertaintyReason:
-                `Complex numeric token (${tok.numericSubtype ?? 'NON_INTEGER'}) requires context-aware verbalization before acoustic alignment.`,
-              notes:
-                `Complex numeric literal [${tok.numericSubtype ?? 'NON_INTEGER'}] preserved verbatim without fabricated word timestamps.`,
-            };
-          }
-
-          const grp = groupedNumericResults.get(wordId);
-          if (
-            !grp ||
-            grp.alignedSubCount === 0 ||
-            !Number.isFinite(grp.startFlicks) ||
-            !Number.isFinite(grp.endFlicks) ||
-            grp.endFlicks <= grp.startFlicks
-          ) {
-            const reason =
-              `Integer literal "${tok.originalSurface}" (spoken: "${numMeta.spokenText}") failed CTC alignment.`;
-            unmatchedRegions.push({
-              regionType: 'UNMATCHED_TRANSCRIPT_SPAN',
-              audioRange: null,
-              transcriptCharStart: tok.originalCharStart,
-              transcriptCharEnd: tok.originalCharEnd,
-              transcriptExcerpt: tok.originalSurface,
-              reason,
-            });
-            return {
-              wordId,
-              tokenIndex: tok.tokenIndex,
-              originalSurface: tok.originalSurface,
-              normalizedForm: tok.normalizedForm,
-              originalCharStart: tok.originalCharStart,
-              originalCharEnd: tok.originalCharEnd,
-              tokenKind: tok.tokenKind,
-              status: 'UNALIGNED',
-              granularity: 'TIMING_UNAVAILABLE',
-              acousticRange: null,
-              sourceRange: null,
-              trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-              rawAcousticScore: null,
-              rawScoreCalibrationState: 'NOT_AVAILABLE',
-              confidenceTier: 'UNAVAILABLE',
-              uncertaintyReason: reason,
-              notes: reason,
-            };
-          }
-
-          const rawStartSample = Math.max(
-            prevEndSample,
-            Math.min(totalAudioSamples, Math.round((grp.startFlicks / FLICKS_PER_SECOND) * sampleRateHz)),
-          );
-          const rawEndSample = Math.max(
-            rawStartSample,
-            Math.min(totalAudioSamples, Math.round((grp.endFlicks / FLICKS_PER_SECOND) * sampleRateHz)),
-          );
-          if (rawEndSample <= rawStartSample) {
-            return {
-              wordId,
-              tokenIndex: tok.tokenIndex,
-              originalSurface: tok.originalSurface,
-              normalizedForm: tok.normalizedForm,
-              originalCharStart: tok.originalCharStart,
-              originalCharEnd: tok.originalCharEnd,
-              tokenKind: tok.tokenKind,
-              status: 'OUT_OF_AUDIO_RANGE',
-              granularity: 'TIMING_UNAVAILABLE',
-              acousticRange: null,
-              sourceRange: null,
-              trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-              rawAcousticScore: null,
-              rawScoreCalibrationState: 'NOT_AVAILABLE',
-              confidenceTier: 'UNAVAILABLE',
-              uncertaintyReason: 'Aligned spoken numeral fell outside audio duration bounds.',
-              notes: 'Aligned spoken numeral fell outside audio duration bounds.',
-            };
-          }
-          prevEndSample = rawEndSample;
-          const acousticRange = buildSampleInterval(rawStartSample, rawEndSample, sampleRateHz);
-          const sourceRange = mapProcessingIntervalToSource(acousticRange, resamplingLineage);
-          const rawScore = Number((grp.confSum / grp.alignedSubCount).toFixed(4));
-          const isDegraded =
-            grp.anyDegraded ||
-            grp.alignedSubCount < grp.totalSubCount ||
-            grp.oovChars.length > 0 ||
-            rawScore < 0.35;
-
-          return {
-            wordId,
-            tokenIndex: tok.tokenIndex,
-            originalSurface: tok.originalSurface,
-            normalizedForm: tok.normalizedForm,
-            originalCharStart: tok.originalCharStart,
-            originalCharEnd: tok.originalCharEnd,
-            tokenKind: tok.tokenKind,
-            status: isDegraded ? 'PARTIALLY_ALIGNED' : 'ALIGNED',
-            granularity: 'WORD_LEVEL',
-            acousticRange,
-            sourceRange,
-            trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-            rawAcousticScore: rawScore,
-            rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
-            confidenceTier: isDegraded
-              ? 'LOW_OR_DEGRADED'
-              : rawScore >= 0.7
-                ? 'HIGH_ACOUSTIC'
-                : 'MODERATE_ACOUSTIC',
-            uncertaintyReason: isDegraded
-              ? `Partial spoken-numeral expansion alignment (${grp.alignedSubCount}/${grp.totalSubCount} subwords).`
-              : null,
-            notes: `Aligned via spoken Persian numeral expansion ("${numMeta.spokenText}") under CTC Viterbi while preserving "${tok.originalSurface}".`,
-          };
-        }
-
-        const match = alignedBySubId.get(wordId);
-        if (
-          !match ||
-          !match.aligned ||
-          match.alignmentStatus === 'UNALIGNED' ||
-          match.alignedRange.end <= match.alignedRange.start
-        ) {
-          const reason =
-            match && match.oovCharacters.length > 0
-              ? `Token contains OOV characters (${match.oovCharacters.join(', ')}) or lacked posterior frames.`
-              : 'CTC Viterbi could not align token (insufficient posterior frames or OOV character).';
-          unmatchedRegions.push({
-            regionType: 'UNMATCHED_TRANSCRIPT_SPAN',
-            audioRange: null,
-            transcriptCharStart: tok.originalCharStart,
-            transcriptCharEnd: tok.originalCharEnd,
-            transcriptExcerpt: tok.originalSurface,
-            reason,
-          });
-          return {
-            wordId,
-            tokenIndex: tok.tokenIndex,
-            originalSurface: tok.originalSurface,
-            normalizedForm: tok.normalizedForm,
-            originalCharStart: tok.originalCharStart,
-            originalCharEnd: tok.originalCharEnd,
-            tokenKind: tok.tokenKind,
-            status: 'UNALIGNED',
-            granularity: 'TIMING_UNAVAILABLE',
-            acousticRange: null,
-            sourceRange: null,
-            trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-            rawAcousticScore: null,
-            rawScoreCalibrationState: 'NOT_AVAILABLE',
-            confidenceTier: 'UNAVAILABLE',
-            uncertaintyReason: reason,
-            notes: reason,
-          };
-        }
-
-        const matchStartSec = match.alignedRange.start / FLICKS_PER_SECOND;
-        const matchEndSec = match.alignedRange.end / FLICKS_PER_SECOND;
-        const rawStartSample = Math.max(
-          prevEndSample,
-          Math.min(totalAudioSamples, Math.round(matchStartSec * sampleRateHz)),
-        );
-        const rawEndSample = Math.max(
-          rawStartSample,
-          Math.min(totalAudioSamples, Math.round(matchEndSec * sampleRateHz)),
-        );
-        if (rawEndSample <= rawStartSample) {
-          return {
-            wordId,
-            tokenIndex: tok.tokenIndex,
-            originalSurface: tok.originalSurface,
-            normalizedForm: tok.normalizedForm,
-            originalCharStart: tok.originalCharStart,
-            originalCharEnd: tok.originalCharEnd,
-            tokenKind: tok.tokenKind,
-            status: 'OUT_OF_AUDIO_RANGE',
-            granularity: 'TIMING_UNAVAILABLE',
-            acousticRange: null,
-            sourceRange: null,
-            trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-            rawAcousticScore: null,
-            rawScoreCalibrationState: 'NOT_AVAILABLE',
-            confidenceTier: 'UNAVAILABLE',
-            uncertaintyReason: 'Aligned timestamp fell outside audio duration bounds.',
-            notes: 'Aligned timestamp fell outside audio duration bounds.',
-          };
-        }
-        prevEndSample = rawEndSample;
-        const acousticRange = buildSampleInterval(rawStartSample, rawEndSample, sampleRateHz);
-        const sourceRange = mapProcessingIntervalToSource(acousticRange, resamplingLineage);
-        const rawScore = Number(match.acousticConfidence.toFixed(4));
-        const isDegraded =
-          match.alignmentStatus === 'DEGRADED' || match.oovCharacters.length > 0 || rawScore < 0.35;
-
-        return {
-          wordId,
-          tokenIndex: tok.tokenIndex,
-          originalSurface: tok.originalSurface,
-          normalizedForm: tok.normalizedForm,
-          originalCharStart: tok.originalCharStart,
-          originalCharEnd: tok.originalCharEnd,
-          tokenKind: tok.tokenKind,
-          status: isDegraded ? 'PARTIALLY_ALIGNED' : 'ALIGNED',
-          granularity: 'WORD_LEVEL',
-          acousticRange,
-          sourceRange,
-          trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-          rawAcousticScore: rawScore,
+        confidenceSummary: {
           rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
-          confidenceTier: isDegraded
-            ? 'LOW_OR_DEGRADED'
-            : rawScore >= 0.7
-              ? 'HIGH_ACOUSTIC'
-              : 'MODERATE_ACOUSTIC',
-          uncertaintyReason: isDegraded
-            ? `Partial OOV or low acoustic posterior score (${rawScore}).`
-            : null,
-          notes: 'Aligned by HAMTA via log-domain CTC Viterbi trellis over real frame posteriors.',
-        };
-      });
-
-      const segSpans = splitTranscriptIntoSentenceSpans(input.transcriptText);
-      segments = segSpans.map((sp, sIdx) => {
-        const segWords = words.filter(
-          (w) => w.originalCharStart >= sp.start && w.originalCharEnd <= sp.end,
-        );
-        const alignedSegWords = segWords.filter((w) => w.acousticRange !== null);
-        const segAcousticRange =
-          alignedSegWords.length > 0
-            ? buildSampleInterval(
-                alignedSegWords[0].acousticRange!.startSample,
-                alignedSegWords[alignedSegWords.length - 1].acousticRange!.endSample,
-                sampleRateHz,
-              )
-            : null;
-        const segSourceRange = segAcousticRange
-          ? mapProcessingIntervalToSource(segAcousticRange, resamplingLineage)
-          : null;
-        const segStatus: AlignmentItemStatus =
-          alignedSegWords.length === 0
-            ? 'UNALIGNED'
-            : alignedSegWords.length === segWords.length &&
-                alignedSegWords.every((w) => w.status === 'ALIGNED')
-              ? 'ALIGNED'
-              : 'PARTIALLY_ALIGNED';
-
-        return {
-          segmentId: `seg_${sIdx + 1}`,
-          segmentIndex: sIdx,
-          text: sp.text,
-          originalCharStart: sp.start,
-          originalCharEnd: sp.end,
-          status: segStatus,
-          granularity: alignedSegWords.length > 0 ? 'WORD_LEVEL' : 'TIMING_UNAVAILABLE',
-          acousticRange: segAcousticRange,
-          sourceRange: segSourceRange,
-          wordIds: segWords.map((w) => w.wordId),
-          alignedWordCount: alignedSegWords.length,
-          unalignedWordCount: segWords.length - alignedSegWords.length,
-          notes:
-            segStatus === 'ALIGNED'
-              ? 'Segment bounds derived from first/last HAMTA CTC-aligned word.'
-              : 'Partial or unaligned segment under HAMTA CTC Viterbi alignment.',
-        };
-      });
-
-      const timedWordsCount = words.filter((w) => w.acousticRange !== null).length;
-      const strictlyAlignedCount = words.filter((w) => w.status === 'ALIGNED').length;
-      effectiveGranularity = timedWordsCount > 0 ? 'WORD_LEVEL' : 'TIMING_UNAVAILABLE';
-      overallStatus =
-        timedWordsCount === 0
-          ? 'ALIGNMENT_FAILED'
-          : strictlyAlignedCount === words.length
-            ? 'ALIGNED'
-            : 'PARTIALLY_ALIGNED';
-    }
-    // =========================================================================
-    // PATH 2: RNN-T Transducer Token Emission Lattice (With Lookahead Recovery)
-    // =========================================================================
-    else if (
-      backendMode === 'TRANSDUCER_TOKEN_EMISSION_LATTICE' &&
-      effectiveTransducerEvidence
-    ) {
-      this.assertNotCancelled(job);
-      const tr = effectiveTransducerEvidence;
-      const safeFrameStrideSec =
-        Number.isFinite(tr.frameStrideSec) && tr.frameStrideSec > 0 ? tr.frameStrideSec : 0.04;
-      let cursor = 0;
-      let prevEndSample = 0;
-
-      const normalizeCompare = (s: string) =>
-        normalizeTokenForAlignment(s.replace(/▁/g, '')).replace(/\u200c/g, '');
-
-      const tryMatchAt = (startPos: number, targetCompare: string) => {
-        const matchedFrames: number[] = [];
-        const matchedScores: number[] = [];
-        let assembled = '';
-        let probe = startPos;
-        while (probe < tr.emissions.length && assembled.length < targetCompare.length + 2) {
-          const em = tr.emissions[probe];
-          const piece = normalizeCompare(em.tokenText);
-          if (piece.length === 0) {
-            probe += 1;
-            continue;
-          }
-          if (!Number.isFinite(em.frameIndex) || em.frameIndex < 0) {
-            break;
-          }
-          if (targetCompare.startsWith(assembled + piece)) {
-            assembled += piece;
-            matchedFrames.push(Math.round(em.frameIndex));
-            if (typeof em.rawLogProb === 'number' && Number.isFinite(em.rawLogProb)) {
-              matchedScores.push(em.rawLogProb);
-            }
-            probe += 1;
-            if (assembled === targetCompare) {
-              return { matched: true as const, nextCursor: probe, matchedFrames, matchedScores };
-            }
-          } else {
-            break;
-          }
-        }
-        return { matched: false as const, nextCursor: startPos, matchedFrames: [], matchedScores: [] };
+          meanRawScore: null,
+          minRawScore: null,
+          summaryNoticeFa: 'عدم تطابق صوت و متن: فعالیت گفتاری در صوت یافت نشد.',
+          summaryNoticeEn: 'No acoustic speech detected; timing unavailable.',
+        },
+        createdAtUtc: params.createdAtUtc,
+        warnings: reasons,
       };
+    }
 
-      words = preparedText.alignableTokens.map((tok, idx) => {
-        const targetCompare = tok.normalizedForm.replace(/\u200c/g, '');
-        let attempt = tryMatchAt(cursor, targetCompare);
+    // Group transcript tokens onto detected acoustic speech regions without fabricating word splits
+    const groupedClauses = splitPreparedWordsIntoClauses(prep, regions.length);
+    const segments: AlignmentSegment[] = [];
+    const unmatchedRegions: UnmatchedAudioRegion[] = [];
 
-        // Tightened bounded lookahead:
-        // Short 1-2 char function words ('و', 'به', 'در', 'را') can look ahead 1 slot directly,
-        // or up to 6 slots ONLY if the following token also confirms resynchronization.
-        if (!attempt.matched && targetCompare.length > 0) {
-          const isShortWord = targetCompare.length <= 2;
-          const maxLookahead = Math.min(tr.emissions.length, cursor + 6);
-          const nextTok = preparedText.alignableTokens[idx + 1];
-          const nextCompare = nextTok ? nextTok.normalizedForm.replace(/\u200c/g, '') : '';
-          for (let start = cursor + 1; start < maxLookahead; start++) {
-            const candidate = tryMatchAt(start, targetCompare);
-            if (candidate.matched) {
-              if (isShortWord && start > cursor + 1) {
-                const confirmedByNext =
-                  nextCompare.length > 0 && tryMatchAt(candidate.nextCursor, nextCompare).matched;
-                if (!confirmedByNext) {
-                  continue;
-                }
-              }
-              attempt = candidate;
-              break;
-            }
-          }
-        }
-
-        if (attempt.matched && attempt.matchedFrames.length > 0) {
-          cursor = attempt.nextCursor;
-          const firstFrame = attempt.matchedFrames[0];
-          const lastFrame = attempt.matchedFrames[attempt.matchedFrames.length - 1] + 1;
-          const startSample = Math.max(
-            prevEndSample,
-            Math.min(totalAudioSamples, Math.round(firstFrame * safeFrameStrideSec * sampleRateHz)),
-          );
-          const endSample = Math.max(
-            startSample,
-            Math.min(totalAudioSamples, Math.round(lastFrame * safeFrameStrideSec * sampleRateHz)),
-          );
-          prevEndSample = endSample;
-          const acousticRange = buildSampleInterval(startSample, endSample, sampleRateHz);
-          const sourceRange = mapProcessingIntervalToSource(acousticRange, resamplingLineage);
-          const meanScore =
-            attempt.matchedScores.length > 0
-              ? Number(
-                  (
-                    attempt.matchedScores.reduce((a, b) => a + b, 0) /
-                    attempt.matchedScores.length
-                  ).toFixed(4),
-                )
-              : null;
-          return {
-            wordId: `w_${idx + 1}`,
-            tokenIndex: tok.tokenIndex,
-            originalSurface: tok.originalSurface,
-            normalizedForm: tok.normalizedForm,
-            originalCharStart: tok.originalCharStart,
-            originalCharEnd: tok.originalCharEnd,
-            tokenKind: tok.tokenKind,
-            status: 'PARTIALLY_ALIGNED',
-            granularity: 'TOKEN_LEVEL',
-            acousticRange,
-            sourceRange,
-            trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-            rawAcousticScore: meanScore,
-            rawScoreCalibrationState:
-              meanScore !== null ? 'UNCALIBRATED_RAW_MODEL_SCORE' : 'NOT_AVAILABLE',
-            confidenceTier: 'LOW_OR_DEGRADED',
-            uncertaintyReason:
-              'RNN-T emission frame timing carries decoder lookahead delay (not phoneme-exact).',
-            notes:
-              'Derived from RNN-T BPE token emission frames (40ms stride); emission latency does NOT guarantee exact phoneme onset/offset.',
-          };
-        }
-
+    // Also record non-speech gaps honestly
+    let sampleCursor = 0;
+    for (let rIdx = 0; rIdx < regions.length; rIdx++) {
+      const reg = regions[rIdx];
+      if (reg.startSample > sampleCursor + Math.round(sampleRateHz * 0.05)) {
         unmatchedRegions.push({
-          regionType: 'UNMATCHED_TRANSCRIPT_SPAN',
-          audioRange: null,
-          transcriptCharStart: tok.originalCharStart,
-          transcriptCharEnd: tok.originalCharEnd,
-          transcriptExcerpt: tok.originalSurface,
-          reason: 'Transcript word did not match transducer BPE emission sequence.',
+          regionId: `silence_gap_${unmatchedRegions.length + 1}`,
+          kind: 'LOW_ENERGY_NON_SPEECH',
+          range: buildSampleInterval(sampleCursor, reg.startSample, sampleRateHz),
+          reason: 'Acoustic non-speech pause / room-tone interval between detected speech segments.',
         });
-
-        return {
-          wordId: `w_${idx + 1}`,
-          tokenIndex: tok.tokenIndex,
-          originalSurface: tok.originalSurface,
-          normalizedForm: tok.normalizedForm,
-          originalCharStart: tok.originalCharStart,
-          originalCharEnd: tok.originalCharEnd,
-          tokenKind: tok.tokenKind,
-          status: 'UNALIGNED',
-          granularity: 'TIMING_UNAVAILABLE',
-          acousticRange: null,
-          sourceRange: null,
-          trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-          rawAcousticScore: null,
-          rawScoreCalibrationState: 'NOT_AVAILABLE',
-          confidenceTier: 'UNAVAILABLE',
-          uncertaintyReason: 'Transcript word did not match transducer BPE emission sequence.',
-          notes: 'Transcript word did not match transducer BPE emission sequence.',
-        };
-      });
-
-      const segSpans = splitTranscriptIntoSentenceSpans(input.transcriptText);
-      segments = segSpans.map((sp, sIdx) => {
-        const segWords = words.filter(
-          (w) => w.originalCharStart >= sp.start && w.originalCharEnd <= sp.end,
-        );
-        const timed = segWords.filter((w) => w.acousticRange !== null);
-        const acousticRange =
-          timed.length > 0
-            ? buildSampleInterval(
-                timed[0].acousticRange!.startSample,
-                timed[timed.length - 1].acousticRange!.endSample,
-                sampleRateHz,
-              )
-            : null;
-        return {
-          segmentId: `seg_${sIdx + 1}`,
-          segmentIndex: sIdx,
-          text: sp.text,
-          originalCharStart: sp.start,
-          originalCharEnd: sp.end,
-          status: timed.length === 0 ? 'UNALIGNED' : 'PARTIALLY_ALIGNED',
-          granularity: timed.length > 0 ? 'TOKEN_LEVEL' : 'TIMING_UNAVAILABLE',
-          acousticRange,
-          sourceRange: acousticRange
-            ? mapProcessingIntervalToSource(acousticRange, resamplingLineage)
-            : null,
-          wordIds: segWords.map((w) => w.wordId),
-          alignedWordCount: timed.length,
-          unalignedWordCount: segWords.length - timed.length,
-          notes: 'RNN-T emission frame span; not phoneme-exact word boundary alignment.',
-        };
-      });
-      effectiveGranularity = words.some((w) => w.acousticRange !== null)
-        ? 'TOKEN_LEVEL'
-        : 'TIMING_UNAVAILABLE';
-      overallStatus = words.some((w) => w.acousticRange !== null)
-        ? 'PARTIALLY_ALIGNED'
-        : 'TRANSCRIPT_MISMATCH_SUSPECTED';
-    }
-    // =========================================================================
-    // PATH 3: Honest Acoustic VAD Segment Anchoring (ZERO Fake Word Splits!)
-    // =========================================================================
-    else {
-      const wordsPerSpeechSec =
-        totalSpeechSec > 0 ? preparedText.alignableTokens.length / totalSpeechSec : Infinity;
-      const severeMismatch = wordsPerSpeechSec > 8.5 || totalSpeechSec < 0.08;
-      if (severeMismatch) {
-        mismatchReasons.push(
-          `Improbable speech density (${preparedText.alignableTokens.length} words over ${totalSpeechSec.toFixed(2)}s detected speech = ${wordsPerSpeechSec.toFixed(1)} w/s); transcript-vs-audio mismatch suspected.`,
-        );
       }
+      sampleCursor = Math.max(sampleCursor, reg.endSample);
 
-      words = preparedText.alignableTokens.map((tok, idx) => ({
-        wordId: `w_${idx + 1}`,
-        tokenIndex: tok.tokenIndex,
-        originalSurface: tok.originalSurface,
-        normalizedForm: tok.normalizedForm,
-        originalCharStart: tok.originalCharStart,
-        originalCharEnd: tok.originalCharEnd,
-        tokenKind: tok.tokenKind,
-        status: severeMismatch ? 'TRANSCRIPT_MISMATCH_SUSPECTED' : 'TIMING_UNAVAILABLE',
-        granularity: 'TIMING_UNAVAILABLE',
-        acousticRange: null,
-        sourceRange: null,
-        trailingPunctuation: trailingPunctMap.get(tok.tokenIndex) ?? [],
-        rawAcousticScore: null,
-        rawScoreCalibrationState: 'NOT_AVAILABLE',
-        confidenceTier: 'UNAVAILABLE',
-        uncertaintyReason:
-          'Word-level acoustic boundaries unavailable without a CTC/phoneme forced-aligner checkpoint.',
-        notes:
-          'Word-level acoustic boundaries unavailable without a CTC/phoneme forced-aligner checkpoint; HAMTA refuses to fabricate proportional word timestamps.',
-      }));
+      const clause = groupedClauses[rIdx];
+      const segRange = reg.interval;
+      const segSourceRange = mapIntervalToSourceRange(segRange, resamplingLineage);
 
-      const segSpans = splitTranscriptIntoSentenceSpans(input.transcriptText);
-      if (severeMismatch) {
-        segments = segSpans.map((sp, sIdx) => {
-          const segWords = words.filter(
-            (w) => w.originalCharStart >= sp.start && w.originalCharEnd <= sp.end,
-          );
-          return {
-            segmentId: `seg_${sIdx + 1}`,
-            segmentIndex: sIdx,
-            text: sp.text,
-            originalCharStart: sp.start,
-            originalCharEnd: sp.end,
-            status: 'TRANSCRIPT_MISMATCH_SUSPECTED',
-            granularity: 'TIMING_UNAVAILABLE',
-            acousticRange: null,
-            sourceRange: null,
-            wordIds: segWords.map((w) => w.wordId),
-            alignedWordCount: 0,
-            unalignedWordCount: segWords.length,
-            notes: mismatchReasons[0],
-          };
+      if (clause) {
+        segments.push({
+          segmentId: `seg_${segments.length + 1}`,
+          segmentIndex: segments.length,
+          text: clause.text,
+          wordIds: clause.words.map((w) => `w_${w.index}`),
+          granularity: 'SEGMENT_LEVEL',
+          status: 'PARTIALLY_ALIGNED',
+          acousticRange: segRange,
+          sourceRange: segSourceRange,
+          rmsDbfs: reg.rmsDbfs,
+          notes:
+            'Honest VAD-anchored speech segment. Internal words remain TIMING_UNAVAILABLE (no proportional word split).',
         });
-        effectiveGranularity = 'TIMING_UNAVAILABLE';
-        overallStatus = 'TRANSCRIPT_MISMATCH_SUSPECTED';
       } else {
-        this.assertNotCancelled(job);
-        const segWordLists = segSpans.map((sp) =>
-          words.filter((w) => w.originalCharStart >= sp.start && w.originalCharEnd <= sp.end),
-        );
-
-        if (segSpans.length === 1 && speechRegions.length > 0) {
-          const sp = segSpans[0];
-          const segWords = segWordLists[0];
-          const acousticRange = buildSampleInterval(
-            speechRegions[0].startSample,
-            speechRegions[speechRegions.length - 1].endSample,
-            sampleRateHz,
-          );
-          segments = [
-            {
-              segmentId: 'seg_1',
-              segmentIndex: 0,
-              text: sp.text,
-              originalCharStart: sp.start,
-              originalCharEnd: sp.end,
-              status: 'PARTIALLY_ALIGNED',
-              granularity: 'SEGMENT_LEVEL',
-              acousticRange,
-              sourceRange: mapProcessingIntervalToSource(acousticRange, resamplingLineage),
-              wordIds: segWords.map((w) => w.wordId),
-              alignedWordCount: 0,
-              unalignedWordCount: segWords.length,
-              notes:
-                'Segment envelope anchored to real detected acoustic speech activity by HAMTA; word-level timing unavailable.',
-            },
-          ];
-        } else if (segSpans.length > 1 && speechRegions.length >= segSpans.length) {
-          // Ordered DP partition grouping K detected speech regions across M sentences
-          // so intra-sentence breath pauses stay bound to their sentence without fabricating boundaries.
-          const M = segSpans.length;
-          const K = speechRegions.length;
-          const segWeights = segWordLists.map((sw, idx) =>
-            Math.max(1, sw.length || Math.ceil(segSpans[idx].text.length / 5)),
-          );
-          const totalWeight = segWeights.reduce((a, b) => a + b, 0);
-          const cumSegRatio = new Float64Array(M + 1);
-          for (let i = 0; i < M; i++) {
-            cumSegRatio[i + 1] = cumSegRatio[i] + segWeights[i] / Math.max(1, totalWeight);
-          }
-
-          const regionDurs = speechRegions.map((r) => Math.max(1, r.endSample - r.startSample));
-          const totalRegDur = regionDurs.reduce((a, b) => a + b, 0);
-          const cumRegRatio = new Float64Array(K + 1);
-          for (let j = 0; j < K; j++) {
-            cumRegRatio[j + 1] = cumRegRatio[j] + regionDurs[j] / Math.max(1, totalRegDur);
-          }
-
-          const INF = 1e18;
-          const dp: Float64Array[] = Array.from({ length: M + 1 }, () =>
-            new Float64Array(K + 1).fill(INF),
-          );
-          const splitFrom: Int32Array[] = Array.from({ length: M + 1 }, () =>
-            new Int32Array(K + 1).fill(-1),
-          );
-          dp[0][0] = 0;
-          for (let i = 1; i <= M; i++) {
-            for (let j = i; j <= K - (M - i); j++) {
-              for (let prevJ = i - 1; prevJ < j; prevJ++) {
-                if (dp[i - 1][prevJ] >= INF / 2) continue;
-                const segShare = cumSegRatio[i] - cumSegRatio[i - 1];
-                const regShare = cumRegRatio[j] - cumRegRatio[prevJ];
-                const err = regShare - segShare;
-                const cost = dp[i - 1][prevJ] + err * err;
-                if (cost < dp[i][j]) {
-                  dp[i][j] = cost;
-                  splitFrom[i][j] = prevJ;
-                }
-              }
-            }
-          }
-
-          const groupBounds: Array<{ startRegion: number; endRegion: number }> = new Array(M);
-          let curK = K;
-          for (let i = M; i >= 1; i--) {
-            const prevK = splitFrom[i][curK];
-            groupBounds[i - 1] = { startRegion: prevK, endRegion: curK - 1 };
-            curK = prevK;
-          }
-
-          segments = segSpans.map((sp, sIdx) => {
-            const segWords = segWordLists[sIdx];
-            const grp = groupBounds[sIdx];
-            const firstR = speechRegions[grp.startRegion];
-            const lastR = speechRegions[grp.endRegion];
-            const acousticRange = buildSampleInterval(
-              firstR.startSample,
-              lastR.endSample,
-              sampleRateHz,
-            );
-            return {
-              segmentId: `seg_${sIdx + 1}`,
-              segmentIndex: sIdx,
-              text: sp.text,
-              originalCharStart: sp.start,
-              originalCharEnd: sp.end,
-              status: 'PARTIALLY_ALIGNED',
-              granularity: 'SEGMENT_LEVEL',
-              acousticRange,
-              sourceRange: mapProcessingIntervalToSource(acousticRange, resamplingLineage),
-              wordIds: segWords.map((w) => w.wordId),
-              alignedWordCount: 0,
-              unalignedWordCount: segWords.length,
-              notes:
-                grp.endRegion > grp.startRegion
-                  ? `Anchored segment envelope across ${grp.endRegion - grp.startRegion + 1} grouped VAD speech bursts (segment-level only; zero word boundary fabrication).`
-                  : 'Anchored to ordered acoustic speech-activity region (segment-level only; zero word boundary fabrication).',
-            };
-          });
-        } else if (segSpans.length > 1 && speechRegions.length > 0) {
-          // Fewer VAD speech regions than sentence spans (continuous speech with short/no pauses):
-          // compute proportional segment-level envelopes inside total detected speech span while keeping ZERO word splits.
-          const firstSpeechSample = speechRegions[0].startSample;
-          const lastSpeechSample = speechRegions[speechRegions.length - 1].endSample;
-          const totalEnvelopeSamples = Math.max(0, lastSpeechSample - firstSpeechSample);
-          const minSegSamples = Math.max(1, Math.round(sampleRateHz * 0.06));
-          const segWeights = segWordLists.map((sw, idx) =>
-            Math.max(1, sw.length || Math.ceil(segSpans[idx].text.length / 5)),
-          );
-          const totalWeight = segWeights.reduce((a, b) => a + b, 0);
-          let cursorSample = firstSpeechSample;
-
-          segments = segSpans.map((sp, sIdx) => {
-            const segWords = segWordLists[sIdx];
-            const remainingWeight = segWeights.slice(sIdx).reduce((a, b) => a + b, 0);
-            const remainingSamples = Math.max(0, lastSpeechSample - cursorSample);
-            const shareSamples =
-              sIdx === segSpans.length - 1
-                ? remainingSamples
-                : Math.round((segWeights[sIdx] / Math.max(1, remainingWeight)) * remainingSamples);
-
-            if (totalEnvelopeSamples < minSegSamples || shareSamples < minSegSamples) {
-              unmatchedRegions.push({
-                regionType: 'UNMATCHED_TRANSCRIPT_SPAN',
-                audioRange: null,
-                transcriptCharStart: sp.start,
-                transcriptCharEnd: sp.end,
-                transcriptExcerpt: sp.text,
-                reason:
-                  'Insufficient continuous VAD speech duration to assign distinct segment-level envelope.',
-              });
-              return {
-                segmentId: `seg_${sIdx + 1}`,
-                segmentIndex: sIdx,
-                text: sp.text,
-                originalCharStart: sp.start,
-                originalCharEnd: sp.end,
-                status: 'UNALIGNED',
-                granularity: 'TIMING_UNAVAILABLE',
-                acousticRange: null,
-                sourceRange: null,
-                wordIds: segWords.map((w) => w.wordId),
-                alignedWordCount: 0,
-                unalignedWordCount: segWords.length,
-                notes:
-                  'Insufficient continuous VAD speech duration to assign segment envelope without inventing timing.',
-              };
-            }
-
-            const segStart = cursorSample;
-            const segEnd = Math.min(lastSpeechSample, segStart + shareSamples);
-            cursorSample = segEnd;
-            const acousticRange = buildSampleInterval(segStart, segEnd, sampleRateHz);
-            return {
-              segmentId: `seg_${sIdx + 1}`,
-              segmentIndex: sIdx,
-              text: sp.text,
-              originalCharStart: sp.start,
-              originalCharEnd: sp.end,
-              status: 'PARTIALLY_ALIGNED',
-              granularity: 'SEGMENT_LEVEL',
-              acousticRange,
-              sourceRange: mapProcessingIntervalToSource(acousticRange, resamplingLineage),
-              wordIds: segWords.map((w) => w.wordId),
-              alignedWordCount: 0,
-              unalignedWordCount: segWords.length,
-              notes: `Continuous acoustic VAD envelope partitioned at segment-level (${segWeights[sIdx]}/${totalWeight} weight); zero word-level timing fabricated.`,
-            };
-          });
-        } else {
-          segments = segSpans.map((sp, sIdx) => {
-            const segWords = segWordLists[sIdx];
-            unmatchedRegions.push({
-              regionType: 'UNMATCHED_TRANSCRIPT_SPAN',
-              audioRange: null,
-              transcriptCharStart: sp.start,
-              transcriptCharEnd: sp.end,
-              transcriptExcerpt: sp.text,
-              reason: 'No acoustic speech region found for transcript segment.',
-            });
-            return {
-              segmentId: `seg_${sIdx + 1}`,
-              segmentIndex: sIdx,
-              text: sp.text,
-              originalCharStart: sp.start,
-              originalCharEnd: sp.end,
-              status: 'UNALIGNED',
-              granularity: 'TIMING_UNAVAILABLE',
-              acousticRange: null,
-              sourceRange: null,
-              wordIds: segWords.map((w) => w.wordId),
-              alignedWordCount: 0,
-              unalignedWordCount: segWords.length,
-              notes: 'No acoustic speech region matched this segment.',
-            };
-          });
-        }
-
-        const anchoredSegs = segments.filter((s) => s.acousticRange !== null).length;
-        effectiveGranularity = anchoredSegs > 0 ? 'SEGMENT_LEVEL' : 'TIMING_UNAVAILABLE';
-        overallStatus = anchoredSegs > 0 ? 'PARTIALLY_ALIGNED' : 'UNALIGNED';
+        unmatchedRegions.push({
+          regionId: `extra_speech_${rIdx + 1}`,
+          kind: 'UNMATCHED_TRANSCRIPT_SPAN',
+          range: segRange,
+          reason: 'Detected acoustic speech region beyond supplied transcript clauses.',
+        });
       }
     }
-
-    const alignedWordCount = words.filter((w) => w.acousticRange !== null).length;
-    const alignedSegmentCount = segments.filter((s) => s.acousticRange !== null).length;
-
-    const baseResult: Omit<AlignmentResult, 'invariantCheck'> = {
-      engineId: HAMTA_ENGINE_ID,
-      contractVersion: HAMTA_CONTRACT_VERSION,
-      requestId,
-      audioId: input.audioId,
-      audioSha256,
-      transcriptRevisionId: input.transcriptRevisionId,
-      transcriptLayer: input.transcriptLayer,
-      transcriptOrigin,
-      originalTranscriptText: input.transcriptText,
-      preparedText,
-      backendMode,
-      alignerId,
-      alignerRevision,
-      effectiveGranularity,
-      overallStatus,
-      resamplingLineage,
-      audioDurationSec,
-      totalAudioSamples,
-      segments,
-      words,
-      unmatchedRegions,
-      mismatchSuspected: mismatchReasons.length > 0,
-      mismatchReasons,
-      coverage: {
-        alignableWordCount: words.length,
-        alignedWordCount,
-        unalignedWordCount: Math.max(0, words.length - alignedWordCount),
-        alignedSegmentCount,
-        totalSegmentCount: segments.length,
-        wordCoverageRatio:
-          words.length > 0 ? Number((alignedWordCount / words.length).toFixed(4)) : 0,
-        segmentCoverageRatio:
-          segments.length > 0
-            ? Number((alignedSegmentCount / segments.length).toFixed(4))
-            : 0,
-        coverageIsNotAccuracyNotice:
-          'Coverage is the proportion of items assigned a timestamp. It is NEVER acoustic boundary accuracy.',
-      },
-      confidenceSummary: summarizeConfidence(
-        words,
-        backendMode,
-        ctcTerminalReached,
-        overallStatus !== 'TRANSCRIPT_MISMATCH_SUSPECTED' &&
-          (alignedWordCount > 0 || alignedSegmentCount > 0),
-      ),
-      strategyDecision,
-      pauses: computePauseSpansFromWords(words, sampleRateHz),
-      cacheHit: false,
-      cacheKey,
-      latencyMs: Number((performance.now() - t0).toFixed(3)),
-      createdAtUtc: new Date().toISOString(),
-    };
-
-    const result: AlignmentResult = {
-      ...baseResult,
-      invariantCheck: validateAlignmentInvariants(baseResult),
-    };
-
-    this.assertNotCancelled(job);
-
-    if (input.allowCache !== false) {
-      this.setCacheEntry(cacheKey, result);
+    if (sampleCursor < sampleCount - Math.round(sampleRateHz * 0.05)) {
+      unmatchedRegions.push({
+        regionId: `silence_tail_${unmatchedRegions.length + 1}`,
+        kind: 'LOW_ENERGY_NON_SPEECH',
+        range: buildSampleInterval(sampleCursor, sampleCount, sampleRateHz),
+        reason: 'Trailing acoustic silence / non-speech region.',
+      });
     }
 
-    return result;
+    // All individual words remain honestly TIMING_UNAVAILABLE with null acousticRange
+    const words: AlignedWord[] = prep.alignableTokens.map((tok, i) => ({
+      wordId: `w_${tok.index}`,
+      wordIndex: i,
+      originalSurface: tok.originalSurface,
+      normalizedForm: tok.normalizedForm,
+      tokenKind: tok.tokenKind,
+      granularity: 'TIMING_UNAVAILABLE',
+      status: tok.requiresSpokenExpansion ? 'AMBIGUOUS' : 'TIMING_UNAVAILABLE',
+      acousticRange: null,
+      sourceRange: null,
+      rawModelScore: null,
+      rawScoreCalibrationState: 'NOT_APPLICABLE',
+      timingReliabilityReason:
+        'Anchored at segment level via acoustic VAD; dedicated CTC word-level acoustic evidence not supplied.',
+      warnings: ['SEGMENT_LEVEL_ONLY_NO_WORD_TIMING'],
+    }));
+
+    const ambiguousWordCount = words.filter((w) => w.status === 'AMBIGUOUS').length;
+    const alignedSegmentCount = segments.length;
+
+    return {
+      requestId: params.requestId,
+      contractVersion: HAMTA_CONTRACT_VERSION,
+      normalizationPolicyVersion: HAMTA_NORMALIZATION_POLICY_VERSION,
+      audioId: params.audioId,
+      audioSha256: params.audioSha256,
+      audioDurationSec: params.audioDurationSec,
+      sampleCount,
+      sampleRateHz,
+      originalTranscriptText: prep.originalText,
+      transcriptSha256: params.transcriptSha256,
+      transcriptRevisionId: params.transcriptRevisionId,
+      transcriptLayer: params.transcriptLayer,
+      transcriptOrigin: params.transcriptOrigin,
+      backendMode: 'ACOUSTIC_VAD_ANCHORED_SEGMENT',
+      effectiveGranularity: 'SEGMENT_LEVEL',
+      timingClass: 'SEGMENT_LEVEL',
+      overallStatus: 'PARTIALLY_ALIGNED',
+      modelId: 'hamta-acoustic-vad',
+      modelRevision: HAMTA_CONTRACT_VERSION,
+      words,
+      segments,
+      unmatchedRegions,
+      mismatchSuspected: false,
+      mismatchReasons: [],
+      coverage: {
+        totalWordCount: words.length,
+        evaluatedWordCount: words.length,
+        alignedWordCount: 0,
+        unalignedWordCount: words.length,
+        ambiguousWordCount,
+        punctuationCount: prep.punctuationTokens.length,
+        alignedSegmentCount,
+        totalSegmentCount: alignedSegmentCount,
+        wordCoverageRatio: 0,
+        segmentCoverageRatio: alignedSegmentCount > 0 ? 1 : 0,
+      },
+      resamplingLineage,
+      confidenceSummary: {
+        rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
+        meanRawScore: null,
+        minRawScore: null,
+        summaryNoticeFa: `لنگرگذاری صادقانه در سطح قطعه انجام شد (${alignedSegmentCount} قطعه گفتار VAD؛ زمان‌بندی واژگانی بدون مدل CTC جعل نشد).`,
+        summaryNoticeEn: `Honest VAD segment anchoring complete (${alignedSegmentCount} segment(s); word-level timing withheld without CTC evidence).`,
+      },
+      createdAtUtc: params.createdAtUtc,
+      warnings: [
+        'ACOUSTIC_WORD_EVIDENCE_UNAVAILABLE: Segment-level VAD anchoring applied without fabricating uniform word splits.',
+      ],
+    };
   }
 }

@@ -3,6 +3,10 @@ import { ProcessingGraphView } from '../components/ProcessingGraphView';
 import { StorageBrokerView } from '../components/StorageBrokerView';
 import { ShahabLabView } from '../components/ShahabLabView';
 import {
+  HamtaBenchmarkView,
+  type HamtaStudioHandoffPayload,
+} from '../components/hamta/HamtaBenchmarkView';
+import {
   AsrResearchLabView,
   type AsrResearchLabViewProps,
 } from '../components/AsrResearchLabModal';
@@ -36,6 +40,9 @@ export interface StudioLabRouterViewProps {
     AsrResearchLabViewProps,
     'isActive' | 'onClose' | 'embedded'
   >;
+  onOpenBenchmarkSampleInStudio?: (
+    payload: HamtaStudioHandoffPayload,
+  ) => Promise<void> | void;
   onNavigateStudio?: () => void;
   locale: 'fa' | 'en';
   persianDigits: boolean;
@@ -56,6 +63,7 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
   onRunBrokerConcurrencyTest,
   onSimulateLruCacheFill,
   researchLabProps,
+  onOpenBenchmarkSampleInStudio,
   onNavigateStudio,
   locale,
   persianDigits,
@@ -94,6 +102,14 @@ export const StudioLabRouterView: React.FC<StudioLabRouterViewProps> = ({
 
       {activeTab === 'shahab' && (
         <ShahabLabView locale={locale} persianDigits={persianDigits} />
+      )}
+
+      {activeTab === 'hamta-benchmark' && (
+        <HamtaBenchmarkView
+          locale={locale}
+          persianDigits={persianDigits}
+          onOpenInStudio={onOpenBenchmarkSampleInStudio}
+        />
       )}
 
       {activeTab === 'research' && (

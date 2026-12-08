@@ -49,6 +49,11 @@ export const LabConsoleShell: React.FC<LabConsoleShellProps> = ({
           icon: <Activity className="w-4 h-4 shrink-0" aria-hidden="true" />,
         },
         {
+          id: 'hamta-benchmark',
+          label: isFa ? 'بنچمارک همتا (Alignment)' : 'HAMTA Benchmark',
+          icon: <FlaskConical className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
           id: 'research',
           label: isFa ? 'آزمایشگاه ASR' : 'ASR Research Lab',
           icon: <FlaskConical className="w-4 h-4 shrink-0" aria-hidden="true" />,

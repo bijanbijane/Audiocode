@@ -1299,6 +1299,30 @@ export function exportTranscriptToPraatTextGrid(
   });
 }
 
+/**
+ * Exports synchronized acoustic word tokens to NIST CTM format (.ctm),
+ * strictly blocking segment-only, estimated, or unaligned transcripts.
+ */
+export function exportTranscriptToNistCtm(
+  tokens: readonly PersianWordToken[],
+  utteranceId = 'avapardaz_utt_1',
+  channelNumber = 1,
+): string {
+  const activeTokens = tokens.filter((t) => !t.isCrosstalkSuppressed);
+  validateTokenTimestampsForExport(activeTokens);
+  const acousticWordTokens = activeTokens.filter(isTokenAcousticallyWordTimed);
+  if (acousticWordTokens.length === 0) {
+    throw new Error('NIST_CTM_REQUIRES_ACOUSTIC_WORD_ALIGNMENT');
+  }
+  const timedAcoustic = toTimedPersianTokens(acousticWordTokens);
+  return PraatTextGridAndLinguisticExporter.exportToNistCtm(
+    utteranceId.trim().replace(/\s+/g, '_') || 'avapardaz_utt_1',
+    timedAcoustic,
+    channelNumber,
+    { requireAcousticWordAlignment: true },
+  );
+}
+
 export interface ScriptComparisonReport {
   readonly findings: ScriptDeviationFinding[];
   readonly extraSpokenTokenIds: string[];

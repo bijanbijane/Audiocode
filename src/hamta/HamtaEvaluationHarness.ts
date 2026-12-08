@@ -1,32 +1,34 @@
 /**
- * @file src/hamta/HamtaEvaluationHarness.ts
- * @description Canonical FA-Bench Dual-Track Alignment Evaluation & Praat TextGrid Validator for HAMTA.
+ * HAMTA Evaluation Harness — Auditable, Anti-Leakage Benchmark & Gold TextGrid Verifier
  *
- * Mirrors `benchmarks/phase02/fa_bench_eval.py` and `datasets/phase02/ANNOTATION-WORKFLOW.md`
- * in pure isomorphic TypeScript so Node CLI runners and Studio verification can measure
- * Onset/Offset MAE, Median/P90/P95 Boundary Drift, and Tolerance F1 (20/25/50/100/150 ms)
- * without ever substituting machine drafts for human-verified gold annotations.
+ * Implements Praat TextGrid parsing, strict gold annotation validation (rejecting non-finite,
+ * inverted, overlapping, out-of-range, and draft-sentinel annotations), tolerance-based
+ * Boundary Precision / Recall / F1 (20ms, 25ms, 50ms, 100ms, 150ms), Onset/Offset MAE,
+ * Median/P90/P95/Max/StdDev, IoU, failure-mode classification, and strategy comparison.
+ *
+ * Never fabricates human gold corpus metrics: returns `NOT_MEASURED_NO_GOLD_CORPUS_ON_DISK`
+ * whenever verified human annotations are absent.
  */
 
-import { type AlignmentResult } from './HamtaAlignmentEngine.ts';
+import {
+  type AcousticSpeechRegion,
+  type AlignmentEvaluationMetrics,
+  type AlignmentReferenceWord,
+  type AlignmentRequestInput,
+  type AlignmentResult,
+  evaluateAlignmentAgainstReference,
+  HamtaAlignmentEngine,
+  normalizeWordForMatching,
+  preparePersianTextForAlignment,
+} from './HamtaAlignmentEngine';
 
-export const PREDEFINED_FA_TOLERANCES_MS = [20, 25, 50, 100, 150] as const;
+export const BENCHMARK_TOLERANCES_MS = [20, 25, 50, 100, 150] as const;
 
-export type EvaluationProvenanceSource =
-  | 'HUMAN_VERIFIED_GOLD'
-  | 'SYNTHETIC_CONTROLLED_FIXTURE'
-  | 'INTER_SYSTEM_COMPARISON_ONLY';
-
-export type FaBenchTrackMode = 'TRACK_A_REFERENCE' | 'TRACK_B_ASR_HYPOTHESIS';
-
-export interface EvalWordInterval {
-  readonly word: string;
-  readonly startSec: number;
-  readonly endSec: number;
-}
+const SILENCE_LABEL_RE = /^(?:|<sil>|sil|sp|spn|nsn|<eps>|<pau>|\[sil\])$/i;
+const DRAFT_SENTINEL_RE = /^(?:__draft__|todo|tbd|placeholder|unverified|xxx)$/i;
 
 export interface ParsedTextGridTier {
-  readonly name: string;
+  readonly tierName: string;
   readonly xmin: number;
   readonly xmax: number;
   readonly intervals: readonly {
@@ -36,176 +38,159 @@ export interface ParsedTextGridTier {
   }[];
 }
 
-export interface ParsedTextGrid {
+export interface ParsedTextGridDocument {
   readonly xmin: number;
   readonly xmax: number;
   readonly tiers: readonly ParsedTextGridTier[];
-  readonly wordIntervals: readonly EvalWordInterval[];
-  readonly isUnverifiedMachineDraft: boolean;
-  readonly schemaErrors: readonly string[];
 }
 
-export interface ToleranceMetrics {
+export interface GoldAnnotationValidationReport {
+  readonly valid: boolean;
+  readonly wordCount: number;
+  readonly errors: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export interface TolerancePrecisionRecallF1 {
   readonly toleranceMs: number;
+  readonly hits: number;
+  readonly refBoundaryCount: number;
+  readonly hypBoundaryCount: number;
   readonly precision: number;
   readonly recall: number;
   readonly f1: number;
-  readonly matchedBoundaries: number;
 }
 
-export interface UtteranceFaBenchReport {
-  readonly clipId: string;
-  readonly track: FaBenchTrackMode;
-  readonly provenance: EvaluationProvenanceSource;
-  readonly refWordCount: number;
-  readonly hypWordCount: number;
-  readonly matchedWordCount: number;
-  readonly substitutions: number;
-  readonly deletions: number;
-  readonly insertions: number;
-  readonly unalignedHypWordCount: number;
-  readonly overlapCount: number;
-  readonly nonMonotonicCount: number;
-  readonly invalidIntervalCount: number;
-  readonly onsetMaeMs: number | null;
-  readonly offsetMaeMs: number | null;
-  readonly boundaryMaeMs: number | null;
-  readonly boundaryMedianAbsErrorMs: number | null;
-  readonly boundaryP90AbsErrorMs: number | null;
-  readonly boundaryP95AbsErrorMs: number | null;
-  readonly meanWordIoU: number | null;
-  readonly toleranceMetrics: readonly ToleranceMetrics[];
+export type AlignmentFailureCategory =
+  | 'NONE'
+  | 'SILENCE_NO_SPEECH'
+  | 'TRANSCRIPT_MISMATCH'
+  | 'SEGMENT_ONLY_NO_CTC'
+  | 'NUMERIC_AMBIGUOUS'
+  | 'OOV_OR_UNALIGNED_WORDS'
+  | 'BOUNDARY_DRIFT_HIGH'
+  | 'STRUCTURAL_INVARIANT_ERROR';
+
+export type LinguisticErrorTag =
+  | 'SHORT_WORD'
+  | 'LONG_WORD'
+  | 'FAST_WORD'
+  | 'SLOW_WORD'
+  | 'INTERNAL_PAUSE_ADJACENT'
+  | 'CONTINUOUS_SPEECH'
+  | 'NUMERIC_TOKEN'
+  | 'ZWNJ_COMPOUND'
+  | 'OOV_OR_UNALIGNED';
+
+export interface MatchedWordErrorDetail {
+  readonly word: string;
+  readonly normalizedWord: string;
+  readonly refStartSec: number;
+  readonly refEndSec: number;
+  readonly hypStartSec: number;
+  readonly hypEndSec: number;
+  readonly onsetErrorMs: number;
+  readonly offsetErrorMs: number;
+  readonly boundaryMaeMs: number;
+  readonly durationErrorMs: number;
+  readonly iou: number;
+  readonly tags: readonly LinguisticErrorTag[];
 }
 
-export interface CorpusFaBenchSummary {
-  readonly schemaVersion: '1.0.0';
-  readonly generatedAtUtc: string;
-  readonly track: FaBenchTrackMode;
-  readonly provenance: EvaluationProvenanceSource;
-  readonly humanGoldClipCount: number;
-  readonly evaluatedClipCount: number;
-  readonly goldBenchmarkStatus: 'MEASURED' | 'NOT_MEASURED';
-  readonly blockReason: string | null;
-  readonly totalRefWords: number;
-  readonly totalHypWords: number;
-  readonly totalMatchedWords: number;
-  readonly coverageRatio: number;
-  readonly onsetMaeMs: number | null;
-  readonly offsetMaeMs: number | null;
-  readonly boundaryMaeMs: number | null;
-  readonly boundaryMedianAbsErrorMs: number | null;
-  readonly boundaryP90AbsErrorMs: number | null;
-  readonly boundaryP95AbsErrorMs: number | null;
-  readonly meanWordIoU: number | null;
-  readonly toleranceMetrics: readonly ToleranceMetrics[];
-  readonly gateCheck50msMedianAnd150msP95: boolean;
-  readonly utterances: readonly UtteranceFaBenchReport[];
+export interface BoundaryDistributionBucket {
+  readonly label: '0-20ms' | '20-50ms' | '50-100ms' | '100-150ms' | '>150ms';
+  readonly minMs: number;
+  readonly maxMs: number | null;
+  readonly count: number;
 }
 
-const NW_MATCH = 2;
-const NW_MISMATCH = -1;
-const NW_GAP = -1;
-const TOL_GUARD_SEC = 1e-9;
-
-export function normalizePersianWordLabelForEval(token: string): string {
-  if (!token) return '';
-  let s = token.normalize('NFKC').trim().toLowerCase();
-  s = s
-    .replace(/\u064a/g, '\u06cc')
-    .replace(/\u0649/g, '\u06cc')
-    .replace(/\u0643/g, '\u06a9')
-    .replace(/\u0629/g, '\u0647')
-    .replace(/\u0622/g, '\u0627')
-    .replace(/\u0623/g, '\u0627')
-    .replace(/\u0625/g, '\u0627')
-    .replace(/\u0624/g, '\u0648')
-    .replace(/\u0626/g, '\u06cc')
-    .replace(/\u0640/g, '')
-    .replace(/[\u064B-\u065F\u0670]/g, '')
-    .replace(/\u200c/g, '')
-    .replace(/[^\p{L}\p{N}_]+/gu, '');
-  return s;
+export interface HumanAnnotationOverlapPair {
+  readonly prevIndex: number;
+  readonly nextIndex: number;
+  readonly prevWord: string;
+  readonly nextWord: string;
+  readonly overlapMs: number;
 }
 
-function nwAlignLabels(
-  refLabels: readonly string[],
-  hypLabels: readonly string[],
-): [number | null, number | null][] {
-  const n = refLabels.length;
-  const m = hypLabels.length;
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = 1; i <= n; i++) dp[i][0] = i * NW_GAP;
-  for (let j = 1; j <= m; j++) dp[0][j] = j * NW_GAP;
-
-  for (let i = 1; i <= n; i++) {
-    const ri = refLabels[i - 1];
-    for (let j = 1; j <= m; j++) {
-      const subScore = ri === hypLabels[j - 1] ? NW_MATCH : NW_MISMATCH;
-      dp[i][j] = Math.max(
-        dp[i - 1][j - 1] + subScore,
-        dp[i - 1][j] + NW_GAP,
-        dp[i][j - 1] + NW_GAP,
-      );
-    }
-  }
-
-  const pairs: [number | null, number | null][] = [];
-  let i = n;
-  let j = m;
-  while (i > 0 || j > 0) {
-    if (i > 0 && j > 0) {
-      const subScore = refLabels[i - 1] === hypLabels[j - 1] ? NW_MATCH : NW_MISMATCH;
-      if (dp[i][j] === dp[i - 1][j - 1] + subScore) {
-        pairs.push([i - 1, j - 1]);
-        i -= 1;
-        j -= 1;
-        continue;
-      }
-    }
-    if (i > 0 && dp[i][j] === dp[i - 1][j] + NW_GAP) {
-      pairs.push([i - 1, null]);
-      i -= 1;
-      continue;
-    }
-    pairs.push([null, j - 1]);
-    j -= 1;
-  }
-  pairs.reverse();
-  return pairs;
+export interface HumanAnnotationPauseGap {
+  readonly afterWordIndex: number | null;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly durationMs: number;
 }
 
-function computePercentile(values: readonly number[], pct: number): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const k = (sorted.length - 1) * (pct / 100);
-  const f = Math.floor(k);
-  const c = Math.ceil(k);
-  if (f === c) return sorted[f];
-  return sorted[f] + (sorted[c] - sorted[f]) * (k - f);
+export interface HumanAnnotationAuditReport {
+  readonly validBoundaries: boolean;
+  readonly readyForGoldApproval: boolean;
+  readonly completenessRatio: number;
+  readonly annotatedWordCount: number;
+  readonly transcriptAlignableWordCount: number;
+  readonly missingWords: readonly string[];
+  readonly extraWords: readonly string[];
+  readonly overlaps: readonly HumanAnnotationOverlapPair[];
+  readonly outOfBoundsIndices: readonly number[];
+  readonly arabicVariantWarnings: readonly string[];
+  readonly punctuationTokensInAnnotation: readonly string[];
+  readonly numericTokensRequiringExpansion: readonly string[];
+  readonly pauseGaps: readonly HumanAnnotationPauseGap[];
+  readonly uncoveredSpeechRegionsCount: number;
+  readonly boundaryValidation: GoldAnnotationValidationReport;
 }
 
-function computeMean(values: readonly number[]): number | null {
-  if (values.length === 0) return null;
-  return values.reduce((a, b) => a + b, 0) / values.length;
+export interface AmbiguousWordReportItem {
+  readonly word: string;
+  readonly startSec: number | null;
+  readonly endSec: number | null;
+  readonly origin: 'HUMAN_GOLD_FLAGGED' | 'ENGINE_NUMERIC_UNEXPANDED';
+  readonly note?: string;
 }
 
-function deduplicateBoundaries(
-  words: readonly EvalWordInterval[],
-): { readonly timeSec: number; readonly leftWordIdx: number | null; readonly rightWordIdx: number | null }[] {
-  const map = new Map<number, [number | null, number | null]>();
-  words.forEach((w, idx) => {
-    const kStart = Math.round(w.startSec * 1_000_000) / 1_000_000;
-    const kEnd = Math.round(w.endSec * 1_000_000) / 1_000_000;
-    const startEntry = map.get(kStart) ?? [null, null];
-    startEntry[1] = idx;
-    map.set(kStart, startEntry);
-    const endEntry = map.get(kEnd) ?? [null, null];
-    endEntry[0] = idx;
-    map.set(kEnd, endEntry);
-  });
-  return Array.from(map.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([timeSec, lr]) => ({ timeSec, leftWordIdx: lr[0], rightWordIdx: lr[1] }));
+export interface MismatchedWordDetail {
+  readonly expectedWord: string | null;
+  readonly actualWord: string;
+  readonly reason: 'UNMATCHED_HYPOTHESIS_WORD' | 'SUBSTITUTED_WORD' | 'UNALIGNED_WORD_LEVEL';
+}
+
+export interface SegmentAnchorEvaluation {
+  readonly vadSegmentCount: number;
+  readonly referenceSpanSec: { readonly startSec: number; readonly endSec: number } | null;
+  readonly firstSegmentOnsetErrorMs: number | null;
+  readonly lastSegmentOffsetErrorMs: number | null;
+  readonly speechSpanCoverageRatio: number | null;
+}
+
+export interface ComprehensiveAlignmentEvalReport {
+  readonly datasetLabel: string;
+  readonly evaluationSource: AlignmentEvaluationMetrics['evaluationSource'];
+  readonly goldVerified: boolean;
+  readonly metrics: AlignmentEvaluationMetrics;
+  readonly meanWordIou: number | null;
+  readonly missingWordRate: number;
+  readonly omittedWords: readonly string[];
+  readonly insertedWords: readonly string[];
+  readonly mismatchedWords: readonly MismatchedWordDetail[];
+  readonly ambiguousWords: readonly AmbiguousWordReportItem[];
+  readonly segmentAnchorEval: SegmentAnchorEvaluation | null;
+  readonly toleranceBreakdown: readonly TolerancePrecisionRecallF1[];
+  readonly failureCategories: readonly AlignmentFailureCategory[];
+  readonly repeatedPairsRef: number;
+  readonly repeatedPairsPreserved: number;
+  readonly matchedWordErrors: readonly MatchedWordErrorDetail[];
+  readonly boundaryDistribution: readonly BoundaryDistributionBucket[];
+}
+
+export interface StrategyComparisonEntry {
+  readonly strategyId: string;
+  readonly backendMode: AlignmentResult['backendMode'];
+  readonly effectiveGranularity: AlignmentResult['effectiveGranularity'];
+  readonly report: ComprehensiveAlignmentEvalReport;
+  readonly latencyMs: number;
+}
+
+export interface GoldCorpusHonestStatus {
+  readonly status: 'NOT_MEASURED_NO_GOLD_CORPUS_ON_DISK' | 'GOLD_CORPUS_PRESENT';
+  readonly itemCount: number;
+  readonly message: string;
 }
 
 function unescapePraatQuotes(raw: string): string {
@@ -213,443 +198,774 @@ function unescapePraatQuotes(raw: string): string {
 }
 
 /**
- * Parses standard Praat `ooTextFile` `.TextGrid` files (both 6-tier gold schema
- * and studio 1-to-3 tier outputs), validating tier monotonicity and machine-draft markers.
+ * Parses standard Praat long/short `ooTextFile` TextGrid files into structured IntervalTiers,
+ * preserving UTF-8 Persian characters and ZWNJ (`\u200c`).
  */
-export function parsePraatTextGrid(
-  textGridContent: string,
-  expectedDurationSec?: number,
-): ParsedTextGrid {
-  const schemaErrors: string[] = [];
-  const lines = textGridContent.split(/\r?\n/);
+export function parsePraatTextGrid(rawContent: string): ParsedTextGridDocument {
+  if (typeof rawContent !== 'string' || !rawContent.trim()) {
+    throw new Error('HAMTA_TEXTGRID_EMPTY');
+  }
 
-  let xmin = 0;
-  let xmax = 0;
+  const normalized = rawContent.replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+
+  let docXmin = 0;
+  let docXmax = 0;
   const tiers: ParsedTextGridTier[] = [];
 
-  let currentTier: {
-    name: string;
-    xmin: number;
-    xmax: number;
-    intervals: { xmin: number; xmax: number; text: string }[];
-  } | null = null;
-  let pendingInterval: { xmin?: number; xmax?: number } | null = null;
-  let inHeader = true;
+  const xminDocMatch = /^\s*xmin\s*=\s*([-+]?\d+(?:\.\d+)?)/m.exec(normalized);
+  const xmaxDocMatch = /^\s*xmax\s*=\s*([-+]?\d+(?:\.\d+)?)/m.exec(normalized);
+  if (xminDocMatch) docXmin = Number(xminDocMatch[1]);
+  if (xmaxDocMatch) docXmax = Number(xmaxDocMatch[1]);
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  let currentTierName: string | null = null;
+  let currentTierClass = '';
+  let currentTierXmin = docXmin;
+  let currentTierXmax = docXmax;
+  let currentIntervals: { xmin: number; xmax: number; text: string }[] = [];
+
+  let pendingStart: number | null = null;
+  let pendingEnd: number | null = null;
+
+  const flushTier = () => {
+    if (currentTierName !== null && (!currentTierClass || currentTierClass === 'IntervalTier')) {
+      tiers.push({
+        tierName: currentTierName,
+        xmin: currentTierXmin,
+        xmax: currentTierXmax,
+        intervals: currentIntervals,
+      });
+    }
+    currentTierName = null;
+    currentTierClass = '';
+    currentIntervals = [];
+    pendingStart = null;
+    pendingEnd = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
     if (!line) continue;
 
-    if (line.startsWith('item [') && line.endsWith(']:') && !line.startsWith('item []:')) {
-      inHeader = false;
-      if (currentTier) tiers.push(currentTier);
-      currentTier = { name: '', xmin: 0, xmax: 0, intervals: [] };
-      pendingInterval = null;
+    if (/^item\s*\[\d+\]:/i.test(line)) {
+      flushTier();
+      currentTierName = `tier_${tiers.length + 1}`;
       continue;
     }
 
-    if (line.startsWith('intervals [')) {
-      pendingInterval = {};
+    const classMatch = /^class\s*=\s*"((?:[^"]|"")*)"/i.exec(line);
+    if (classMatch) {
+      currentTierClass = unescapePraatQuotes(classMatch[1]);
       continue;
     }
 
-    const numMatch = /^(xmin|xmax)\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)$/.exec(line);
-    if (numMatch) {
-      const val = Number.parseFloat(numMatch[2]);
-      if (inHeader) {
-        if (numMatch[1] === 'xmin') xmin = val;
-        else xmax = val;
-      } else if (pendingInterval) {
-        if (numMatch[1] === 'xmin') pendingInterval.xmin = val;
-        else pendingInterval.xmax = val;
-      } else if (currentTier) {
-        if (numMatch[1] === 'xmin') currentTier.xmin = val;
-        else currentTier.xmax = val;
+    const nameMatch = /^name\s*=\s*"((?:[^"]|"")*)"/i.exec(line);
+    if (nameMatch) {
+      currentTierName = unescapePraatQuotes(nameMatch[1]);
+      continue;
+    }
+
+    if (currentTierName !== null && currentIntervals.length === 0 && pendingStart === null) {
+      const tMinMatch = /^xmin\s*=\s*([-+]?\d+(?:\.\d+)?)/.exec(line);
+      if (tMinMatch && !/^intervals\s*\[/i.test(lines[Math.max(0, i - 1)]?.trim() ?? '')) {
+        currentTierXmin = Number(tMinMatch[1]);
+        continue;
       }
-      continue;
+      const tMaxMatch = /^xmax\s*=\s*([-+]?\d+(?:\.\d+)?)/.exec(line);
+      if (tMaxMatch && !/^intervals\s*\[/i.test(lines[Math.max(0, i - 2)]?.trim() ?? '')) {
+        currentTierXmax = Number(tMaxMatch[1]);
+        continue;
+      }
     }
 
-    const strMatch = /^(name|text)\s*=\s*"((?:[^"]|"")*)"$/.exec(line);
-    if (strMatch && currentTier) {
-      const unesc = unescapePraatQuotes(strMatch[2]);
-      if (strMatch[1] === 'name') {
-        currentTier.name = unesc;
-      } else if (pendingInterval) {
-        currentTier.intervals.push({
-          xmin: pendingInterval.xmin ?? 0,
-          xmax: pendingInterval.xmax ?? 0,
-          text: unesc,
-        });
-        pendingInterval = null;
-      }
+    const invXminMatch = /^xmin\s*=\s*([-+]?\d+(?:\.\d+)?)/.exec(line);
+    if (invXminMatch && currentTierName !== null) {
+      pendingStart = Number(invXminMatch[1]);
+      continue;
+    }
+    const invXmaxMatch = /^xmax\s*=\s*([-+]?\d+(?:\.\d+)?)/.exec(line);
+    if (invXmaxMatch && currentTierName !== null) {
+      pendingEnd = Number(invXmaxMatch[1]);
+      continue;
+    }
+    const textMatch = /^text\s*=\s*"((?:[^"]|"")*)"/.exec(line);
+    if (textMatch && currentTierName !== null && pendingStart !== null && pendingEnd !== null) {
+      currentIntervals.push({
+        xmin: pendingStart,
+        xmax: pendingEnd,
+        text: unescapePraatQuotes(textMatch[1]),
+      });
+      pendingStart = null;
+      pendingEnd = null;
     }
   }
-  if (currentTier) tiers.push(currentTier);
+  flushTier();
 
   if (tiers.length === 0) {
-    schemaErrors.push('TEXTGRID_NO_TIERS_FOUND');
+    throw new Error('HAMTA_TEXTGRID_NO_INTERVAL_TIERS');
   }
-  if (!Number.isFinite(xmax) || xmax <= xmin) {
-    schemaErrors.push('TEXTGRID_INVALID_GLOBAL_BOUNDS');
-  }
-  if (
-    typeof expectedDurationSec === 'number' &&
-    Number.isFinite(expectedDurationSec) &&
-    Math.abs(xmax - expectedDurationSec) > 0.08
-  ) {
-    schemaErrors.push(`TEXTGRID_DURATION_MISMATCH:${xmax}:${expectedDurationSec}`);
-  }
-
-  let isUnverifiedMachineDraft = false;
-  const wordIntervals: EvalWordInterval[] = [];
-
-  for (const tier of tiers) {
-    let prevEnd = -Infinity;
-    for (const iv of tier.intervals) {
-      if (!Number.isFinite(iv.xmin) || !Number.isFinite(iv.xmax) || iv.xmax < iv.xmin) {
-        schemaErrors.push(`TEXTGRID_INVALID_INTERVAL:${tier.name}`);
-      } else if (iv.xmin < prevEnd - 1e-4) {
-        schemaErrors.push(`TEXTGRID_INTRATIER_OVERLAP:${tier.name}`);
-      }
-      prevEnd = iv.xmax;
-
-      if (tier.name === 'annotation_uncertainty' && iv.text.includes('UNVERIFIED_MACHINE_DRAFT')) {
-        isUnverifiedMachineDraft = true;
-      }
-      if ((tier.name === 'words' || tier.name.startsWith('words_')) && iv.text.trim()) {
-        wordIntervals.push({
-          word: iv.text.trim(),
-          startSec: iv.xmin,
-          endSec: iv.xmax,
-        });
-      }
-    }
-  }
-
-  wordIntervals.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
 
   return {
-    xmin,
-    xmax,
+    xmin: docXmin,
+    xmax: docXmax,
     tiers,
-    wordIntervals,
-    isUnverifiedMachineDraft,
-    schemaErrors,
   };
 }
 
-/**
- * Extracts timed hypothesis words from a HAMTA `AlignmentResult`.
- */
-export function extractEvalIntervalsFromHamtaResult(
-  result: AlignmentResult,
-): {
-  readonly timedWords: EvalWordInterval[];
-  readonly unalignedCount: number;
-} {
-  const timedWords: EvalWordInterval[] = [];
-  let unalignedCount = 0;
+export function extractWordsFromTextGrid(
+  doc: ParsedTextGridDocument,
+  preferredTierNames: readonly string[] = ['words', 'word', 'واژه', 'کلمات'],
+): AlignmentReferenceWord[] {
+  const lowerPrefs = preferredTierNames.map((n) => n.toLowerCase());
+  const tier =
+    doc.tiers.find((t) => lowerPrefs.includes(t.tierName.toLowerCase())) ?? doc.tiers[0];
+  if (!tier) return [];
 
-  for (const w of result.words) {
-    if (
-      w.acousticRange !== null &&
-      (w.granularity === 'WORD_LEVEL' || w.granularity === 'TOKEN_LEVEL') &&
-      w.acousticRange.endSec > w.acousticRange.startSec
-    ) {
-      timedWords.push({
-        word: w.originalSurface,
-        startSec: w.acousticRange.startSec,
-        endSec: w.acousticRange.endSec,
-      });
-    } else {
-      unalignedCount += 1;
-    }
+  const out: AlignmentReferenceWord[] = [];
+  for (const inv of tier.intervals) {
+    const label = inv.text.trim();
+    if (!label || SILENCE_LABEL_RE.test(label)) continue;
+    out.push({
+      word: label,
+      startSec: inv.xmin,
+      endSec: inv.xmax,
+    });
   }
-  return { timedWords, unalignedCount };
+  return out;
 }
 
 /**
- * Evaluates a single utterance under FA-Bench Track A or Track B.
+ * Validates gold human word boundary annotations before any benchmark score is accepted.
  */
-export function evaluateUtteranceFaBench(params: {
-  readonly clipId: string;
-  readonly refWords: readonly EvalWordInterval[];
-  readonly hypWords: readonly EvalWordInterval[];
-  readonly unalignedHypWordCount?: number;
-  readonly audioDurationSec: number;
-  readonly track: FaBenchTrackMode;
-  readonly provenance: EvaluationProvenanceSource;
-  readonly tolerancesMs?: readonly number[];
-}): UtteranceFaBenchReport {
-  const tolerances = params.tolerancesMs ?? PREDEFINED_FA_TOLERANCES_MS;
+export function validateGoldWordAnnotations(
+  words: readonly AlignmentReferenceWord[],
+  audioDurationSec?: number,
+): GoldAnnotationValidationReport {
+  const errors: string[] = [];
+  const warnings: string[] = [];
 
-  let invalidIntervalCount = 0;
-  let overlapCount = 0;
-  let nonMonotonicCount = 0;
+  if (words.length === 0) {
+    errors.push('GOLD_EMPTY_ANNOTATIONS: No non-silence word intervals present.');
+    return { valid: false, wordCount: 0, errors, warnings };
+  }
+
   let prevStart = -Infinity;
   let prevEnd = -Infinity;
+  const durLimit =
+    typeof audioDurationSec === 'number' && Number.isFinite(audioDurationSec) && audioDurationSec > 0
+      ? audioDurationSec + 0.05
+      : Infinity;
 
-  for (const w of params.hypWords) {
-    if (
-      !Number.isFinite(w.startSec) ||
-      !Number.isFinite(w.endSec) ||
-      w.startSec < -1e-6 ||
-      w.endSec <= w.startSec ||
-      w.endSec > params.audioDurationSec + 0.05
-    ) {
-      invalidIntervalCount += 1;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const clean = w.word.trim();
+    if (!clean) {
+      errors.push(`GOLD_EMPTY_LABEL: word[${i}] has empty text.`);
+    } else if (DRAFT_SENTINEL_RE.test(clean)) {
+      errors.push(`GOLD_DRAFT_SENTINEL: word[${i}] contains unverified marker "${clean}".`);
     }
-    if (Number.isFinite(prevStart) && w.startSec < prevStart - 1e-6) {
-      nonMonotonicCount += 1;
+
+    if (!Number.isFinite(w.startSec) || !Number.isFinite(w.endSec)) {
+      errors.push(`GOLD_NON_FINITE_TIME: word[${i}] ("${clean}") has NaN/Infinity bounds.`);
+      continue;
     }
-    if (Number.isFinite(prevEnd) && w.startSec < prevEnd - 1e-4) {
-      overlapCount += 1;
+    if (w.startSec < -1e-6) {
+      errors.push(`GOLD_NEGATIVE_START: word[${i}] starts at ${w.startSec}s.`);
     }
+    if (w.endSec <= w.startSec) {
+      errors.push(
+        `GOLD_INVERTED_OR_ZERO_SPAN: word[${i}] ("${clean}") [${w.startSec}, ${w.endSec}].`,
+      );
+    }
+    if (w.endSec > durLimit) {
+      errors.push(
+        `GOLD_OUT_OF_AUDIO_RANGE: word[${i}] ends at ${w.endSec}s > audio ${audioDurationSec}s.`,
+      );
+    }
+    if (w.startSec < prevStart - 1e-6) {
+      errors.push(`GOLD_NON_MONOTONIC: word[${i}] (${w.startSec}s) < prevStart (${prevStart}s).`);
+    } else if (w.startSec < prevEnd - 1e-4) {
+      errors.push(`GOLD_OVERLAPPING_WORDS: word[${i}] (${w.startSec}s) < prevEnd (${prevEnd}s).`);
+    }
+
+    if (w.endSec - w.startSec < 0.01) {
+      warnings.push(`Short gold interval (<10ms) at word[${i}] ("${clean}").`);
+    }
+
     prevStart = w.startSec;
     prevEnd = w.endSec;
   }
 
-  const refNorm = params.refWords.map((w) => normalizePersianWordLabelForEval(w.word));
-  const hypNorm = params.hypWords.map((w) => normalizePersianWordLabelForEval(w.word));
-  const pairs = nwAlignLabels(refNorm, hypNorm);
-
-  const matchedMap = new Map<number, number>();
-  const revMatchedMap = new Map<number, number>();
-  let substitutions = 0;
-  let deletions = 0;
-  let insertions = 0;
-
-  for (const [gi, hj] of pairs) {
-    if (gi !== null && hj !== null) {
-      if (refNorm[gi] && refNorm[gi] === hypNorm[hj]) {
-        matchedMap.set(gi, hj);
-        revMatchedMap.set(hj, gi);
-      } else {
-        substitutions += 1;
-      }
-    } else if (gi !== null) {
-      deletions += 1;
-    } else if (hj !== null) {
-      insertions += 1;
-    }
-  }
-
-  const startErrorsMs: number[] = [];
-  const endErrorsMs: number[] = [];
-  const ious: number[] = [];
-
-  for (const [gi, hj] of matchedMap.entries()) {
-    const rw = params.refWords[gi];
-    const hw = params.hypWords[hj];
-    startErrorsMs.push(Math.abs(hw.startSec - rw.startSec) * 1000);
-    endErrorsMs.push(Math.abs(hw.endSec - rw.endSec) * 1000);
-    const inter = Math.max(0, Math.min(rw.endSec, hw.endSec) - Math.max(rw.startSec, hw.startSec));
-    const union = Math.max(rw.endSec, hw.endSec) - Math.min(rw.startSec, hw.startSec);
-    ious.push(union > 0 ? inter / union : 0);
-  }
-
-  const allBoundaryErrorsMs = [...startErrorsMs, ...endErrorsMs];
-
-  // Deduplicated interior boundary precision / recall / F1
-  const refBounds = deduplicateBoundaries(params.refWords);
-  const hypBounds = deduplicateBoundaries(params.hypWords);
-  const toleranceMetrics: ToleranceMetrics[] = tolerances.map((tolMs) => {
-    const tolSec = tolMs / 1000 + TOL_GUARD_SEC;
-    let matchedBounds = 0;
-    const usedHyp = new Set<number>();
-
-    refBounds.forEach((rb) => {
-      for (let hbIdx = 0; hbIdx < hypBounds.length; hbIdx++) {
-        if (usedHyp.has(hbIdx)) continue;
-        const hb = hypBounds[hbIdx];
-        if (Math.abs(rb.timeSec - hb.timeSec) > tolSec) continue;
-        const leftMatch =
-          rb.leftWordIdx !== null &&
-          hb.leftWordIdx !== null &&
-          matchedMap.get(rb.leftWordIdx) === hb.leftWordIdx;
-        const rightMatch =
-          rb.rightWordIdx !== null &&
-          hb.rightWordIdx !== null &&
-          matchedMap.get(rb.rightWordIdx) === hb.rightWordIdx;
-        if (leftMatch || rightMatch) {
-          usedHyp.add(hbIdx);
-          matchedBounds += 1;
-          break;
-        }
-      }
-    });
-
-    const precision = hypBounds.length > 0 ? matchedBounds / hypBounds.length : 0;
-    const recall = refBounds.length > 0 ? matchedBounds / refBounds.length : 0;
-    const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
-    return {
-      toleranceMs: tolMs,
-      precision: Number(precision.toFixed(4)),
-      recall: Number(recall.toFixed(4)),
-      f1: Number(f1.toFixed(4)),
-      matchedBoundaries: matchedBounds,
-    };
-  });
-
-  const round2 = (v: number | null): number | null => (v === null ? null : Number(v.toFixed(2)));
-
   return {
-    clipId: params.clipId,
-    track: params.track,
-    provenance: params.provenance,
-    refWordCount: params.refWords.length,
-    hypWordCount: params.hypWords.length,
-    matchedWordCount: matchedMap.size,
-    substitutions,
-    deletions,
-    insertions,
-    unalignedHypWordCount: params.unalignedHypWordCount ?? 0,
-    overlapCount,
-    nonMonotonicCount,
-    invalidIntervalCount,
-    onsetMaeMs: round2(computeMean(startErrorsMs)),
-    offsetMaeMs: round2(computeMean(endErrorsMs)),
-    boundaryMaeMs: round2(computeMean(allBoundaryErrorsMs)),
-    boundaryMedianAbsErrorMs: round2(computePercentile(allBoundaryErrorsMs, 50)),
-    boundaryP90AbsErrorMs: round2(computePercentile(allBoundaryErrorsMs, 90)),
-    boundaryP95AbsErrorMs: round2(computePercentile(allBoundaryErrorsMs, 95)),
-    meanWordIoU: computeMean(ious) === null ? null : Number(computeMean(ious)!.toFixed(4)),
-    toleranceMetrics,
+    valid: errors.length === 0,
+    wordCount: words.length,
+    errors,
+    warnings,
   };
 }
 
-export interface CorpusClipEvaluationInput {
-  readonly clipId: string;
-  readonly refWords: readonly EvalWordInterval[];
-  readonly hypWords: readonly EvalWordInterval[];
-  readonly unalignedHypWordCount?: number;
-  readonly audioDurationSec: number;
-  readonly annotatorId?: string;
-  readonly isUnverifiedMachineDraft?: boolean;
-}
+const ARABIC_VARIANT_CHAR_RE = /[\u064A\u0649\u0643\u06C0\u0629\u0640]/;
+const PURE_PUNCTUATION_WORD_RE = /^[.,!?;:،؛؟«»()\[\]{}"'…—–\-/]+$/;
 
 /**
- * Aggregates FA-Bench evaluation across a corpus while refusing to report
- * `HUMAN_VERIFIED_GOLD` as `MEASURED` unless verified human annotations are supplied.
+ * Performs the complete 12-point human annotation audit prior to Gold approval:
+ * bounds, chronological monotonicity, overlap, out-of-bounds, missing/extra words
+ * vs transcript, Persian/Arabic character variants, punctuation, numeric tokens,
+ * silence/pauses, and overall completeness.
  */
-export function evaluateCorpusFaBench(params: {
-  readonly clips: readonly CorpusClipEvaluationInput[];
-  readonly track: FaBenchTrackMode;
-  readonly provenance: EvaluationProvenanceSource;
-  readonly tolerancesMs?: readonly number[];
-}): CorpusFaBenchSummary {
-  const tolerances = params.tolerancesMs ?? PREDEFINED_FA_TOLERANCES_MS;
+export function auditHumanAnnotationAgainstTranscript(params: {
+  readonly words: readonly AlignmentReferenceWord[];
+  readonly transcriptText: string;
+  readonly audioDurationSec?: number;
+  readonly speechRegions?: readonly AcousticSpeechRegion[];
+}): HumanAnnotationAuditReport {
+  const { words, transcriptText, audioDurationSec, speechRegions } = params;
+  const boundaryValidation = validateGoldWordAnnotations(words, audioDurationSec);
+  const prep = preparePersianTextForAlignment(transcriptText ?? '');
 
-  if (params.provenance === 'HUMAN_VERIFIED_GOLD') {
-    const validGoldClips = params.clips.filter(
-      (c) => Boolean(c.annotatorId?.trim()) && !c.isUnverifiedMachineDraft,
-    );
-    if (validGoldClips.length === 0) {
-      return {
-        schemaVersion: '1.0.0',
-        generatedAtUtc: new Date().toISOString(),
-        track: params.track,
-        provenance: params.provenance,
-        humanGoldClipCount: 0,
-        evaluatedClipCount: 0,
-        goldBenchmarkStatus: 'NOT_MEASURED',
-        blockReason: 'PERSIAN_WORD_ALIGNMENT_GOLD_MISSING_OR_UNVERIFIED',
-        totalRefWords: 0,
-        totalHypWords: 0,
-        totalMatchedWords: 0,
-        coverageRatio: 0,
-        onsetMaeMs: null,
-        offsetMaeMs: null,
-        boundaryMaeMs: null,
-        boundaryMedianAbsErrorMs: null,
-        boundaryP90AbsErrorMs: null,
-        boundaryP95AbsErrorMs: null,
-        meanWordIoU: null,
-        toleranceMetrics: [],
-        gateCheck50msMedianAnd150msP95: false,
-        utterances: [],
-      };
+  const overlaps: HumanAnnotationOverlapPair[] = [];
+  const outOfBoundsIndices: number[] = [];
+  const arabicVariantWarnings: string[] = [];
+  const punctuationTokensInAnnotation: string[] = [];
+  const numericTokensRequiringExpansion: string[] = [];
+  const pauseGaps: HumanAnnotationPauseGap[] = [];
+
+  const durLimit =
+    typeof audioDurationSec === 'number' && Number.isFinite(audioDurationSec) && audioDurationSec > 0
+      ? audioDurationSec + 0.05
+      : Infinity;
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const clean = w.word.trim();
+    if (clean && PURE_PUNCTUATION_WORD_RE.test(clean)) {
+      punctuationTokensInAnnotation.push(clean);
+    }
+    if (clean && ARABIC_VARIANT_CHAR_RE.test(clean)) {
+      arabicVariantWarnings.push(`Word[${i}] "${clean}" contains Arabic variant characters (ي/ك/ة/ۀ/ـ).`);
+    }
+    if (clean && /^[\d۰-۹٠-٩]+(?:[./٫٬,][\d۰-۹٠-٩]+)*$/.test(clean)) {
+      numericTokensRequiringExpansion.push(clean);
+    }
+    if (Number.isFinite(w.endSec) && w.endSec > durLimit) {
+      outOfBoundsIndices.push(i);
+    }
+    if (i > 0) {
+      const prev = words[i - 1];
+      if (Number.isFinite(prev.endSec) && Number.isFinite(w.startSec)) {
+        if (w.startSec < prev.endSec - 1e-4) {
+          overlaps.push({
+            prevIndex: i - 1,
+            nextIndex: i,
+            prevWord: prev.word,
+            nextWord: w.word,
+            overlapMs: Number(((prev.endSec - w.startSec) * 1000).toFixed(2)),
+          });
+        } else if (w.startSec - prev.endSec >= 0.08) {
+          pauseGaps.push({
+            afterWordIndex: i - 1,
+            startSec: prev.endSec,
+            endSec: w.startSec,
+            durationMs: Number(((w.startSec - prev.endSec) * 1000).toFixed(1)),
+          });
+        }
+      }
     }
   }
 
-  const utterances = params.clips.map((c) =>
-    evaluateUtteranceFaBench({
-      clipId: c.clipId,
-      refWords: c.refWords,
-      hypWords: c.hypWords,
-      unalignedHypWordCount: c.unalignedHypWordCount,
-      audioDurationSec: c.audioDurationSec,
-      track: params.track,
-      provenance: params.provenance,
-      tolerancesMs: tolerances,
-    }),
+  // Missing / extra comparison using monotonic multiset matching on normalized tokens
+  const transcriptNorms = prep.alignableTokens.map((t) => ({
+    surface: t.originalSurface,
+    norm: normalizeWordForMatching(t.originalSurface),
+  }));
+  const annNorms = words.map((w) => ({
+    surface: w.word,
+    norm: normalizeWordForMatching(w.word),
+  }));
+
+  const usedAnn = new Set<number>();
+  const missingWords: string[] = [];
+  let annCursor = 0;
+  for (const t of transcriptNorms) {
+    if (!t.norm) continue;
+    let foundIdx = -1;
+    for (let j = annCursor; j < annNorms.length; j++) {
+      if (!usedAnn.has(j) && annNorms[j].norm === t.norm) {
+        foundIdx = j;
+        break;
+      }
+    }
+    if (foundIdx < 0) {
+      for (let j = 0; j < annNorms.length; j++) {
+        if (!usedAnn.has(j) && annNorms[j].norm === t.norm) {
+          foundIdx = j;
+          break;
+        }
+      }
+    }
+    if (foundIdx >= 0) {
+      usedAnn.add(foundIdx);
+      annCursor = Math.max(annCursor, foundIdx + 1);
+    } else {
+      missingWords.push(t.surface);
+    }
+  }
+
+  const extraWords: string[] = [];
+  for (let j = 0; j < annNorms.length; j++) {
+    if (!usedAnn.has(j) && annNorms[j].norm) {
+      extraWords.push(annNorms[j].surface);
+    }
+  }
+
+  let uncoveredSpeechRegionsCount = 0;
+  if (speechRegions && speechRegions.length > 0) {
+    for (const reg of speechRegions) {
+      const covered = words.some(
+        (w) => w.endSec > reg.startSec + 0.02 && w.startSec < reg.endSec - 0.02,
+      );
+      if (!covered) uncoveredSpeechRegionsCount += 1;
+    }
+  }
+
+  const totalRef = Math.max(1, transcriptNorms.filter((t) => t.norm.length > 0).length);
+  const matchedCount = transcriptNorms.filter((t) => t.norm.length > 0).length - missingWords.length;
+  const completenessRatio =
+    transcriptNorms.length === 0
+      ? words.length > 0
+        ? 1
+        : 0
+      : Number((Math.max(0, matchedCount) / totalRef).toFixed(4));
+
+  const validBoundaries = boundaryValidation.valid && overlaps.length === 0 && outOfBoundsIndices.length === 0;
+  const readyForGoldApproval =
+    validBoundaries &&
+    missingWords.length === 0 &&
+    extraWords.length === 0 &&
+    punctuationTokensInAnnotation.length === 0 &&
+    uncoveredSpeechRegionsCount === 0;
+
+  return {
+    validBoundaries,
+    readyForGoldApproval,
+    completenessRatio,
+    annotatedWordCount: words.length,
+    transcriptAlignableWordCount: prep.alignableTokens.length,
+    missingWords,
+    extraWords,
+    overlaps,
+    outOfBoundsIndices,
+    arabicVariantWarnings,
+    punctuationTokensInAnnotation,
+    numericTokensRequiringExpansion,
+    pauseGaps,
+    uncoveredSpeechRegionsCount,
+    boundaryValidation,
+  };
+}
+
+function dedupBoundaries(
+  items: readonly { readonly startSec: number; readonly endSec: number }[],
+): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const item of items) {
+    const kStart = Math.round(item.startSec * 1_000_000);
+    const kEnd = Math.round(item.endSec * 1_000_000);
+    if (!seen.has(kStart)) {
+      seen.add(kStart);
+      out.push(item.startSec);
+    }
+    if (!seen.has(kEnd)) {
+      seen.add(kEnd);
+      out.push(item.endSec);
+    }
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/**
+ * Computes full HAMTA evaluation report (Metrics + Tolerance F1 + IoU + Failure Modes).
+ */
+export function evaluateHamtaComprehensive(params: {
+  readonly result: AlignmentResult;
+  readonly referenceWords: readonly AlignmentReferenceWord[];
+  readonly datasetLabel: string;
+  readonly evaluationSource: AlignmentEvaluationMetrics['evaluationSource'];
+  readonly tolerancesMs?: readonly number[];
+}): ComprehensiveAlignmentEvalReport {
+  const { result, referenceWords, datasetLabel, evaluationSource } = params;
+  const tolerances = params.tolerancesMs ?? BENCHMARK_TOLERANCES_MS;
+
+  const baseMetrics = evaluateAlignmentAgainstReference(
+    result,
+    referenceWords,
+    datasetLabel,
+    evaluationSource,
   );
 
-  const totalRefWords = utterances.reduce((a, u) => a + u.refWordCount, 0);
-  const totalHypWords = utterances.reduce((a, u) => a + u.hypWordCount, 0);
-  const totalMatchedWords = utterances.reduce((a, u) => a + u.matchedWordCount, 0);
-  const coverageRatio =
-    totalRefWords > 0 ? Number((totalMatchedWords / totalRefWords).toFixed(4)) : 0;
+  const alignedHyp = result.words.filter((w) => w.status === 'ALIGNED' && w.acousticRange !== null);
+  const hypIntervals = alignedHyp.map((w) => ({
+    startSec: w.acousticRange!.startSec,
+    endSec: w.acousticRange!.endSec,
+    word: w.originalSurface,
+  }));
 
-  const onsetVals = utterances.map((u) => u.onsetMaeMs).filter((v): v is number => v !== null);
-  const offsetVals = utterances.map((u) => u.offsetMaeMs).filter((v): v is number => v !== null);
-  const boundVals = utterances.map((u) => u.boundaryMaeMs).filter((v): v is number => v !== null);
-  const medVals = utterances
-    .map((u) => u.boundaryMedianAbsErrorMs)
-    .filter((v): v is number => v !== null);
-  const p90Vals = utterances
-    .map((u) => u.boundaryP90AbsErrorMs)
-    .filter((v): v is number => v !== null);
-  const p95Vals = utterances
-    .map((u) => u.boundaryP95AbsErrorMs)
-    .filter((v): v is number => v !== null);
-  const iouVals = utterances.map((u) => u.meanWordIoU).filter((v): v is number => v !== null);
+  // Sequential matching for IoU, per-word boundary details & repeated word preservation
+  let refIdxCursor = 0;
+  const matchedPairIndices: [number, number][] = [];
+  const matchedWordErrors: MatchedWordErrorDetail[] = [];
+  const ious: number[] = [];
 
-  const tolAgg: ToleranceMetrics[] = tolerances.map((tolMs, idx) => {
-    const slice = utterances.map((u) => u.toleranceMetrics[idx]).filter(Boolean);
-    const p = computeMean(slice.map((s) => s.precision)) ?? 0;
-    const r = computeMean(slice.map((s) => s.recall)) ?? 0;
-    const f1 = p + r > 0 ? (2 * p * r) / (p + r) : 0;
+  for (let hIdx = 0; hIdx < hypIntervals.length; hIdx++) {
+    const hypNorm = normalizeWordForMatching(hypIntervals[hIdx].word);
+    const alignedHypObj = alignedHyp[hIdx];
+    for (let rIdx = refIdxCursor; rIdx < referenceWords.length; rIdx++) {
+      if (normalizeWordForMatching(referenceWords[rIdx].word) === hypNorm) {
+        const rw = referenceWords[rIdx];
+        const hw = hypIntervals[hIdx];
+        const inter = Math.max(0, Math.min(rw.endSec, hw.endSec) - Math.max(rw.startSec, hw.startSec));
+        const union = Math.max(rw.endSec, hw.endSec) - Math.min(rw.startSec, hw.startSec);
+        const iou = union > 0 ? Number((inter / union).toFixed(4)) : 0;
+        ious.push(iou);
+        matchedPairIndices.push([rIdx, hIdx]);
+
+        const onsetErrMs = Number((Math.abs(hw.startSec - rw.startSec) * 1000).toFixed(3));
+        const offsetErrMs = Number((Math.abs(hw.endSec - rw.endSec) * 1000).toFixed(3));
+        const boundMaeMs = Number(((onsetErrMs + offsetErrMs) / 2).toFixed(3));
+        const refDurMs = (rw.endSec - rw.startSec) * 1000;
+        const hypDurMs = (hw.endSec - hw.startSec) * 1000;
+        const durErrMs = Number(Math.abs(hypDurMs - refDurMs).toFixed(3));
+
+        const tags: LinguisticErrorTag[] = [];
+        if (hypNorm.length <= 3) tags.push('SHORT_WORD');
+        if (hypNorm.length >= 7) tags.push('LONG_WORD');
+        if (refDurMs > 0 && refDurMs < 220) tags.push('FAST_WORD');
+        if (refDurMs > 650) tags.push('SLOW_WORD');
+        if (rw.word.includes('\u200C') || alignedHypObj?.tokenKind === 'PERSIAN_COMPOUND_ZWNJ') {
+          tags.push('ZWNJ_COMPOUND');
+        }
+        if (
+          alignedHypObj?.tokenKind === 'NUMERIC_LITERAL' ||
+          /[\d۰-۹٠-٩]/.test(rw.word)
+        ) {
+          tags.push('NUMERIC_TOKEN');
+        }
+        if ((alignedHypObj?.oovCharacters?.length ?? 0) > 0) {
+          tags.push('OOV_OR_UNALIGNED');
+        }
+        const prevRef = rIdx > 0 ? referenceWords[rIdx - 1] : null;
+        const nextRef = rIdx + 1 < referenceWords.length ? referenceWords[rIdx + 1] : null;
+        const prevGapMs = prevRef ? (rw.startSec - prevRef.endSec) * 1000 : Infinity;
+        const nextGapMs = nextRef ? (nextRef.startSec - rw.endSec) * 1000 : Infinity;
+        if ((prevRef && prevGapMs >= 150) || (nextRef && nextGapMs >= 150)) {
+          tags.push('INTERNAL_PAUSE_ADJACENT');
+        }
+        if ((prevRef && prevGapMs <= 25) || (nextRef && nextGapMs <= 25)) {
+          tags.push('CONTINUOUS_SPEECH');
+        }
+
+        matchedWordErrors.push({
+          word: rw.word,
+          normalizedWord: hypNorm,
+          refStartSec: rw.startSec,
+          refEndSec: rw.endSec,
+          hypStartSec: hw.startSec,
+          hypEndSec: hw.endSec,
+          onsetErrorMs: onsetErrMs,
+          offsetErrorMs: offsetErrMs,
+          boundaryMaeMs: boundMaeMs,
+          durationErrorMs: durErrMs,
+          iou,
+          tags,
+        });
+
+        refIdxCursor = rIdx + 1;
+        break;
+      }
+    }
+  }
+
+  let repeatedPairsRef = 0;
+  let repeatedPairsPreserved = 0;
+  const matchedMap = new Map<number, number>(matchedPairIndices);
+  for (let i = 1; i < referenceWords.length; i++) {
+    const a = normalizeWordForMatching(referenceWords[i - 1].word);
+    const b = normalizeWordForMatching(referenceWords[i].word);
+    if (a && a === b) {
+      repeatedPairsRef += 1;
+      const hPrev = matchedMap.get(i - 1);
+      const hCur = matchedMap.get(i);
+      if (hPrev !== undefined && hCur !== undefined && hCur !== hPrev) {
+        repeatedPairsPreserved += 1;
+      }
+    }
+  }
+
+  // Strict 1-to-1 greedy boundary matching across deduplicated boundaries
+  const refBounds = dedupBoundaries(referenceWords);
+  const hypBounds = dedupBoundaries(hypIntervals);
+  const boundaryPairs: { distMs: number; rIdx: number; hIdx: number }[] = [];
+  for (let r = 0; r < refBounds.length; r++) {
+    for (let h = 0; h < hypBounds.length; h++) {
+      boundaryPairs.push({
+        distMs: Math.abs(refBounds[r] - hypBounds[h]) * 1000,
+        rIdx: r,
+        hIdx: h,
+      });
+    }
+  }
+  boundaryPairs.sort((a, b) => a.distMs - b.distMs);
+
+  const usedR = new Set<number>();
+  const usedH = new Set<number>();
+  const greedyMatchedDistsMs: number[] = [];
+  for (const pair of boundaryPairs) {
+    if (usedR.has(pair.rIdx) || usedH.has(pair.hIdx)) continue;
+    usedR.add(pair.rIdx);
+    usedH.add(pair.hIdx);
+    greedyMatchedDistsMs.push(pair.distMs);
+  }
+
+  const allBoundaryErrs = matchedWordErrors.flatMap((m) => [m.onsetErrorMs, m.offsetErrorMs]);
+  const boundaryDistribution: BoundaryDistributionBucket[] = [
+    { label: '0-20ms', minMs: 0, maxMs: 20, count: allBoundaryErrs.filter((v) => v <= 20).length },
+    { label: '20-50ms', minMs: 20, maxMs: 50, count: allBoundaryErrs.filter((v) => v > 20 && v <= 50).length },
+    { label: '50-100ms', minMs: 50, maxMs: 100, count: allBoundaryErrs.filter((v) => v > 50 && v <= 100).length },
+    { label: '100-150ms', minMs: 100, maxMs: 150, count: allBoundaryErrs.filter((v) => v > 100 && v <= 150).length },
+    { label: '>150ms', minMs: 150, maxMs: null, count: allBoundaryErrs.filter((v) => v > 150).length },
+  ];
+
+  const toleranceBreakdown: TolerancePrecisionRecallF1[] = tolerances.map((tol) => {
+    const hits = greedyMatchedDistsMs.filter((d) => d <= tol + 1e-6).length;
+    const prec = hypBounds.length > 0 ? hits / hypBounds.length : 0;
+    const rec = refBounds.length > 0 ? hits / refBounds.length : 0;
+    const f1 = prec + rec > 0 ? (2 * prec * rec) / (prec + rec) : 0;
     return {
-      toleranceMs: tolMs,
-      precision: Number(p.toFixed(4)),
-      recall: Number(r.toFixed(4)),
+      toleranceMs: tol,
+      hits,
+      refBoundaryCount: refBounds.length,
+      hypBoundaryCount: hypBounds.length,
+      precision: Number(prec.toFixed(4)),
+      recall: Number(rec.toFixed(4)),
       f1: Number(f1.toFixed(4)),
-      matchedBoundaries: slice.reduce((acc, s) => acc + s.matchedBoundaries, 0),
     };
   });
 
-  const round2 = (v: number | null): number | null => (v === null ? null : Number(v.toFixed(2)));
-  const aggMedian = round2(computeMean(medVals));
-  const aggP95 = round2(computeMean(p95Vals));
-  const gatePassed =
-    aggMedian !== null && aggP95 !== null && aggMedian <= 50 && aggP95 <= 150 && coverageRatio >= 0.8;
+  // Failure classification
+  const failures: AlignmentFailureCategory[] = [];
+  if (!result.invariantCheck.passed || baseMetrics.overlapCount > 0 || baseMetrics.outOfOrderCount > 0) {
+    failures.push('STRUCTURAL_INVARIANT_ERROR');
+  }
+  if (result.backendMode === 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE') {
+    failures.push('SILENCE_NO_SPEECH');
+  } else if (result.mismatchSuspected) {
+    failures.push('TRANSCRIPT_MISMATCH');
+  }
+  if (result.effectiveGranularity === 'SEGMENT_LEVEL') {
+    failures.push('SEGMENT_ONLY_NO_CTC');
+  }
+  if (result.coverage.ambiguousWordCount > 0) {
+    failures.push('NUMERIC_AMBIGUOUS');
+  }
+  if (
+    result.effectiveGranularity === 'WORD_LEVEL' &&
+    result.coverage.unalignedWordCount > result.coverage.ambiguousWordCount
+  ) {
+    failures.push('OOV_OR_UNALIGNED_WORDS');
+  }
+  if (baseMetrics.boundaryMaeMs !== null && baseMetrics.boundaryMaeMs > 100) {
+    failures.push('BOUNDARY_DRIFT_HIGH');
+  }
+  if (failures.length === 0) failures.push('NONE');
+
+  const matchedRefIndices = new Set(matchedPairIndices.map(([r]) => r));
+  const matchedHypIndices = new Set(matchedPairIndices.map(([, h]) => h));
+
+  const omittedWords: string[] = [];
+  for (let r = 0; r < referenceWords.length; r++) {
+    if (!matchedRefIndices.has(r)) {
+      omittedWords.push(referenceWords[r].word);
+    }
+  }
+
+  const insertedWords: string[] = [];
+  const mismatchedWords: MismatchedWordDetail[] = [];
+  for (let h = 0; h < hypIntervals.length; h++) {
+    if (!matchedHypIndices.has(h)) {
+      const actualWord = hypIntervals[h].word;
+      insertedWords.push(actualWord);
+      mismatchedWords.push({
+        expectedWord: omittedWords[mismatchedWords.length] ?? null,
+        actualWord,
+        reason: omittedWords.length > mismatchedWords.length ? 'SUBSTITUTED_WORD' : 'UNMATCHED_HYPOTHESIS_WORD',
+      });
+    }
+  }
+  if (result.effectiveGranularity === 'WORD_LEVEL' || result.effectiveGranularity === 'TOKEN_LEVEL') {
+    for (const w of result.words) {
+      if (w.status === 'UNALIGNED' || w.status === 'TRANSCRIPT_MISMATCH_SUSPECTED') {
+        mismatchedWords.push({
+          expectedWord: w.originalSurface,
+          actualWord: w.originalSurface,
+          reason: 'UNALIGNED_WORD_LEVEL',
+        });
+      }
+    }
+  }
+
+  const ambiguousWords: AmbiguousWordReportItem[] = [];
+  for (const rw of referenceWords) {
+    if (rw.ambiguous) {
+      ambiguousWords.push({
+        word: rw.word,
+        startSec: rw.startSec,
+        endSec: rw.endSec,
+        origin: 'HUMAN_GOLD_FLAGGED',
+        note: rw.ambiguityNote,
+      });
+    }
+  }
+  for (const w of result.words) {
+    if (w.status === 'AMBIGUOUS') {
+      ambiguousWords.push({
+        word: w.originalSurface,
+        startSec: w.acousticRange?.startSec ?? null,
+        endSec: w.acousticRange?.endSec ?? null,
+        origin: 'ENGINE_NUMERIC_UNEXPANDED',
+        note: w.timingReliabilityReason,
+      });
+    }
+  }
+
+  // Separate utterance segment-level anchor evaluation against Gold speech span (never mixed into word MAE)
+  const timedSegments = result.segments.filter((s) => s.acousticRange !== null);
+  let segmentAnchorEval: SegmentAnchorEvaluation | null = null;
+  if (referenceWords.length > 0) {
+    const refSpanStart = Math.min(...referenceWords.map((rw) => rw.startSec));
+    const refSpanEnd = Math.max(...referenceWords.map((rw) => rw.endSec));
+    const refTotalWordDur = referenceWords.reduce(
+      (sum, rw) => sum + Math.max(0, rw.endSec - rw.startSec),
+      0,
+    );
+    let coveredWordDur = 0;
+    if (timedSegments.length > 0 && refTotalWordDur > 0) {
+      for (const rw of referenceWords) {
+        for (const seg of timedSegments) {
+          const ov = Math.max(
+            0,
+            Math.min(rw.endSec, seg.acousticRange!.endSec) -
+              Math.max(rw.startSec, seg.acousticRange!.startSec),
+          );
+          coveredWordDur += ov;
+        }
+      }
+    }
+    segmentAnchorEval = {
+      vadSegmentCount: timedSegments.length,
+      referenceSpanSec: { startSec: refSpanStart, endSec: refSpanEnd },
+      firstSegmentOnsetErrorMs:
+        timedSegments.length > 0
+          ? Number(
+              (Math.abs(timedSegments[0].acousticRange!.startSec - refSpanStart) * 1000).toFixed(2),
+            )
+          : null,
+      lastSegmentOffsetErrorMs:
+        timedSegments.length > 0
+          ? Number(
+              (
+                Math.abs(
+                  timedSegments[timedSegments.length - 1].acousticRange!.endSec - refSpanEnd,
+                ) * 1000
+              ).toFixed(2),
+            )
+          : null,
+      speechSpanCoverageRatio:
+        refTotalWordDur > 0
+          ? Number(Math.min(1, coveredWordDur / refTotalWordDur).toFixed(4))
+          : null,
+    };
+  }
+
+  const meanWordIou =
+    ious.length > 0
+      ? Number((ious.reduce((a, b) => a + b, 0) / ious.length).toFixed(4))
+      : null;
+  const missingWordRate =
+    referenceWords.length > 0
+      ? Number(((referenceWords.length - matchedPairIndices.length) / referenceWords.length).toFixed(4))
+      : 0;
 
   return {
-    schemaVersion: '1.0.0',
-    generatedAtUtc: new Date().toISOString(),
-    track: params.track,
-    provenance: params.provenance,
-    humanGoldClipCount: params.provenance === 'HUMAN_VERIFIED_GOLD' ? utterances.length : 0,
-    evaluatedClipCount: utterances.length,
-    goldBenchmarkStatus: params.provenance === 'HUMAN_VERIFIED_GOLD' ? 'MEASURED' : 'NOT_MEASURED',
-    blockReason:
-      params.provenance === 'HUMAN_VERIFIED_GOLD'
-        ? null
-        : 'NO_HUMAN_VERIFIED_GOLD_CORPUS_SUPPLIED',
-    totalRefWords,
-    totalHypWords,
-    totalMatchedWords,
-    coverageRatio,
-    onsetMaeMs: round2(computeMean(onsetVals)),
-    offsetMaeMs: round2(computeMean(offsetVals)),
-    boundaryMaeMs: round2(computeMean(boundVals)),
-    boundaryMedianAbsErrorMs: aggMedian,
-    boundaryP90AbsErrorMs: round2(computeMean(p90Vals)),
-    boundaryP95AbsErrorMs: aggP95,
-    meanWordIoU: computeMean(iouVals) === null ? null : Number(computeMean(iouVals)!.toFixed(4)),
-    toleranceMetrics: tolAgg,
-    gateCheck50msMedianAnd150msP95: gatePassed,
-    utterances,
+    datasetLabel,
+    evaluationSource,
+    goldVerified:
+      evaluationSource === 'HUMAN_ANNOTATED_GOLD_CORPUS' ||
+      evaluationSource === 'EXTERNAL_GOLD_TEXTGRID',
+    metrics: baseMetrics,
+    meanWordIou,
+    missingWordRate,
+    omittedWords,
+    insertedWords,
+    mismatchedWords,
+    ambiguousWords,
+    segmentAnchorEval,
+    toleranceBreakdown,
+    failureCategories: failures,
+    repeatedPairsRef,
+    repeatedPairsPreserved,
+    matchedWordErrors,
+    boundaryDistribution,
+  };
+}
+
+/**
+ * Compares multiple alignment requests/strategies (e.g., CTC Viterbi vs. Transducer Lattice vs. VAD Segment)
+ * on the same reference words without altering engine honesty invariants.
+ */
+export function compareHamtaStrategies(params: {
+  readonly engine?: HamtaAlignmentEngine;
+  readonly strategies: readonly {
+    readonly strategyId: string;
+    readonly request: AlignmentRequestInput;
+  }[];
+  readonly referenceWords: readonly AlignmentReferenceWord[];
+  readonly datasetLabel: string;
+  readonly evaluationSource: AlignmentEvaluationMetrics['evaluationSource'];
+}): StrategyComparisonEntry[] {
+  const engine = params.engine ?? new HamtaAlignmentEngine();
+  return params.strategies.map(({ strategyId, request }) => {
+    const res = engine.submitAlignment(request);
+    const report = evaluateHamtaComprehensive({
+      result: res,
+      referenceWords: params.referenceWords,
+      datasetLabel: params.datasetLabel,
+      evaluationSource: params.evaluationSource,
+    });
+    return {
+      strategyId,
+      backendMode: res.backendMode,
+      effectiveGranularity: res.effectiveGranularity,
+      report,
+      latencyMs: res.latencyMs,
+    };
+  });
+}
+
+export function inspectGoldCorpusStatus(
+  goldItemsCount: number,
+): GoldCorpusHonestStatus {
+  if (goldItemsCount <= 0) {
+    return {
+      status: 'NOT_MEASURED_NO_GOLD_CORPUS_ON_DISK',
+      itemCount: 0,
+      message:
+        'No human-annotated Persian forced-alignment TextGrid gold corpus is bundled on disk; real-world Persian word-boundary MAE remains NOT_MEASURED.',
+    };
+  }
+  return {
+    status: 'GOLD_CORPUS_PRESENT',
+    itemCount: goldItemsCount,
+    message: `${goldItemsCount} verified gold annotation item(s) loaded.`,
   };
 }

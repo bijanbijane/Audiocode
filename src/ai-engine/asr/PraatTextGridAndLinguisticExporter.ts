@@ -169,18 +169,36 @@ export class PraatTextGridAndLinguisticExporter {
   public static exportToNistCtm(
     utteranceId: string,
     tokens: TimedPersianToken[],
-    channelNumber: number = 1
+    channelNumber: number = 1,
+    options?: { readonly requireAcousticWordAlignment?: boolean },
   ): string {
-    return tokens
+    const filteredTokens = options?.requireAcousticWordAlignment
+      ? tokens.filter(
+          (t) =>
+            t.timingValid !== false &&
+            t.alignmentPrecision !== 'missing' &&
+            t.alignmentPrecision !== 'segment_only' &&
+            t.alignmentPrecision !== 'distributed_segment' &&
+            t.range.end > t.range.start,
+        )
+      : tokens;
+
+    if (options?.requireAcousticWordAlignment && filteredTokens.length === 0) {
+      throw new Error('NIST_CTM_REQUIRES_ACOUSTIC_WORD_ALIGNMENT');
+    }
+
+    return filteredTokens
       .map((tok) => {
         const startSec = TimeMath.flicksToSeconds(tok.range.start);
         const durSec = Math.max(
           0.01,
           TimeMath.flicksToSeconds(tok.range.end - tok.range.start)
         );
+        const safeWord = (tok.normalizedText || tok.displayText).trim().replace(/\s+/g, '_') || '<unk>';
+        const conf = Number.isFinite(tok.confidence) ? tok.confidence.toFixed(3) : '0.000';
         return `${utteranceId} ${channelNumber} ${startSec.toFixed(3)} ${durSec.toFixed(
           3
-        )} ${tok.normalizedText} ${tok.confidence.toFixed(3)}`;
+        )} ${safeWord} ${conf}`;
       })
       .join('\n');
   }

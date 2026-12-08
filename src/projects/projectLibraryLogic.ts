@@ -28,10 +28,21 @@ export interface ProjectMarkerRecord {
   createdAtMs: number;
 }
 
+export interface HamtaProjectMetadataRecord {
+  lastBackendMode?: string;
+  lastEffectiveGranularity?: string;
+  lastTimingClass?: string;
+  modelId?: string;
+  modelRevision?: string;
+  pendingRealignmentTokenIds?: string[];
+  updatedAtMs?: number;
+}
+
 export interface ProjectPreferencesRecord {
   zoomLevel?: number;
   selectedTrackId?: string | null;
   markers?: ProjectMarkerRecord[];
+  hamtaMetadata?: HamtaProjectMetadataRecord;
 }
 
 export interface PersistedProjectSummary {

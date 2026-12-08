@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   Edit3,
   Gauge,
+  GitMerge,
   Maximize2,
   Play,
+  Plus,
   RotateCcw,
   Scissors,
   ShieldAlert,
+  Split,
   Trash2,
   VolumeX,
   X,
@@ -63,6 +66,9 @@ export interface UnifiedSelectionActionBarProps {
     selectedTokenIds: string[],
     tempoRatio: number,
   ) => boolean | void;
+  onSplitToken?: (tokenId: string, splitParts?: readonly [string, string]) => void;
+  onMergeSelectedTokens?: (tokenIds: readonly string[], useZwnjJoin?: boolean) => void;
+  onInsertTokenAfter?: (afterTokenId: string | null, text: string) => void;
   onClearSelection: () => void;
 }
 
@@ -90,9 +96,14 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
   onRestoreWord,
   onRedactSelectedWords,
   onWsolaTimeStretchSelectedWords,
+  onSplitToken,
+  onMergeSelectedTokens,
+  onInsertTokenAfter,
   onClearSelection,
 }) => {
   const [draftWordText, setDraftWordText] = useState('');
+  const [insertDraftOpen, setInsertDraftOpen] = useState(false);
+  const [insertDraftText, setInsertDraftText] = useState('');
 
   useEffect(() => {
     if (!editingTokenId) {
@@ -104,6 +115,11 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
       setDraftWordText(tok.displayText);
     }
   }, [editingTokenId, tokens]);
+
+  useEffect(() => {
+    setInsertDraftOpen(false);
+    setInsertDraftText('');
+  }, [selectedTokenIds]);
 
   const wordSpan = resolveSelectionAudioRange(tokens, selectedTokenIds, totalDurationSec);
   const multiWordCutSpec = computeMultiWordCutRange(tokens, selectedTokenIds);
@@ -272,6 +288,66 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
             </button>
           )}
 
+          {barModel.kind === 'words' && barModel.canEditSingleWord && onSplitToken && (
+            <button
+              type="button"
+              data-testid="btn-split-word-token"
+              onClick={() => {
+                const tok = tokens.find((t) => t.id === selectedTokenIds[0]);
+                if (tok && (tok.displayText ?? tok.originalText).trim().length >= 2) {
+                  onSplitToken(tok.id);
+                  onClearSelection();
+                }
+              }}
+              title={
+                isFa
+                  ? 'تقسیم این واژه به دو واژه مجزا و علامت‌گذاری برای هم‌ترازی همتا'
+                  : 'Split this token into two words and mark for HAMTA re-alignment'
+              }
+              className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px] whitespace-nowrap"
+            >
+              <Split className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
+              <span>{isFa ? 'تقسیم واژه' : 'Split'}</span>
+            </button>
+          )}
+
+          {barModel.kind === 'words' && selectedTokenIds.length >= 2 && onMergeSelectedTokens && (
+            <button
+              type="button"
+              data-testid="btn-merge-word-tokens"
+              onClick={() => {
+                onMergeSelectedTokens(selectedTokenIds, false);
+                onClearSelection();
+              }}
+              title={
+                isFa
+                  ? 'ادغام واژه‌های انتخاب‌شده و علامت‌گذاری برای هم‌ترازی همتا'
+                  : 'Merge selected words and mark for HAMTA re-alignment'
+              }
+              className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px] whitespace-nowrap"
+            >
+              <GitMerge className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
+              <span>{isFa ? 'ادغام واژه‌ها' : 'Merge'}</span>
+            </button>
+          )}
+
+          {barModel.kind === 'words' && barModel.canEditSingleWord && onInsertTokenAfter && (
+            <button
+              type="button"
+              data-testid="btn-insert-word-after"
+              onClick={() => setInsertDraftOpen((v) => !v)}
+              title={
+                isFa
+                  ? 'درج واژه جدید بعد از این واژه (نیازمند هم‌ترازی مجدد همتا)'
+                  : 'Insert new word after selection (marks for HAMTA re-alignment)'
+              }
+              className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px] whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3 text-[var(--avp-accent)]" aria-hidden="true" />
+              <span>{isFa ? 'درج واژه' : 'Insert Word'}</span>
+            </button>
+          )}
+
           {barModel.kind === 'words' && wordInteractionMode === 'EDIT' && onDeleteSelectedWords && (
             <button
               type="button"
@@ -397,6 +473,52 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
           <button
             type="button"
             onClick={onCancelSingleWordEdit}
+            className="avp-btn avp-btn-outline avp-btn-sm min-h-[44px] sm:min-h-[28px]"
+          >
+            {isFa ? 'انصراف' : 'Cancel'}
+          </button>
+        </form>
+      )}
+
+      {insertDraftOpen && onInsertTokenAfter && selectedTokenIds.length === 1 && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!insertDraftText.trim()) return;
+            onInsertTokenAfter(selectedTokenIds[0], insertDraftText.trim());
+            setInsertDraftOpen(false);
+            setInsertDraftText('');
+            onClearSelection();
+          }}
+          className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-[var(--avp-border)]"
+        >
+          <label
+            htmlFor="input-insert-word-text"
+            className="text-[11px] text-[var(--avp-text-secondary)] shrink-0"
+          >
+            {isFa ? 'درج واژه جدید پس از انتخاب:' : 'Insert word after selection:'}
+          </label>
+          <input
+            id="input-insert-word-text"
+            type="text"
+            autoFocus
+            data-testid="input-insert-word-text"
+            value={insertDraftText}
+            onChange={(e) => setInsertDraftText(e.target.value)}
+            dir="auto"
+            placeholder={isFa ? 'واژه فارسی...' : 'New word...'}
+            className="flex-1 min-w-[160px] max-w-xs px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-lg border border-[var(--avp-accent)] bg-[var(--avp-surface)] text-xs text-[var(--avp-text)]"
+          />
+          <button
+            type="submit"
+            data-testid="btn-confirm-insert-word"
+            className="avp-btn avp-btn-primary avp-btn-sm min-h-[44px] sm:min-h-[28px]"
+          >
+            {isFa ? 'افزودن به متن' : 'Insert'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setInsertDraftOpen(false)}
             className="avp-btn avp-btn-outline avp-btn-sm min-h-[44px] sm:min-h-[28px]"
           >
             {isFa ? 'انصراف' : 'Cancel'}

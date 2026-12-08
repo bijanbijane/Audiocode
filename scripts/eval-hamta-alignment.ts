@@ -1,22 +1,27 @@
-#!/usr/bin/env tsx
 /**
- * HAMTA Persian Alignment Evaluation CLI
- *
- * Inspects a gold annotation directory (6-tier Praat TextGrid pairs + manifest JSON)
- * and computes Track A / Track B FA-Bench metrics, or reports NOT_MEASURED honestly
- * when PERSIAN_WORD_ALIGNMENT_GOLD === 0.
+ * CLI Runner for HAMTA Alignment Evaluation Harness
  *
  * Usage:
- *   npx tsx scripts/eval-hamta-alignment.ts [--gold-dir <dir>] [--summary-json <path>]
+ *   npx tsx scripts/eval-hamta-alignment.ts
+ *   npx tsx scripts/eval-hamta-alignment.ts --ctc-json path/to/evidence.ctc.json --textgrid path/to/gold.TextGrid
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  evaluateCorpusFaBench,
+  buildControlledPersianCtcFixture,
+  buildControlledPersianPodcastAudio,
+} from '../src/shahab/ShahabSpeechPrepArtifacts.ts';
+import {
+  compareHamtaStrategies,
+  evaluateHamtaComprehensive,
+  extractWordsFromTextGrid,
+  HamtaAlignmentEngine,
+  inspectGoldCorpusStatus,
+  parseExternalCtcEvidenceJson,
   parsePraatTextGrid,
-  type CorpusClipEvaluationInput,
-} from '../src/hamta/HamtaEvaluationHarness.ts';
+  validateGoldWordAnnotations,
+} from '../src/hamta/index.ts';
 
 function readArg(flag: string): string | null {
   const idx = process.argv.indexOf(flag);
@@ -26,74 +31,94 @@ function readArg(flag: string): string | null {
   return null;
 }
 
-function main(): void {
-  const datasetSummaryPath =
-    readArg('--summary-json') ?? path.resolve('datasets/phase02/dataset_summary_v2.json');
-  const goldDir = readArg('--gold-dir');
+const textGridArg = readArg('--textgrid');
+const ctcJsonArg = readArg('--ctc-json');
 
-  let goldCountInManifest = 0;
-  if (fs.existsSync(datasetSummaryPath)) {
-    const raw = JSON.parse(fs.readFileSync(datasetSummaryPath, 'utf8')) as {
-      counts?: { by_stratum?: { PERSIAN_WORD_ALIGNMENT_GOLD?: number } };
-    };
-    goldCountInManifest = raw.counts?.by_stratum?.PERSIAN_WORD_ALIGNMENT_GOLD ?? 0;
+const engine = new HamtaAlignmentEngine();
+
+if (textGridArg && ctcJsonArg) {
+  const absTg = path.resolve(textGridArg);
+  const absJson = path.resolve(ctcJsonArg);
+  const tgDoc = parsePraatTextGrid(fs.readFileSync(absTg, 'utf-8'));
+  const goldWords = extractWordsFromTextGrid(tgDoc);
+  const validation = validateGoldWordAnnotations(goldWords, tgDoc.xmax > 0 ? tgDoc.xmax : undefined);
+  if (!validation.valid) {
+    console.error(JSON.stringify({ status: 'GOLD_VALIDATION_FAILED', errors: validation.errors }, null, 2));
+    process.exit(1);
   }
-
-  const clips: CorpusClipEvaluationInput[] = [];
-
-  if (goldDir && fs.existsSync(goldDir)) {
-    const files = fs.readdirSync(goldDir).filter((f) => f.endsWith('.ref.TextGrid'));
-    for (const refFile of files) {
-      const clipId = refFile.replace(/\.ref\.TextGrid$/, '');
-      const hypFile = path.join(goldDir, `${clipId}.hyp.TextGrid`);
-      const metaFile = path.join(goldDir, `${clipId}.meta.json`);
-      if (!fs.existsSync(hypFile) || !fs.existsSync(metaFile)) continue;
-
-      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as {
-        annotatorId?: string;
-        durationSec?: number;
-      };
-      const refGrid = parsePraatTextGrid(
-        fs.readFileSync(path.join(goldDir, refFile), 'utf8'),
-        meta.durationSec,
-      );
-      const hypGrid = parsePraatTextGrid(
-        fs.readFileSync(hypFile, 'utf8'),
-        meta.durationSec,
-      );
-
-      if (refGrid.schemaErrors.length > 0 || refGrid.isUnverifiedMachineDraft) {
-        continue;
-      }
-
-      clips.push({
-        clipId,
-        refWords: refGrid.wordIntervals,
-        hypWords: hypGrid.wordIntervals,
-        audioDurationSec: meta.durationSec ?? refGrid.xmax,
-        annotatorId: meta.annotatorId,
-        isUnverifiedMachineDraft: refGrid.isUnverifiedMachineDraft,
-      });
-    }
-  }
-
-  const report = evaluateCorpusFaBench({
-    clips,
-    track: 'TRACK_A_REFERENCE',
-    provenance: 'HUMAN_VERIFIED_GOLD',
+  const ctcEvidence = parseExternalCtcEvidenceJson(fs.readFileSync(absJson, 'utf-8'));
+  const totalSamples = Math.max(
+    16_000,
+    Math.round(ctcEvidence.logProbsPerFrame.length * ctcEvidence.frameStrideSec * 16_000),
+  );
+  const transcriptText = goldWords.map((w) => w.word).join(' ');
+  const res = engine.submitAlignment({
+    audioId: path.basename(absTg),
+    audioSamples: new Float32Array(totalSamples),
+    sampleRateHz: 16_000,
+    transcriptText,
+    transcriptRevisionId: 'cli_gold_eval',
+    transcriptLayer: 'INDEPENDENT_SCRIPT',
+    ctcEvidence,
+  });
+  const report = evaluateHamtaComprehensive({
+    result: res,
+    referenceWords: goldWords,
+    datasetLabel: path.basename(absTg),
+    evaluationSource: 'EXTERNAL_GOLD_TEXTGRID',
+  });
+  console.log(JSON.stringify({ goldStatus: inspectGoldCorpusStatus(1), report }, null, 2));
+} else {
+  const ctcFix = buildControlledPersianCtcFixture();
+  const podcastAudio = buildControlledPersianPodcastAudio(16_000);
+  const comparison = compareHamtaStrategies({
+    engine,
+    datasetLabel: 'controlled-persian-ctc-synthetic-fixture',
+    evaluationSource: 'SYNTHETIC_CONTROLLED_CTC_FIXTURE',
+    referenceWords: ctcFix.referenceWords,
+    strategies: [
+      {
+        strategyId: 'ctc-viterbi-logprobs',
+        request: {
+          audioId: 'eval-ctc-fix',
+          audioSamples: ctcFix.pcm,
+          sampleRateHz: ctcFix.sampleRateHz,
+          transcriptText: ctcFix.transcript,
+          transcriptRevisionId: 'eval_ctc_1',
+          transcriptLayer: 'VERBATIM',
+          ctcEvidence: {
+            logProbsPerFrame: ctcFix.logProbsPerFrame,
+            frameStrideSec: ctcFix.frameStrideSec,
+            blankId: ctcFix.blankId,
+            charToVocabId: ctcFix.charToVocabId,
+            modelId: 'controlled-ctc-viterbi-eval',
+            modelRevision: '1.0.0-synthetic',
+          },
+        },
+      },
+      {
+        strategyId: 'honest-vad-segment-fallback',
+        request: {
+          audioId: 'eval-vad-fix',
+          audioSamples: podcastAudio.pcm,
+          sampleRateHz: podcastAudio.sampleRateHz,
+          transcriptText: ctcFix.transcript,
+          transcriptRevisionId: 'eval_vad_1',
+          transcriptLayer: 'VERBATIM',
+        },
+      },
+    ],
   });
 
-  process.stdout.write(
+  console.log(
     JSON.stringify(
       {
-        datasetSummaryPath,
-        manifestPersianWordAlignmentGoldCount: goldCountInManifest,
-        ...report,
+        capabilities: engine.inspectAlignmentCapabilities(),
+        humanGoldStatus: inspectGoldCorpusStatus(0),
+        comparison,
       },
       null,
       2,
-    ) + '\n',
+    ),
   );
 }
-
-main();

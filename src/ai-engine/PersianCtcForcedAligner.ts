@@ -30,7 +30,9 @@ export interface ForcedAlignmentResult {
 
 const IGNORED_ALIGNMENT_CHARS = new Set([
   '\u200c', // ZWNJ (preserved in wordText, ignored for character acoustic state mapping)
+  '\u200b', // Zero-Width Space (often pasted from editors)
   '\u200d', // ZWJ
+  '\ufeff', // UTF-8 BOM / ZWNBSP
   '\u0640', // Tatweel / Kashida
   '\u200e',
   '\u200f',
@@ -59,10 +61,10 @@ function lookupVocabIdForPersianChar(
 
   // Reversible fallback mapping for Arabic variants -> Persian canonical letters
   let fallback: string | null = null;
-  if (ch === '\u064A' || ch === '\u0649') fallback = '\u06CC'; // ي / ى -> ی
-  else if (ch === '\u0643') fallback = '\u06A9'; // ك -> ک
+  if (ch === '\u064A' || ch === '\u0649' || ch === '\u06D2') fallback = '\u06CC'; // ي / ى / ے -> ی
+  else if (ch === '\u0643' || ch === '\u06AA') fallback = '\u06A9'; // ك / ک swash -> ک
   else if (ch === '\u0623' || ch === '\u0625') fallback = '\u0627'; // أ / إ -> ا
-  else if (ch === '\u0629') fallback = '\u0647'; // ة -> ه
+  else if (ch === '\u0629' || ch === '\u06C1' || ch === '\u06C3') fallback = '\u0647'; // ة / ہ / ۃ -> ه
   else if (ch === '\u06CC') fallback = '\u064A'; // tolerate vocab keyed with Arabic Yeh
   else if (ch === '\u06A9') fallback = '\u0643'; // tolerate vocab keyed with Arabic Kaf
 

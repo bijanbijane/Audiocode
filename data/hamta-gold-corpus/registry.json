@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "datasetId": "hamta-persian-gold-corpus",
+  "datasetName": "HAMTA Persian Alignment Gold Corpus",
+  "datasetVersion": "1.0.0",
+  "updatedAtIso": "2026-12-08T21:04:54.389Z",
+  "samples": [
+    {
+      "sampleId": "ws_fleurs_fa_ir_test_2429365418083437624",
+      "title": "Google FLEURS fa_ir/test (2429365418083437624)",
+      "audioRelativePath": "e2e/fixtures/shahab-fleurs-fa-ir-test.wav",
+      "sourceOrigin": "WORKSPACE_DISCOVERED",
+      "category": "CLEAN_STUDIO",
+      "speechStyle": "CLEAN_READ",
+      "language": "fa",
+      "speakerId": "fleurs_fa_test_spk_2429365418083437624",
+      "sessionId": "google_fleurs_fa_ir_test",
+      "speakerCount": 1,
+      "sampleRateHz": 16000,
+      "channelsSource": 1,
+      "bitDepth": 16,
+      "formatLabel": "WAVE_PCM_16",
+      "durationSec": 5.34,
+      "audioSha256": "e510c37e47d1eeca16ef14698cb74175e7e81fb8b128b5304758b13bef8e7e54",
+      "transcriptText": "کشتی گیران همکار نیز به لونا ادای احترام کردند",
+      "transcriptSource": "HUMAN_TRANSCRIPTION",
+      "licenseInfo": {
+        "licenseName": "CC BY 4.0 (Google FLEURS)",
+        "rightsVerified": true,
+        "attribution": "Google FLEURS fa_ir/test · 2429365418083437624.wav",
+        "evaluationAllowed": true,
+        "modificationAllowed": true
+      },
+      "split": "TEST",
+      "createdAtIso": "2026-12-08T20:21:30.985Z",
+      "updatedAtIso": "2026-12-08T20:21:30.985Z"
+    }
+  ],
+  "datasetChangeLog": [
+    {
+      "changeId": "chg_1796761290985_fleurs",
+      "timestampIso": "2026-12-08T20:21:30.985Z",
+      "actorId": "workspace_scanner",
+      "action": "DISCOVERED_WORKSPACE_WAV",
+      "sampleId": "ws_fleurs_fa_ir_test_2429365418083437624",
+      "detail": "Registered licensed workspace Persian WAV (e2e/fixtures/shahab-fleurs-fa-ir-test.wav, 16000Hz, 5.34s)"
+    },
+    {
+      "changeId": "chg_1796763881498_e2e_hamt",
+      "timestampIso": "2026-12-08T21:04:41.498Z",
+      "actorId": "annotator_1",
+      "action": "UPLOAD_WAV_SAMPLE",
+      "sampleId": "e2e_hamta_tmp_isolated_cb10390f7e",
+      "detail": "Registered E2E_TMP_1796763880682 (16000Hz, 1ch, 1.60s)"
+    },
+    {
+      "changeId": "chg_1796763894389_del",
+      "timestampIso": "2026-12-08T21:04:54.389Z",
+      "actorId": "dataset_curator",
+      "action": "REMOVE_SAMPLE",
+      "sampleId": "e2e_hamta_tmp_isolated_cb10390f7e",
+      "detail": "Removed \"E2E_TMP_1796763880682\" from corpus registry"
+    }
+  ]
+}

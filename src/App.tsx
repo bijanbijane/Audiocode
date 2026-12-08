@@ -21,6 +21,11 @@ import {
   HamtaOnnxCtcEvidenceProvider,
   parseExternalCtcEvidenceJson,
 } from './hamta/HamtaCtcEvidenceProvider';
+import {
+  applyTokenInsertAfterEdit,
+  applyTokenMergeEdit,
+  applyTokenSplitEdit,
+} from './hamta/HamtaStudioAdapter';
 import type { EditorialInspectorFocus } from './components/UnifiedEditorialInspector';
 import type { AuditionDockTabId } from './components/AuditionSideDock';
 import { AuditionTransportBar, WaveformSelectionState } from './components/AuditionTransportBar';
@@ -47,6 +52,7 @@ import {
 import {
   extractDownsampledWaveformPeaks,
   extractRealWaveformPreviewPeaks,
+  type HamtaProjectMetadataRecord,
   PersistedProjectSummary,
 } from './projects/projectLibraryLogic';
 import { projectLibraryStore } from './projects/projectLibraryStore';
@@ -539,6 +545,7 @@ export default function App() {
   const [recoveryInspection, setRecoveryInspection] =
     useState<CrashRecoveryInspectionResult | null>(null);
   const [projectSessionNonce, setProjectSessionNonce] = useState(0);
+  const pendingRestoreHamtaMetadataRef = useRef<HamtaProjectMetadataRecord | null>(null);
   const asrProjectEpochRef = useRef(0);
   const advanceProjectSession = (preserveActiveAsr = false) => {
     asrProjectEpochRef.current += 1;
@@ -1068,6 +1075,11 @@ export default function App() {
           Object.fromEntries(currentProject.tracks.map((tr) => [tr.id, tr.name])),
         ),
       });
+      const pendingHamtaMeta = pendingRestoreHamtaMetadataRef.current;
+      pendingRestoreHamtaMetadataRef.current = null;
+      if (pendingHamtaMeta) {
+        ctrl.restoreHamtaMetadata(pendingHamtaMeta);
+      }
     }
   }, [activeProjectId, projectSessionNonce]);
 
@@ -1332,6 +1344,8 @@ export default function App() {
             startSec: m.timeSec,
           })),
         );
+        pendingRestoreHamtaMetadataRef.current =
+          loadedRec.record.projectPreferences?.hamtaMetadata ?? null;
         setActivePersistedProjectId(loadedRec.record.id);
         setProjectSaveStatus('saved');
         setAppView('studio');
@@ -1396,7 +1410,12 @@ export default function App() {
   }, [activePersistedProjectId, handleOpenHubProject]);
 
   const handleCreateHubProject = useCallback(
-    async (params: { name: string; file: File; detectedContainer: string }) => {
+    async (params: {
+      name: string;
+      file: File;
+      detectedContainer: string;
+      initialTranscriptText?: string;
+    }) => {
       projectOpenSequenceRef.current += 1;
       const imported = await importAudioProject(params.file, {
         broker: brokerRef.current,
@@ -1431,6 +1450,7 @@ export default function App() {
       historyRef.current = new TimelineHistoryManager();
 
       setProject({ ...imported, projectName: created.name });
+      pendingRestoreHamtaMetadataRef.current = null;
       advanceProjectSession();
       interactionModeControllerRef.current.reset({ projectId: created.id });
       setWordDeletionMode('NAVIGATION');
@@ -1444,7 +1464,66 @@ export default function App() {
       projectRevisionRef.current = 1;
       wordDeletionBaseTracksRef.current = cloneTracks(imported.tracks);
       setTracks(cloneTracks(imported.tracks));
-      setTokens(cloneTokens(imported.tokens));
+      let nextTokens = cloneTokens(imported.tokens);
+
+      const initialScript = params.initialTranscriptText?.trim();
+      const primaryTrack = imported.tracks[0];
+      if (initialScript && primaryTrack && primaryAsset && primaryPcm && workflowRef.current) {
+        try {
+          let ctcEv: CtcLogProbEvidence | undefined = externalCtcJsonRef.current ?? undefined;
+          if (!ctcEv && hamtaCtcSessionRef.current) {
+            ctcEv = await hamtaCtcSessionRef.current.extractCtcEvidence({
+              audioSamples: primaryPcm,
+              sampleRateHz: imported.sampleRate,
+            });
+          }
+          const outcome = await workflowRef.current.alignTrackWithHamta({
+            trackId: primaryTrack.id,
+            speakerName: primaryTrack.speakerLabel,
+            request: {
+              audioId: primaryAsset.id,
+              audioSamples: primaryPcm,
+              sampleRateHz: imported.sampleRate,
+              originalSampleRateHz: primaryAsset.nativeSampleRate,
+              transcriptText: initialScript,
+              transcriptRevisionId: `handoff_${Date.now()}`,
+              transcriptLayer: 'INDEPENDENT_SCRIPT',
+              transcriptOrigin: 'INDEPENDENT_SCRIPT',
+              ctcEvidence: ctcEv,
+            },
+          });
+          if (outcome.ok && outcome.tokens.length > 0) {
+            nextTokens = outcome.tokens;
+            syncWorkflowTranscript(nextTokens, 'ورود نمونه از آزمایشگاه HAMTA و هم‌ترازی اولیه', {
+              establishRawIfEmpty: true,
+            });
+            await projectLibraryStore.saveProjectEdits(created.id, {
+              name: created.name,
+              tracks: imported.tracks,
+              tokens: nextTokens,
+              recommendations: imported.recommendations,
+              durationSec,
+              projectPreferences: {
+                hamtaMetadata: {
+                  lastBackendMode: outcome.result?.backendMode,
+                  lastEffectiveGranularity: outcome.result?.effectiveGranularity,
+                  lastTimingClass: outcome.result?.timingClass,
+                  modelId: outcome.result?.modelId,
+                  modelRevision: outcome.result?.modelRevision,
+                  pendingRealignmentTokenIds: [],
+                  updatedAtMs: Date.now(),
+                },
+              },
+              expectedRevision: 1,
+            });
+            activeEditRevisionRef.current = 2;
+          }
+        } catch {
+          // Keep audio project open safely even if alignment fails
+        }
+      }
+
+      setTokens(nextTokens);
       setRecommendations(cloneRecommendations(imported.recommendations));
       setSelectedRecId(imported.recommendations[0]?.id ?? null);
       setSelection(null);
@@ -1527,6 +1606,17 @@ export default function App() {
               kind: 'general' as const,
               createdAtMs: Date.now(),
             })),
+            hamtaMetadata: {
+              lastBackendMode: workflowState.hamtaState.backendMode ?? undefined,
+              lastEffectiveGranularity: workflowState.hamtaState.effectiveGranularity ?? undefined,
+              lastTimingClass: workflowState.hamtaState.lastResult?.timingClass,
+              modelId: workflowState.hamtaState.lastResult?.modelId,
+              modelRevision: workflowState.hamtaState.lastResult?.modelRevision,
+              pendingRealignmentTokenIds: [
+                ...workflowState.hamtaState.pendingRealignmentTokenIds,
+              ],
+              updatedAtMs: workflowState.hamtaState.updatedAtMs ?? undefined,
+            },
           },
           wordDeletionDecisions,
         });
@@ -1561,6 +1651,7 @@ export default function App() {
     const sampleProject = buildDefaultPersianPodcastProject();
     projectResourceLeaseRef.current.replaceWith(sampleProject.runtimeResourceLease ?? null);
     historyRef.current = new TimelineHistoryManager();
+    pendingRestoreHamtaMetadataRef.current = null;
     advanceProjectSession();
     projectRevisionRef.current = 1;
     setProject(sampleProject);
@@ -1667,6 +1758,17 @@ export default function App() {
             kind: 'general' as const,
             createdAtMs: Date.now(),
           })),
+          hamtaMetadata: {
+            lastBackendMode: workflowState.hamtaState.backendMode ?? undefined,
+            lastEffectiveGranularity: workflowState.hamtaState.effectiveGranularity ?? undefined,
+            lastTimingClass: workflowState.hamtaState.lastResult?.timingClass,
+            modelId: workflowState.hamtaState.lastResult?.modelId,
+            modelRevision: workflowState.hamtaState.lastResult?.modelRevision,
+            pendingRealignmentTokenIds: [
+              ...workflowState.hamtaState.pendingRealignmentTokenIds,
+            ],
+            updatedAtMs: workflowState.hamtaState.updatedAtMs,
+          },
         },
       },
       });
@@ -2715,6 +2817,103 @@ export default function App() {
         ? `${label} اعمال شد؛ ${reconciled.invalidatedTokenIds.length} واژه برای هم‌ترازی مجدد علامت‌گذاری شد.`
         : `${label} با حفظ زمان‌بندی و لایه خام ASR اعمال شد.`,
     );
+  };
+
+  const handleSplitToken = (tokenId: string, splitParts?: readonly [string, string]) => {
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return;
+    }
+    const beforeTokensSnapshot = cloneTokens(tokens);
+    const candidateTokens = applyTokenSplitEdit({ tokens: beforeTokensSnapshot, tokenId, splitParts });
+    if (candidateTokens.length === beforeTokensSnapshot.length) return;
+    const reconciled = workflowRef.current!.markTokensEditedByUser({
+      previousTokens: beforeTokensSnapshot,
+      updatedTokens: candidateTokens,
+      reason: 'USER_EDITED_NEEDS_REALIGNMENT',
+    });
+    historyRef.current.commitTransaction({
+      coalescingKey: '',
+      type: 'dsp-parameter-change',
+      description: 'تقسیم واژه در متن رونویسی',
+      beforeTracks: tracks,
+      afterTracks: tracks,
+      beforeTokens: beforeTokensSnapshot,
+      afterTokens: reconciled.tokens,
+      beforeRecommendations: recommendations,
+      afterRecommendations: recommendations,
+    });
+    setTokens(reconciled.tokens);
+    syncWorkflowTranscript(reconciled.tokens, 'تقسیم واژه در متن');
+    setHistoryTick((v) => v + 1);
+    setStatusNotice('واژه تقسیم شد و بخش‌های جدید نیازمند هم‌ترازی مجدد با همتا (HAMTA) هستند.');
+  };
+
+  const handleMergeSelectedTokens = (tokenIds: readonly string[], useZwnjJoin = false) => {
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return;
+    }
+    const beforeTokensSnapshot = cloneTokens(tokens);
+    const candidateTokens = applyTokenMergeEdit({ tokens: beforeTokensSnapshot, tokenIds, useZwnjJoin });
+    if (candidateTokens.length >= beforeTokensSnapshot.length) return;
+    const reconciled = workflowRef.current!.markTokensEditedByUser({
+      previousTokens: beforeTokensSnapshot,
+      updatedTokens: candidateTokens,
+      reason: 'USER_EDITED_NEEDS_REALIGNMENT',
+    });
+    historyRef.current.commitTransaction({
+      coalescingKey: '',
+      type: 'dsp-parameter-change',
+      description: 'ادغام واژه‌ها در متن رونویسی',
+      beforeTracks: tracks,
+      afterTracks: tracks,
+      beforeTokens: beforeTokensSnapshot,
+      afterTokens: reconciled.tokens,
+      beforeRecommendations: recommendations,
+      afterRecommendations: recommendations,
+    });
+    setTokens(reconciled.tokens);
+    syncWorkflowTranscript(reconciled.tokens, 'ادغام واژه‌ها در متن');
+    setHistoryTick((v) => v + 1);
+    setStatusNotice('واژه‌های انتخاب‌شده ادغام شدند و نیازمند هم‌ترازی مجدد با همتا (HAMTA) هستند.');
+  };
+
+  const handleInsertTokenAfter = (afterTokenId: string | null, text: string) => {
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return;
+    }
+    const beforeTokensSnapshot = cloneTokens(tokens);
+    const anchor = afterTokenId ? beforeTokensSnapshot.find((t) => t.id === afterTokenId) : tracks[0] ? undefined : undefined;
+    const candidateTokens = applyTokenInsertAfterEdit({
+      tokens: beforeTokensSnapshot,
+      afterTokenId,
+      text,
+      trackId: anchor?.trackId ?? tracks[0]?.id,
+      speakerName: anchor?.speakerName ?? tracks[0]?.speakerLabel,
+    });
+    if (candidateTokens.length === beforeTokensSnapshot.length) return;
+    const reconciled = workflowRef.current!.markTokensEditedByUser({
+      previousTokens: beforeTokensSnapshot,
+      updatedTokens: candidateTokens,
+      reason: 'USER_EDITED_NEEDS_REALIGNMENT',
+    });
+    historyRef.current.commitTransaction({
+      coalescingKey: '',
+      type: 'dsp-parameter-change',
+      description: `درج واژه جدید «${text}»`,
+      beforeTracks: tracks,
+      afterTracks: tracks,
+      beforeTokens: beforeTokensSnapshot,
+      afterTokens: reconciled.tokens,
+      beforeRecommendations: recommendations,
+      afterRecommendations: recommendations,
+    });
+    setTokens(reconciled.tokens);
+    syncWorkflowTranscript(reconciled.tokens, `درج واژه جدید «${text}»`);
+    setHistoryTick((v) => v + 1);
+    setStatusNotice(`واژه «${text}» اضافه شد و نیازمند هم‌ترازی مجدد با همتا (HAMTA) است.`);
   };
 
   const resolveTrackAssetAndPcm = async (targetTrack: Track | undefined) => {
@@ -6167,6 +6366,9 @@ export default function App() {
                   onSeekSec: handleSeekSec,
                   onCutSelectedWords: handleCutSelectedWords,
                   onUpdateTokenDisplayText: handleUpdateTokenDisplayText,
+                  onSplitToken: handleSplitToken,
+                  onMergeSelectedTokens: handleMergeSelectedTokens,
+                  onInsertTokenAfter: handleInsertTokenAfter,
                   onRunPersianAsr: handleRunPersianAsr,
                   onRunForcedAlignment: handleRunForcedAlignment,
                   onRestoreProsodicPunctuation: handleRestoreProsodicPunctuation,
@@ -6281,6 +6483,22 @@ export default function App() {
                     modelManager: modelManagerRef.current,
                     locale: currentLocale,
                     persianDigits: globalSettings.language.persianDigits,
+                  }}
+                  onOpenBenchmarkSampleInStudio={async (payload) => {
+                    const safeBase =
+                      payload.title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) ||
+                      payload.sampleId;
+                    const wavBuffer = new ArrayBuffer(payload.wavBytes.byteLength);
+                    new Uint8Array(wavBuffer).set(payload.wavBytes);
+                    const file = new File([wavBuffer], `${safeBase}.wav`, {
+                      type: 'audio/wav',
+                    });
+                    await handleCreateHubProject({
+                      name: payload.title || payload.sampleId,
+                      file,
+                      detectedContainer: 'WAV',
+                      initialTranscriptText: payload.transcriptText,
+                    });
                   }}
                   onNavigateStudio={() => {
                     setActiveTab('studio');

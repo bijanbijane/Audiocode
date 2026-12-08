@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'node:http';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -97,6 +98,10 @@ import {
   resolveDefaultShahabModelDir,
 } from './src/shahab/ShahabModelStore.ts';
 import { createShahabHttpRouter } from './src/shahab/ShahabHttpRouter.ts';
+import {
+  createHamtaBenchmarkHttpRouter,
+  HamtaWorkspaceRegistry,
+} from './src/hamta/HamtaWorkspaceRegistry.ts';
 import { ShahabContextMemoryStore } from './src/shahab/ShahabContextMemoryStore.ts';
 import {
   AudioApiSecurityGuard,
@@ -414,6 +419,10 @@ async function startServer() {
   app.use('/api/v2/smart-edit', smartEditRouter);
 
   app.use(express.json({ limit: '16mb' }));
+
+  const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
+  hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
+  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.
@@ -1983,6 +1992,8 @@ async function startServer() {
     },
   );
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
     // The API can run independently of the browser app. In that mode, Vite
     // owns the web origin and proxies /api and /v1 requests to this server.
@@ -1990,11 +2001,33 @@ async function startServer() {
       // Load Vite only for the legacy combined dev server. API-only mode must
       // not resolve or initialize any frontend development-server dependency.
       const { createServer: createViteServer } = await import('vite');
+      const disableHmr = process.env.DISABLE_HMR === 'true';
       viteDevServer = await createViteServer({
         server: {
           middlewareMode: true,
-          hmr: process.env.DISABLE_HMR !== 'true',
+          hmr: disableHmr ? false : { server: httpServer },
+          ...(disableHmr ? { ws: false, watch: null } : {}),
         },
+        ...(disableHmr
+          ? {
+              plugins: [
+                {
+                  name: 'disable-hmr-client-ws',
+                  apply: 'serve' as const,
+                  enforce: 'post' as const,
+                  transform(code: string, id: string) {
+                    if (id.replace(/\\/g, '/').includes('vite/dist/client/client.mjs')) {
+                      return code.replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        '/* HMR WebSocket connection disabled via DISABLE_HMR=true */',
+                      );
+                    }
+                    return null;
+                  },
+                },
+              ],
+            }
+          : {}),
         appType: 'spa',
       });
       app.use(viteDevServer.middlewares);
@@ -2044,7 +2077,7 @@ async function startServer() {
   const webServingEnabled = IS_PROD
     ? process.env.DISABLE_WEB_HOST !== 'true'
     : process.env.DISABLE_EMBEDDED_VITE !== 'true';
-  const httpServer = app.listen(PORT, bindHost, () => {
+  httpServer.listen(PORT, bindHost, () => {
     console.log(
       `Avapardaz Express API listening on http://${bindHost}:${PORT} (mode=${audioApiSecurityGuard.config.mode}, webServing=${webServingEnabled})`,
     );

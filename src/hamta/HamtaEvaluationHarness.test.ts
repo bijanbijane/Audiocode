@@ -1,214 +1,218 @@
-import { describe, it } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  evaluateCorpusFaBench,
-  evaluateUtteranceFaBench,
-  extractEvalIntervalsFromHamtaResult,
-  normalizePersianWordLabelForEval,
+  compareHamtaStrategies,
+  evaluateHamtaComprehensive,
+  extractWordsFromTextGrid,
+  inspectGoldCorpusStatus,
   parsePraatTextGrid,
+  validateGoldWordAnnotations,
 } from './HamtaEvaluationHarness.ts';
 import { HamtaAlignmentEngine } from './HamtaAlignmentEngine.ts';
+import { buildControlledPersianCtcFixture } from '../shahab/ShahabSpeechPrepArtifacts.ts';
 
-const SAMPLE_GOLD_TEXTGRID = `File type = "ooTextFile"
+test('HamtaEvaluationHarness: parses Persian UTF-8 Praat TextGrid & validates gold intervals strictly', () => {
+  const tgRaw = `File type = "ooTextFile"
 Object class = "TextGrid"
 
 xmin = 0
-xmax = 2.0
+xmax = 2.000000
 tiers? <exists>
-size = 6
+size = 1
 item []:
     item [1]:
         class = "IntervalTier"
-        name = "speaker"
-        xmin = 0
-        xmax = 2.0
-        intervals: size = 1
-        intervals [1]:
-            xmin = 0
-            xmax = 2.0
-            text = "spk_01"
-    item [2]:
-        class = "IntervalTier"
         name = "words"
         xmin = 0
-        xmax = 2.0
+        xmax = 2.000000
         intervals: size = 4
         intervals [1]:
-            xmin = 0
-            xmax = 0.2
+            xmin = 0.000000
+            xmax = 0.250000
             text = ""
         intervals [2]:
-            xmin = 0.2
-            xmax = 0.7
+            xmin = 0.250000
+            xmax = 0.800000
             text = "سلام"
         intervals [3]:
-            xmin = 0.7
-            xmax = 1.4
-            text = "دنیا"
+            xmin = 0.800000
+            xmax = 1.450000
+            text = "می‌خواهیم"
         intervals [4]:
-            xmin = 1.4
-            xmax = 2.0
-            text = ""
-    item [3]:
-        class = "IntervalTier"
-        name = "language"
-        xmin = 0
-        xmax = 2.0
-        intervals: size = 1
-        intervals [1]:
-            xmin = 0
-            xmax = 2.0
-            text = "fa"
-    item [4]:
-        class = "IntervalTier"
-        name = "disfluency_events"
-        xmin = 0
-        xmax = 2.0
-        intervals: size = 1
-        intervals [1]:
-            xmin = 0
-            xmax = 2.0
-            text = ""
-    item [5]:
-        class = "IntervalTier"
-        name = "repetition_events"
-        xmin = 0
-        xmax = 2.0
-        intervals: size = 1
-        intervals [1]:
-            xmin = 0
-            xmax = 2.0
-            text = ""
-    item [6]:
-        class = "IntervalTier"
-        name = "annotation_uncertainty"
-        xmin = 0
-        xmax = 2.0
-        intervals: size = 1
-        intervals [1]:
-            xmin = 0
-            xmax = 2.0
-            text = ""
+            xmin = 1.450000
+            xmax = 2.000000
+            text = "<sil>"
 `;
+  const doc = parsePraatTextGrid(tgRaw);
+  const words = extractWordsFromTextGrid(doc);
+  assert.equal(words.length, 2);
+  assert.equal(words[1].word, 'می‌خواهیم');
 
-describe('hamta/HamtaEvaluationHarness', () => {
-  it('parses 6-tier Praat TextGrid, preserves words, and flags UNVERIFIED_MACHINE_DRAFT', () => {
-    const parsed = parsePraatTextGrid(SAMPLE_GOLD_TEXTGRID, 2.0);
-    assert.equal(parsed.schemaErrors.length, 0);
-    assert.equal(parsed.isUnverifiedMachineDraft, false);
-    assert.equal(parsed.wordIntervals.length, 2);
-    assert.deepEqual(
-      parsed.wordIntervals.map((w) => w.word),
-      ['سلام', 'دنیا'],
-    );
+  const valid = validateGoldWordAnnotations(words, doc.xmax);
+  assert.equal(valid.valid, true);
 
-    const draftTextGrid = SAMPLE_GOLD_TEXTGRID.replace(
-      'text = ""\n',
-      'text = ""\n',
-    ).replace(
-      /name = "annotation_uncertainty"[\s\S]*?text = ""/,
-      (m) => m.replace('text = ""', 'text = "UNVERIFIED_MACHINE_DRAFT"'),
-    );
-    const parsedDraft = parsePraatTextGrid(draftTextGrid, 2.0);
-    assert.equal(parsedDraft.isUnverifiedMachineDraft, true);
-  });
+  // Reject overlaps & draft sentinels
+  const invalid = validateGoldWordAnnotations(
+    [
+      { word: 'سلام', startSec: 0.5, endSec: 1.0 },
+      { word: '__DRAFT__', startSec: 0.8, endSec: 1.2 },
+    ],
+    2.0,
+  );
+  assert.equal(invalid.valid, false);
+  assert.ok(invalid.errors.some((e) => e.includes('GOLD_DRAFT_SENTINEL')));
+  assert.ok(invalid.errors.some((e) => e.includes('GOLD_OVERLAPPING_WORDS')));
+});
 
-  it('normalizes Persian/Arabic orthography consistently with FA-Bench without merging words', () => {
-    assert.equal(normalizePersianWordLabelForEval('كِتاب‌هایَش'), 'کتابهایش');
-    assert.equal(normalizePersianWordLabelForEval('مدرسة'), 'مدرسه');
-  });
+test('HamtaEvaluationHarness: evaluates tolerance F1, IoU, strategy comparison & honest gold status', () => {
+  const fix = buildControlledPersianCtcFixture();
+  const engine = new HamtaAlignmentEngine();
 
-  it('computes exact onset/offset MAE and tolerance F1 and preserves repeated words', () => {
-    const ref = [
-      { word: 'سلام', startSec: 0.2, endSec: 0.6 },
-      { word: 'سلام', startSec: 0.7, endSec: 1.1 },
-    ];
-    const hyp = [
-      { word: 'سلام', startSec: 0.21, endSec: 0.62 }, // +10ms onset, +20ms offset
-      { word: 'سلام', startSec: 0.73, endSec: 1.14 }, // +30ms onset, +40ms offset
-    ];
-
-    const report = evaluateUtteranceFaBench({
-      clipId: 'clip-1',
-      refWords: ref,
-      hypWords: hyp,
-      audioDurationSec: 2.0,
-      track: 'TRACK_A_REFERENCE',
-      provenance: 'SYNTHETIC_CONTROLLED_FIXTURE',
-    });
-
-    assert.equal(report.matchedWordCount, 2);
-    assert.equal(report.onsetMaeMs, 20);
-    assert.equal(report.offsetMaeMs, 30);
-    assert.equal(report.boundaryMaeMs, 25);
-    const tol50 = report.toleranceMetrics.find((t) => t.toleranceMs === 50);
-    assert.equal(tol50?.f1, 1);
-  });
-
-  it('keeps HUMAN_VERIFIED_GOLD status NOT_MEASURED when gold clips lack verified annotators or are machine drafts', () => {
-    const emptySummary = evaluateCorpusFaBench({
-      clips: [],
-      track: 'TRACK_A_REFERENCE',
-      provenance: 'HUMAN_VERIFIED_GOLD',
-    });
-    assert.equal(emptySummary.goldBenchmarkStatus, 'NOT_MEASURED');
-    assert.equal(emptySummary.gateCheck50msMedianAnd150msP95, false);
-
-    const draftRejected = evaluateCorpusFaBench({
-      clips: [
-        {
-          clipId: 'draft-1',
-          refWords: [{ word: 'سلام', startSec: 0.1, endSec: 0.5 }],
-          hypWords: [{ word: 'سلام', startSec: 0.1, endSec: 0.5 }],
-          audioDurationSec: 1.0,
-          isUnverifiedMachineDraft: true,
+  const comparison = compareHamtaStrategies({
+    engine,
+    datasetLabel: 'controlled-ctc-bench',
+    evaluationSource: 'SYNTHETIC_CONTROLLED_CTC_FIXTURE',
+    referenceWords: fix.referenceWords,
+    strategies: [
+      {
+        strategyId: 'ctc-viterbi',
+        request: {
+          audioId: 'eval-ctc',
+          audioSamples: fix.pcm,
+          sampleRateHz: fix.sampleRateHz,
+          transcriptText: fix.transcript,
+          transcriptRevisionId: 'r_ctc',
+          transcriptLayer: 'VERBATIM',
+          ctcEvidence: {
+            logProbsPerFrame: fix.logProbsPerFrame,
+            frameStrideSec: fix.frameStrideSec,
+            blankId: fix.blankId,
+            charToVocabId: fix.charToVocabId,
+            modelId: 'eval-ctc',
+            modelRevision: '1.0',
+          },
         },
-      ],
-      track: 'TRACK_A_REFERENCE',
-      provenance: 'HUMAN_VERIFIED_GOLD',
-    });
-    assert.equal(draftRejected.goldBenchmarkStatus, 'NOT_MEASURED');
+      },
+      {
+        strategyId: 'vad-segment-only',
+        request: {
+          audioId: 'eval-vad',
+          audioSamples: fix.pcm,
+          sampleRateHz: fix.sampleRateHz,
+          transcriptText: fix.transcript,
+          transcriptRevisionId: 'r_vad',
+          transcriptLayer: 'VERBATIM',
+        },
+      },
+    ],
   });
 
-  it('extracts evaluation intervals directly from HamtaAlignmentEngine CTC result', () => {
-    const engine = new HamtaAlignmentEngine();
-    const charList = ['<blk>', 'س', 'ل', 'ا', 'م'];
-    const vocab = new Map(charList.map((c, i) => [c, i]));
-    const frames: Float32Array[] = [];
-    for (let i = 0; i < 4; i++) {
-      const f = new Float32Array(5).fill(-8);
-      f[0] = -0.05;
-      frames.push(f);
-    }
-    for (const ch of 'سلام'.split('')) {
-      for (let r = 0; r < 3; r++) {
-        const f = new Float32Array(5).fill(-8);
-        f[vocab.get(ch)!] = -0.05;
-        frames.push(f);
-      }
-    }
+  assert.equal(comparison.length, 2);
+  const ctcReport = comparison[0].report;
+  assert.equal(ctcReport.goldVerified, false);
+  assert.equal(ctcReport.metrics.boundaryMaeMs, 0);
+  assert.equal(ctcReport.meanWordIou, 1);
+  assert.equal(ctcReport.toleranceBreakdown[0].f1, 1);
 
-    const pcm = new Float32Array(16000).fill(0.15);
-    const res = engine.submitAlignment({
-      audioId: 'eval-extract-1',
-      audioSamples: pcm,
-      sampleRateHz: 16000,
-      transcriptText: 'سلام',
-      transcriptRevisionId: 'rev-1',
+  const vadReport = comparison[1].report;
+  assert.equal(vadReport.metrics.alignedWordCount, 0);
+  assert.ok(vadReport.failureCategories.includes('SEGMENT_ONLY_NO_CTC'));
+
+  const goldStatus = inspectGoldCorpusStatus(0);
+  assert.equal(goldStatus.status, 'NOT_MEASURED_NO_GOLD_CORPUS_ON_DISK');
+
+  // Verify standalone evaluateHamtaComprehensive rejects empty overlap issues
+  const direct = evaluateHamtaComprehensive({
+    result: engine.submitAlignment({
+      audioId: 'eval-ctc-2',
+      audioSamples: fix.pcm,
+      sampleRateHz: fix.sampleRateHz,
+      transcriptText: fix.transcript,
+      transcriptRevisionId: 'r_ctc',
       transcriptLayer: 'VERBATIM',
-      transcriptOrigin: 'INDEPENDENT_SCRIPT',
       ctcEvidence: {
-        frameStrideSec: 0.02,
-        blankId: 0,
-        charToVocabId: vocab,
-        logProbsPerFrame: frames,
+        logProbsPerFrame: fix.logProbsPerFrame,
+        frameStrideSec: fix.frameStrideSec,
+        blankId: fix.blankId,
+        charToVocabId: fix.charToVocabId,
         modelId: 'eval-ctc',
         modelRevision: '1.0',
       },
-    });
-
-    const extracted = extractEvalIntervalsFromHamtaResult(res);
-    assert.equal(extracted.timedWords.length, 1);
-    assert.equal(extracted.unalignedCount, 0);
+    }),
+    referenceWords: fix.referenceWords,
+    datasetLabel: 'direct-check',
+    evaluationSource: 'SYNTHETIC_CONTROLLED_CTC_FIXTURE',
   });
+  assert.equal(direct.metrics.overlapCount, 0);
+  assert.equal(direct.metrics.outOfOrderCount, 0);
 });
+
+test('HamtaEvaluationHarness: separates omitted, inserted, mismatched, ambiguous words and computes segmentAnchorEval for SEGMENT_LEVEL', () => {
+  const fix = buildControlledPersianCtcFixture();
+  const engine = new HamtaAlignmentEngine();
+
+  // 1. Real VAD segment-only run -> tests segmentAnchorEval + strict null boundaryMaeMs
+  const vadRes = engine.submitAlignment({
+    audioId: 'eval-seg-anchor',
+    audioSamples: fix.pcm,
+    sampleRateHz: fix.sampleRateHz,
+    transcriptText: fix.transcript,
+    transcriptRevisionId: 'rev_seg_anchor',
+    transcriptLayer: 'VERBATIM',
+  });
+  const refWithAmbiguity = fix.referenceWords.map((w, idx) =>
+    idx === 0 ? { ...w, ambiguous: true, ambiguityNote: 'مرز مبهم' } : w,
+  );
+  const vadEval = evaluateHamtaComprehensive({
+    result: vadRes,
+    datasetLabel: 'seg-anchor-test',
+    evaluationSource: 'HUMAN_ANNOTATED_GOLD_CORPUS',
+    referenceWords: refWithAmbiguity,
+  });
+  assert.equal(vadEval.metrics.boundaryMaeMs, null);
+  assert.ok(vadEval.segmentAnchorEval);
+  assert.ok(vadEval.segmentAnchorEval.vadSegmentCount >= 1);
+  assert.ok(vadEval.segmentAnchorEval.referenceSpanSec !== null);
+  assert.ok(vadEval.ambiguousWords.some((a) => a.origin === 'HUMAN_GOLD_FLAGGED'));
+  assert.equal(vadEval.omittedWords.length, fix.referenceWords.length);
+
+  // 2. Real CTC run where Gold has an extra omitted word and transcript adds an inserted/substituted word + numeric token
+  const ctcResult = engine.submitAlignment({
+    audioId: 'eval-ctc-mismatch',
+    audioSamples: fix.pcm,
+    sampleRateHz: fix.sampleRateHz,
+    transcriptText: `${fix.transcript} اضافی ۲۰۲۵`,
+    transcriptRevisionId: 'rev_ctc_mismatch',
+    transcriptLayer: 'VERBATIM',
+    ctcEvidence: {
+      logProbsPerFrame: fix.logProbsPerFrame,
+      frameStrideSec: fix.frameStrideSec,
+      blankId: fix.blankId,
+      charToVocabId: fix.charToVocabId,
+      modelId: 'eval-ctc',
+      modelRevision: '1.0',
+    },
+  });
+  const mismatchReport = evaluateHamtaComprehensive({
+    result: ctcResult,
+    datasetLabel: 'ctc-mismatch-test',
+    evaluationSource: 'HUMAN_ANNOTATED_GOLD_CORPUS',
+    referenceWords: [
+      ...fix.referenceWords.map((w, idx) =>
+        idx === 0 ? { ...w, ambiguous: true, ambiguityNote: 'گفتار هم‌پوشان' } : w,
+      ),
+      { word: 'جامانده', startSec: 1.5, endSec: 1.7 },
+    ],
+  });
+
+  assert.ok(mismatchReport.omittedWords.includes('جامانده'));
+  assert.ok(mismatchReport.insertedWords.includes('اضافی'));
+  assert.ok(
+    mismatchReport.mismatchedWords.some(
+      (m) => m.expectedWord === 'جامانده' && m.actualWord === 'اضافی' && m.reason === 'SUBSTITUTED_WORD',
+    ),
+  );
+  assert.ok(mismatchReport.ambiguousWords.some((a) => a.origin === 'HUMAN_GOLD_FLAGGED'));
+  assert.ok(mismatchReport.ambiguousWords.some((a) => a.origin === 'ENGINE_NUMERIC_UNEXPANDED'));
+});
+

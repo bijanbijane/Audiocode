@@ -744,13 +744,19 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           const wx1 = Math.min(width - CANVAS_PAD_X, secToX(Math.max(wStartSec, wEndSec)));
           const segW = wx1 - wx0;
 
-          const isErrorOrNeedsRealign =
+          const isNeedsRealign = tok.alignmentProvenance === 'USER_EDITED_NEEDS_REALIGNMENT';
+          const isError =
             tok.alignmentStatus === 'ALIGNMENT_FAILED' ||
             tok.alignmentStatus === 'TRANSCRIPT_MISMATCH_SUSPECTED' ||
-            tok.alignmentStatus === 'OUT_OF_AUDIO_RANGE' ||
-            tok.alignmentProvenance === 'USER_EDITED_NEEDS_REALIGNMENT';
+            tok.alignmentStatus === 'OUT_OF_AUDIO_RANGE';
 
-          if (isErrorOrNeedsRealign || (tok.timingValid === false && wEndSec <= wStartSec)) {
+          if (isNeedsRealign) {
+            ctx.fillStyle = colorWithAlpha(palette.warning, 0.85);
+            ctx.fillRect(Math.max(CANVAS_PAD_X, wx0 - 1), stripY + 2, Math.max(3, segW), stripH - 3);
+            continue;
+          }
+
+          if (isError || (tok.timingValid === false && wEndSec <= wStartSec)) {
             ctx.fillStyle = colorWithAlpha(palette.danger, 0.9);
             ctx.fillRect(Math.max(CANVAS_PAD_X, wx0 - 1), stripY, 2.5, stripH);
             continue;
@@ -791,13 +797,17 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
             tok.alignmentGranularity === 'SEGMENT_LEVEL'
           ) {
             ctx.save();
-            ctx.strokeStyle = colorWithAlpha(palette.warning, 0.7);
+            ctx.strokeStyle = colorWithAlpha(palette.warning, 0.75);
             ctx.lineWidth = 1.5;
             ctx.setLineDash([3, 2]);
             ctx.beginPath();
             ctx.moveTo(wx0, stripY + stripH - 2);
             ctx.lineTo(wx1, stripY + stripH - 2);
             ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = colorWithAlpha(palette.warning, 0.8);
+            ctx.fillRect(Math.floor(wx0), stripY + stripH - 5, 1.5, 4);
+            ctx.fillRect(Math.floor(wx1) - 1, stripY + stripH - 5, 1.5, 4);
             ctx.restore();
           } else {
             ctx.save();

@@ -1339,22 +1339,46 @@ export class StudioWorkflowController {
     return this.hamtaEngine.invalidateCache(reason, undefined, detail);
   }
 
+  public restoreHamtaMetadata(meta?: {
+    readonly lastBackendMode?: string;
+    readonly lastEffectiveGranularity?: string;
+    readonly pendingRealignmentTokenIds?: readonly string[];
+    readonly updatedAtMs?: number;
+  }): void {
+    if (!meta || this.disposed) return;
+    this.setState({
+      hamtaState: {
+        ...this.state.hamtaState,
+        backendMode: (meta.lastBackendMode as HamtaWorkflowState['backendMode']) ?? this.state.hamtaState.backendMode,
+        effectiveGranularity:
+          (meta.lastEffectiveGranularity as HamtaWorkflowState['effectiveGranularity']) ??
+          this.state.hamtaState.effectiveGranularity,
+        pendingRealignmentTokenIds: meta.pendingRealignmentTokenIds
+          ? [...meta.pendingRealignmentTokenIds]
+          : [],
+        updatedAtMs: meta.updatedAtMs ?? Date.now(),
+      },
+    });
+  }
+
   public markTokensEditedByUser(params: {
     readonly previousTokens: readonly PersianWordToken[];
     readonly updatedTokens: readonly PersianWordToken[];
     readonly reason?: string;
-  }): {
-    readonly tokens: PersianWordToken[];
-    readonly invalidatedTokenIds: string[];
-    readonly preservedOrthographicIds: string[];
-  } {
+  }): ReturnType<typeof reconcileUserEditedTokensPreservingAcousticTiming> {
     const reconciled = reconcileUserEditedTokensPreservingAcousticTiming(params);
-    if (reconciled.invalidatedTokenIds.length === 0) {
+    if (
+      reconciled.invalidatedTokenIds.length === 0 &&
+      reconciled.deletedTokenIds.length === 0
+    ) {
       return reconciled;
     }
 
     this.invalidateHamtaCache('TRANSCRIPT_REVISION_CHANGED', 'کاربر متن واژه را ویرایش کرد.');
     const existingPending = new Set(this.state.hamtaState.pendingRealignmentTokenIds);
+    for (const delId of reconciled.deletedTokenIds) {
+      existingPending.delete(delId);
+    }
     for (const id of reconciled.invalidatedTokenIds) {
       existingPending.add(id);
     }
@@ -1362,7 +1386,10 @@ export class StudioWorkflowController {
       hamtaState: {
         ...this.state.hamtaState,
         pendingRealignmentTokenIds: [...existingPending],
-        message: `${existingPending.size} واژه پس از ویرایش نیازمند هم‌ترازی مجدد با صوت است.`,
+        message:
+          existingPending.size > 0
+            ? `${existingPending.size} واژه پس از ویرایش نیازمند هم‌ترازی مجدد با صوت است.`
+            : this.state.hamtaState.message,
         updatedAtMs: Date.now(),
       },
     });

@@ -123,6 +123,9 @@ interface TranscriptPanelProps {
     explicitMode?: RecommendationActionMode,
   ) => boolean | void;
   onUpdateTokenDisplayText: (tokenId: string, newDisplayText: string) => void;
+  onSplitToken?: (tokenId: string, splitParts?: readonly [string, string]) => void;
+  onMergeSelectedTokens?: (tokenIds: readonly string[], useZwnjJoin?: boolean) => void;
+  onInsertTokenAfter?: (afterTokenId: string | null, text: string) => void;
   onRunPersianAsr: () => void;
   onRunForcedAlignment: (customPersianScript: string, targetTrackId: string) => void;
   onRestoreProsodicPunctuation?: () => void;

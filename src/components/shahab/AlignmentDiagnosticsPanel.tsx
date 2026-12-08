@@ -1,60 +1,62 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Info, ShieldAlert } from 'lucide-react';
 import {
-  HAMTA_PIPELINE_ARCHITECTURE,
-  type AlignmentBackendMode,
-  type AlignmentConfidenceTier,
-  type AlignmentGranularity,
-  type AlignmentResult,
-} from '../../hamta/HamtaAlignmentEngine';
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Info,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
+import type { AlignmentResult, AlignmentWordStatus } from '../../hamta/HamtaAlignmentEngine';
 
 export interface AlignmentDiagnosticsPanelProps {
-  readonly result: AlignmentResult | null;
+  readonly result?: AlignmentResult | null;
   readonly locale?: 'fa' | 'en';
   readonly compact?: boolean;
   readonly onSeekSec?: (sec: number) => void;
 }
 
-function formatBackendLabel(mode: AlignmentBackendMode, isFa: boolean): string {
+function formatBackendLabel(mode: AlignmentResult['backendMode'], isFa: boolean): string {
   switch (mode) {
     case 'CTC_VITERBI_LOGPROBS':
-      return isFa ? 'مسیر دقیق واجی CTC Viterbi' : 'CTC Viterbi Log-Probs';
+      return isFa ? 'CTC Viterbi (دقت فریم واجی)' : 'CTC Viterbi (Frame-Level)';
     case 'TRANSDUCER_TOKEN_EMISSION_LATTICE':
-      return isFa ? 'شبکه صدور توکن مبدل (۴۰ms)' : 'Transducer Emission Lattice (40ms)';
+      return isFa ? 'RNN-T Transducer (سطح توکن)' : 'Transducer Lattice (Token-Level)';
     case 'ACOUSTIC_VAD_ANCHORED_SEGMENT':
-      return isFa ? 'لنگرگذاری قطعه گفتار (VAD آکوستیک)' : 'Acoustic VAD Segment Anchoring';
+      return isFa ? 'لنگرگذاری VAD (سطح قطعه)' : 'Acoustic VAD (Segment-Only)';
     case 'TIMING_UNAVAILABLE_NO_ACOUSTIC_EVIDENCE':
-      return isFa ? 'بدون شواهد زمانی آکوستیک' : 'No Acoustic Timing Evidence';
+      return isFa ? 'بدون شواهد آکوستیک گفتار' : 'No Acoustic Speech Evidence';
   }
 }
 
-function formatGranularityLabel(granularity: AlignmentGranularity, isFa: boolean): string {
+function formatGranularityLabel(
+  granularity: AlignmentResult['effectiveGranularity'],
+  isFa: boolean,
+): string {
   switch (granularity) {
     case 'WORD_LEVEL':
-      return isFa ? 'سطح واژه (Word-Level)' : 'Word-Level';
+      return isFa ? 'واژگانی (Word-Level)' : 'Word-Level';
     case 'TOKEN_LEVEL':
-      return isFa ? 'سطح توکن (Token-Level)' : 'Token-Level';
-    case 'PHRASE_LEVEL':
-      return isFa ? 'سطح عبارت (Phrase-Level)' : 'Phrase-Level';
+      return isFa ? 'توکن انتشار (Token-Level)' : 'Token-Level (Emission Delay)';
     case 'SEGMENT_LEVEL':
-      return isFa ? 'سطح قطعه (Segment-Level)' : 'Segment-Level';
+      return isFa ? 'سطح قطعه (Segment-Only)' : 'Segment-Only';
     case 'TIMING_UNAVAILABLE':
       return isFa ? 'زمان‌بندی ناموجود' : 'Timing Unavailable';
   }
 }
 
-function formatConfidenceTierLabel(tier: AlignmentConfidenceTier, isFa: boolean): string {
-  switch (tier) {
-    case 'HIGH_ACOUSTIC':
-      return isFa ? 'اطمینان آکوستیک بالا' : 'High Acoustic Confidence';
-    case 'MODERATE_ACOUSTIC':
-      return isFa ? 'اطمینان متوسط / جزئی' : 'Moderate / Partial';
-    case 'LOW_OR_DEGRADED':
-      return isFa ? 'اطمینان پایین یا مسیر ناقص' : 'Low / Degraded Path';
-    case 'SEGMENT_ONLY_UNVERIFIED':
-      return isFa ? 'لنگر قطعه (بدون زمان واجی واژه)' : 'Segment-Only (Unverified Words)';
-    case 'UNAVAILABLE':
-      return isFa ? 'نامعتبر / غیرقابل اتکا' : 'Unavailable';
+function formatOverallStatusLabel(status: AlignmentWordStatus, isFa: boolean): string {
+  switch (status) {
+    case 'ALIGNED':
+      return isFa ? 'هم‌تراز کامل' : 'Aligned';
+    case 'PARTIALLY_ALIGNED':
+      return isFa ? 'هم‌ترازی جزئی' : 'Partially Aligned';
+    case 'TRANSCRIPT_MISMATCH_SUSPECTED':
+      return isFa ? 'احتمال عدم تطابق صوت و متن' : 'Transcript Mismatch Suspected';
+    case 'ALIGNMENT_FAILED':
+      return isFa ? 'خطا در هم‌ترازی' : 'Alignment Failed';
+    default:
+      return isFa ? 'ناهمتراز' : status;
   }
 }
 
@@ -67,191 +69,185 @@ export const AlignmentDiagnosticsPanel: React.FC<AlignmentDiagnosticsPanelProps>
   const isFa = locale === 'fa';
 
   if (!result) {
+    if (compact) return null;
     return (
-      <section
-        data-testid="hamta-diagnostics-panel"
-        aria-label={isFa ? 'گزارش موتور همتا (HAMTA)' : 'HAMTA Engine 2 Diagnostics'}
-        className="rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 p-2.5 text-[11px] space-y-1.5"
+      <div
+        data-testid="hamta-diagnostics-empty"
+        dir={isFa ? 'rtl' : 'ltr'}
+        className="rounded-lg border border-[var(--avp-border-subtle)] bg-[var(--avp-bg)] px-2.5 py-2 text-[11px] text-[var(--avp-text-secondary)] flex items-center gap-2"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-semibold text-[var(--avp-text)] flex items-center gap-1.5">
-            <Info className="w-3.5 h-3.5 text-[var(--avp-accent)] shrink-0" aria-hidden="true" />
-            <span>
-              {isFa
-                ? 'موتور دوم همتا (HAMTA) — هم‌ترازی واژگانی و هماهنگی صوت/متن'
-                : 'Engine 2 — HAMTA Word Alignment & Sync'}
-            </span>
-          </div>
-          <bdi
-            dir="ltr"
-            className="font-mono text-[10px] text-[var(--avp-text-muted)]"
-          >
-            {HAMTA_PIPELINE_ARCHITECTURE}
-          </bdi>
-        </div>
-        <p className="text-[var(--avp-text-secondary)] leading-relaxed">
+        <Info className="w-3.5 h-3.5 text-[var(--avp-text-muted)] shrink-0" aria-hidden="true" />
+        <span>
           {isFa
-            ? 'همتا (HAMTA) جدا از موتور تشخیص گفتار شهاب (SHAHAB) عمل می‌کند و می‌تواند متن‌های خروجی شهاب یا متن ویرایش‌شده کاربر را دریافت کند. بدون مدل اختصاصی CTC، همتا بازه‌های گفتار را صادقانه در سطح قطعه لنگرگذاری می‌کند.'
-            : 'HAMTA (Engine 2) runs decoupled from SHAHAB ASR and aligns SHAHAB transcripts or user-corrected scripts with honest confidence reporting.'}
-        </p>
-      </section>
+            ? 'آماده اجرای هم‌ترازی همتا (HAMTA) — بدون مدل CTC خارجی، تنها قطعات گفتار VAD بدون جعل زمان واژه لنگرگذاری می‌شوند.'
+            : 'HAMTA ready — without external CTC evidence, only acoustic VAD segments are anchored without fabricating word timings.'}
+        </span>
+      </div>
     );
   }
 
-  const confidenceTier = result.confidenceSummary?.confidenceTier ?? 'UNAVAILABLE';
-  const uncertainWords = result.words.filter(
-    (w) =>
-      w.status === 'UNALIGNED' ||
-      w.status === 'AMBIGUOUS' ||
-      w.status === 'OUT_OF_AUDIO_RANGE' ||
-      w.status === 'TRANSCRIPT_MISMATCH_SUSPECTED' ||
-      w.status === 'PARTIALLY_ALIGNED' ||
-      (result.backendMode === 'CTC_VITERBI_LOGPROBS' && w.status === 'TIMING_UNAVAILABLE'),
-  );
+  const isHealthyWord = result.effectiveGranularity === 'WORD_LEVEL' && !result.mismatchSuspected;
+  const isError = result.mismatchSuspected || result.effectiveGranularity === 'TIMING_UNAVAILABLE';
+  const toneBorder = isError
+    ? 'border-[var(--avp-danger)]/40 bg-[var(--avp-danger-soft)]/50'
+    : isHealthyWord
+      ? 'border-[var(--avp-success)]/40 bg-[var(--avp-success-soft)]/45'
+      : 'border-[var(--avp-warning)]/40 bg-[var(--avp-warning-soft)]/45';
 
-  const isHealthyWordAligned =
-    result.effectiveGranularity === 'WORD_LEVEL' &&
-    !result.mismatchSuspected &&
-    confidenceTier === 'HIGH_ACOUSTIC';
-
-  const summaryText = isFa
-    ? result.confidenceSummary?.summaryNoticeFa
-    : result.confidenceSummary?.summaryNoticeEn;
+  const wordPct = Math.round(result.coverage.wordCoverageRatio * 100);
+  const segPct = Math.round(result.coverage.segmentCoverageRatio * 100);
+  const unalignedOrAmbiguous = result.words.filter((w) => w.status !== 'ALIGNED');
+  const firstSeekTargetSec =
+    result.segments.find((s) => s.acousticRange !== null)?.acousticRange?.startSec ?? null;
 
   return (
     <section
-      data-testid="hamta-diagnostics-panel"
-      aria-label={isFa ? 'گزارش تشخیص همتا (HAMTA)' : 'HAMTA Alignment Diagnostics'}
-      className="rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/85 p-2.5 text-[11px] space-y-2"
+      data-testid="hamta-alignment-diagnostics-panel"
+      dir={isFa ? 'rtl' : 'ltr'}
+      aria-label={isFa ? 'گزارش عیب‌یابی هم‌ترازی همتا' : 'HAMTA Alignment Diagnostics'}
+      className={`rounded-lg border ${toneBorder} p-2.5 space-y-2 text-[11px] text-[var(--avp-text)]`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--avp-border-subtle)] pb-1.5">
-        <div className="font-semibold text-[var(--avp-text)] flex items-center gap-1.5">
-          {result.mismatchSuspected || confidenceTier === 'UNAVAILABLE' ? (
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-semibold">
+          {isError ? (
             <ShieldAlert className="w-3.5 h-3.5 text-[var(--avp-danger)] shrink-0" aria-hidden="true" />
-          ) : isHealthyWordAligned ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-[var(--avp-accent)] shrink-0" aria-hidden="true" />
+          ) : isHealthyWord ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-[var(--avp-success)] shrink-0" aria-hidden="true" />
           ) : (
             <AlertTriangle className="w-3.5 h-3.5 text-[var(--avp-warning)] shrink-0" aria-hidden="true" />
           )}
-          <span>
-            {isFa ? 'گزارش هم‌ترازی همتا (HAMTA)' : 'HAMTA Alignment Diagnostics'}
+          <span>{formatOverallStatusLabel(result.overallStatus, isFa)}</span>
+          <span className="text-[var(--avp-text-muted)] font-normal">·</span>
+          <span className="text-[var(--avp-text-secondary)] font-normal">
+            {formatBackendLabel(result.backendMode, isFa)}
           </span>
         </div>
-        <bdi dir="ltr" className="font-mono text-[10px] text-[var(--avp-text-muted)]">
-          {HAMTA_PIPELINE_ARCHITECTURE}
-        </bdi>
+
+        <div className="flex items-center gap-2 font-mono tabular-nums text-[10px] text-[var(--avp-text-secondary)]">
+          <span>
+            {result.invariantCheck.passed ? (
+              <span className="inline-flex items-center gap-1 text-[var(--avp-success-text)]">
+                <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                {isFa ? 'اصول ساختاری معتبر' : 'Invariants OK'}
+              </span>
+            ) : (
+              <span className="text-[var(--avp-danger-text)]">
+                {isFa ? 'نقض ساختار' : 'Invariant Violation'}
+              </span>
+            )}
+          </span>
+          <bdi dir="ltr">{result.latencyMs.toFixed(1)}ms</bdi>
+        </div>
       </div>
 
-      {summaryText && (
-        <p
-          data-testid="hamta-summary-notice"
-          className="text-[var(--avp-text-secondary)] leading-relaxed"
-        >
-          {summaryText}
-        </p>
-      )}
-
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
-        <div className="rounded border border-[var(--avp-border-subtle)] bg-[var(--avp-surface)] px-2 py-1">
-          <div className="text-[var(--avp-text-muted)]">
-            {isFa ? 'مسیر هم‌ترازی' : 'Backend Mode'}
+      {/* Metrics Grid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-[var(--avp-border-subtle)]">
+        <div>
+          <div className="text-[10px] text-[var(--avp-text-muted)]">
+            {isFa ? 'دقت سطح خروجی' : 'Granularity'}
           </div>
-          <div className="font-medium text-[var(--avp-text)] truncate">
-            {formatBackendLabel(result.backendMode, isFa)}
-          </div>
+          <div className="font-medium">{formatGranularityLabel(result.effectiveGranularity, isFa)}</div>
         </div>
-        <div className="rounded border border-[var(--avp-border-subtle)] bg-[var(--avp-surface)] px-2 py-1">
-          <div className="text-[var(--avp-text-muted)]">
-            {isFa ? 'دقت ساختاری' : 'Granularity'}
+        <div>
+          <div className="text-[10px] text-[var(--avp-text-muted)]">
+            {isFa ? 'پوشش واژه' : 'Word Coverage'}
           </div>
-          <div className="font-medium text-[var(--avp-text)]">
-            {formatGranularityLabel(result.effectiveGranularity, isFa)}
-          </div>
-        </div>
-        <div className="rounded border border-[var(--avp-border-subtle)] bg-[var(--avp-surface)] px-2 py-1">
-          <div className="text-[var(--avp-text-muted)]">
-            {isFa ? 'سطح اطمینان' : 'Confidence Tier'}
-          </div>
-          <div className="font-medium text-[var(--avp-text)]">
-            {formatConfidenceTierLabel(confidenceTier, isFa)}
-          </div>
-        </div>
-        <div className="rounded border border-[var(--avp-border-subtle)] bg-[var(--avp-surface)] px-2 py-1 tabular-nums">
-          <div className="text-[var(--avp-text-muted)]">
-            {isFa ? 'پوشش واژه / قطعه' : 'Word / Seg Coverage'}
-          </div>
-          <div className="font-medium text-[var(--avp-text)]">
+          <div className="font-mono tabular-nums">
             <bdi dir="ltr">
-              {result.coverage.alignedWordCount}/{result.coverage.alignableWordCount}w ·{' '}
-              {result.coverage.alignedSegmentCount}/{result.coverage.totalSegmentCount}s
+              {result.coverage.alignedWordCount}/{result.coverage.totalWordCount} ({wordPct}%)
+            </bdi>
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-[var(--avp-text-muted)]">
+            {isFa ? 'قطعات گفتار VAD' : 'Speech Segments'}
+          </div>
+          <div className="font-mono tabular-nums">
+            <bdi dir="ltr">
+              {result.coverage.alignedSegmentCount}/{result.coverage.totalSegmentCount} ({segPct}%)
+            </bdi>
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-[var(--avp-text-muted)]">
+            {isFa ? 'مدل / کش' : 'Model / Cache'}
+          </div>
+          <div className="font-mono tabular-nums truncate" title={`${result.modelId} (${result.modelRevision})`}>
+            <bdi dir="ltr">
+              {result.modelId} · {result.cacheHit ? 'HIT' : 'FRESH'}
             </bdi>
           </div>
         </div>
       </div>
 
-      {result.mismatchSuspected && result.mismatchReasons.length > 0 && (
-        <div
-          data-testid="hamta-mismatch-alert"
-          role="alert"
-          className="rounded border border-[var(--avp-danger)]/40 bg-[var(--avp-danger-soft)]/70 px-2.5 py-1.5 text-[11px] text-[var(--avp-text)] space-y-0.5"
-        >
-          <div className="font-semibold">
-            {isFa ? 'عدم تطابق صوت و متن تشخیص داده شد:' : 'Transcript / Audio Mismatch Detected:'}
-          </div>
-          {result.mismatchReasons.map((reason, idx) => (
-            <div key={idx} className="text-[10px] text-[var(--avp-text-secondary)]">
-              • {reason}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {result.strategyDecision?.downgradedFrom && (
-        <div
-          data-testid="hamta-strategy-downgrade"
-          className="rounded border border-[var(--avp-warning)]/35 bg-[var(--avp-warning-soft)]/50 px-2.5 py-1 text-[10px] text-[var(--avp-text-secondary)]"
-        >
-          {isFa
-            ? `تنزل مسیر از ${formatBackendLabel(result.strategyDecision.downgradedFrom, true)}: ${result.strategyDecision.selectionReasons[0] ?? 'شواهد آکوستیک ناکافی'}`
-            : `Downgraded from ${formatBackendLabel(result.strategyDecision.downgradedFrom, false)}: ${result.strategyDecision.selectionReasons[0] ?? 'Insufficient acoustic evidence'}`}
-        </div>
-      )}
+      {/* Honest Calibration & Notice */}
+      <div className="text-[11px] text-[var(--avp-text-secondary)] leading-relaxed flex flex-wrap items-center justify-between gap-2">
+        <span>
+          {isFa ? result.confidenceSummary.summaryNoticeFa : result.confidenceSummary.summaryNoticeEn}
+        </span>
+        {onSeekSec && firstSeekTargetSec !== null && (
+          <button
+            type="button"
+            data-testid="btn-hamta-seek-first-segment"
+            onClick={() => onSeekSec(firstSeekTargetSec)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[10px] font-mono tabular-nums cursor-pointer"
+          >
+            <Clock className="w-3 h-3" aria-hidden="true" />
+            <bdi dir="ltr">{firstSeekTargetSec.toFixed(2)}s</bdi>
+          </button>
+        )}
+      </div>
 
       {!compact && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[var(--avp-text-muted)] tabular-nums">
-          <span>
-            {isFa
-              ? `ترکیب نیم‌فاصله: ${result.preparedText.zwnjCompoundCount}`
-              : `ZWNJ Compounds: ${result.preparedText.zwnjCompoundCount}`}
-          </span>
-          <span>
-            {isFa
-              ? `اعداد نیازمند بسط گفتاری: ${result.preparedText.numericRiskCount}`
-              : `Numeric Tokens: ${result.preparedText.numericRiskCount}`}
-          </span>
-          <span>
-            {isFa
-              ? `واژگان نامطمئن/ناهم‌تراز: ${uncertainWords.length}`
-              : `Uncertain/Unaligned: ${uncertainWords.length}`}
-          </span>
-          {Array.isArray(result.pauses) && result.pauses.length > 0 && (
-            <span>
-              {isFa
-                ? `مکث/سکوت بین واژگان: ${result.pauses.length}`
-                : `Pause Spans: ${result.pauses.length}`}
-            </span>
+        <>
+          {/* Mismatch Reasons */}
+          {result.mismatchReasons.length > 0 && (
+            <ul className="list-disc list-inside text-[var(--avp-danger-text)] space-y-0.5 pt-1 border-t border-[var(--avp-border-subtle)]">
+              {result.mismatchReasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
           )}
-          {result.segments.length > 0 && result.segments[0].acousticRange && onSeekSec && (
-            <button
-              type="button"
-              data-testid="btn-hamta-seek-first-segment"
-              onClick={() => onSeekSec(result.segments[0].acousticRange!.startSec)}
-              className="text-[var(--avp-accent-text)] underline cursor-pointer ms-auto"
-            >
-              {isFa ? 'پرش به ابتدای گفتار همتا' : 'Seek to Anchored Speech'}
-            </button>
+
+          {/* Unaligned / Ambiguous Word Summary */}
+          {unalignedOrAmbiguous.length > 0 && (
+            <div className="pt-1 border-t border-[var(--avp-border-subtle)] space-y-1">
+              <div className="text-[10px] text-[var(--avp-text-muted)]">
+                {isFa
+                  ? `واژگان نیازمند بررسی یا فاقد زمان‌بندی واژگانی (${unalignedOrAmbiguous.length}):`
+                  : `Unaligned / Ambiguous tokens (${unalignedOrAmbiguous.length}):`}
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                {unalignedOrAmbiguous.slice(0, 12).map((w) => (
+                  <span
+                    key={w.wordId}
+                    className="px-1.5 py-0.5 rounded border border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)]"
+                    title={w.timingReliabilityReason}
+                  >
+                    {w.originalSurface} ({w.status})
+                  </span>
+                ))}
+                {unalignedOrAmbiguous.length > 12 && (
+                  <span className="text-[var(--avp-text-muted)]">
+                    +{unalignedOrAmbiguous.length - 12} {isFa ? 'مورد دیگر' : 'more'}
+                  </span>
+                )}
+              </div>
+            </div>
           )}
-        </div>
+
+          {/* Raw Score Disclaimer */}
+          {result.confidenceSummary.meanRawScore !== null && (
+            <div className="text-[10px] font-mono text-[var(--avp-text-muted)] pt-1 border-t border-[var(--avp-border-subtle)]">
+              <bdi dir="ltr">
+                meanRawScore={result.confidenceSummary.meanRawScore} ·{' '}
+                {result.confidenceSummary.rawScoreCalibrationState} · noFabricatedSplits=
+                {String(result.invariantCheck.noFabricatedUniformWordSplitVerified)}
+              </bdi>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

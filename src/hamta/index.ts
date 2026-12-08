@@ -1,5 +1,11 @@
-export * from './HamtaAlignmentEngine.ts';
-export * from './HamtaStudioAdapter.ts';
-export * from './HamtaAdapters.ts';
-export * from './HamtaCtcEvidenceProvider.ts';
-export * from './HamtaEvaluationHarness.ts';
+/**
+ * HAMTA (همتا) — Engine 2 Canonical Barrel Exports
+ */
+
+export * from './HamtaAlignmentEngine';
+export * from './HamtaAdapters';
+export * from './HamtaStudioAdapter';
+export * from './HamtaCtcEvidenceProvider';
+export * from './HamtaEvaluationHarness';
+export * from './HamtaBenchmarkSuite';
+export * from './HamtaBenchmarkPersistence';

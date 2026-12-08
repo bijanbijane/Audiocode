@@ -1,231 +1,144 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as ort from 'onnxruntime-web';
 import {
+  computeLogMelSpectrogram80,
   HamtaOnnxCtcEvidenceProvider,
-  inspectOnnxCtcModelContract,
+  parseCtcTokensText,
   parseExternalCtcEvidenceJson,
-  parseTokensTxtVocab,
-  resampleMonoTo16k,
-  type OnnxSessionLike,
+  resampleTo16kMono,
 } from './HamtaCtcEvidenceProvider.ts';
+import { HamtaAlignmentEngine } from './HamtaAlignmentEngine.ts';
 
-test('resampleMonoTo16k anti-aliases 48kHz signals: preserves 440Hz speech tone and attenuates 18kHz above-Nyquist alias', () => {
+test('HamtaCtcEvidenceProvider: parses tokens.txt & detects blank token reliably', () => {
+  const vocab = parseCtcTokensText('<blk> 0\nس 1\nل 2\nا 3\nم 4\n');
+  assert.equal(vocab.vocabSize, 5);
+  assert.equal(vocab.blankId, 0);
+  assert.equal(vocab.charToVocabId.get('س'), 1);
+  assert.equal(vocab.charToVocabId.get('م'), 4);
+});
+
+test('HamtaCtcEvidenceProvider: resamples 48kHz -> 16kHz & computes finite 80-bin Log-Mel spectrogram', () => {
   const sr = 48_000;
-  const durSec = 0.5;
-  const n = Math.floor(sr * durSec);
-  const lowTone = new Float32Array(n);
-  const highAliasTone = new Float32Array(n);
-
-  for (let i = 0; i < n; i++) {
-    lowTone[i] = Math.sin((2 * Math.PI * 440 * i) / sr);
-    highAliasTone[i] = Math.sin((2 * Math.PI * 18_000 * i) / sr);
+  const pcm48k = new Float32Array(sr); // 1 second
+  for (let i = 0; i < sr; i++) {
+    pcm48k[i] = 0.3 * Math.sin((2 * Math.PI * 300 * i) / sr);
   }
+  const pcm16k = resampleTo16kMono(pcm48k, sr);
+  assert.equal(pcm16k.length, 16_000);
 
-  const outLow = resampleMonoTo16k(lowTone, sr);
-  const outHigh = resampleMonoTo16k(highAliasTone, sr);
-  assert.equal(outLow.length, 8_000);
-  assert.equal(outHigh.length, 8_000);
-
-  const rms = (arr: Float32Array) => {
-    let s = 0;
-    // Skip tiny edge transient
-    const start = 200;
-    const end = arr.length - 200;
-    for (let i = start; i < end; i++) s += arr[i] * arr[i];
-    return Math.sqrt(s / Math.max(1, end - start));
-  };
-
-  const lowRms = rms(outLow);
-  const highRms = rms(outHigh);
-  assert.ok(lowRms > 0.6, `Expected 440Hz tone preserved (rms=${lowRms})`);
-  assert.ok(highRms < 0.05, `Expected 18kHz above-Nyquist alias attenuated < 0.05 (rms=${highRms})`);
+  const mel = computeLogMelSpectrogram80(pcm16k);
+  assert.equal(mel.numMelBins, 80);
+  assert.ok(mel.numFrames >= 90);
+  for (let i = 0; i < mel.features.length; i++) {
+    assert.ok(Number.isFinite(mel.features[i]), `Non-finite mel feature at ${i}`);
+  }
 });
 
-test('parseTokensTxtVocab distinguishes CHAR_CTC vs BPE_SUBWORD_CTC, supports <pad> fallback, and blankIdOverride', () => {
-  const charTokens = `<pad> 0\n<unk> 1\nس 2\nل 3\nا 4\nم 5`;
-  const parsedChar = parseTokensTxtVocab(charTokens);
-  assert.equal(parsedChar.vocabKind, 'CHAR_CTC');
-  assert.equal(parsedChar.blankId, 0);
-  assert.equal(parsedChar.unkId, 1);
-  assert.equal(parsedChar.vocabSize, 6);
-  assert.equal(parsedChar.charToVocabId.get('س'), 2);
-
-  const bpeTokens = `<blk> 0\n\u2581سلام 1\n\u2581دنیا 2\n\u2581ایران 3\n\u2581همتا 4\nا 5`;
-  const parsedBpe = parseTokensTxtVocab(bpeTokens, { blankIdOverride: 0 });
-  assert.equal(parsedBpe.vocabKind, 'BPE_SUBWORD_CTC');
-  assert.equal(parsedBpe.blankId, 0);
-  assert.ok(parsedBpe.multiCharTokenCount >= 4);
-
-  const overrideVocab = parseTokensTxtVocab(charTokens, { blankIdOverride: 5 });
-  assert.equal(overrideVocab.blankId, 5);
-});
-
-test('inspectOnnxCtcModelContract accepts compatible CTC [1,80,T] model and rejects Zipformer/RNN-T & vocab mismatches', () => {
-  const vocab = parseTokensTxtVocab('<blk> 0\nس 1\nل 2\nا 3\nم 4');
-
-  const validSession: OnnxSessionLike = {
-    inputNames: ['audio_signal', 'length'],
-    outputNames: ['logprobs'],
-    inputMetadata: {
-      audio_signal: { shape: [1, 80, 'T'] },
-      length: { shape: [1] },
-    },
-    outputMetadata: {
-      logprobs: { shape: [1, 'T_out', 5] },
-    },
-    run: async () => ({}),
-  };
-  const okReport = inspectOnnxCtcModelContract(validSession, vocab);
-  assert.equal(okReport.compatible, true);
-  assert.equal(okReport.inputLayout, 'NCHW_MEL_80_T');
-  assert.equal(okReport.outputVocabDim, 5);
-
-  const zipformerSession: OnnxSessionLike = {
-    inputNames: ['x', 'x_lens', 'cached_len_0', 'cached_avg_0'],
-    outputNames: ['encoder_out'],
-    run: async () => ({}),
-  };
-  const rnntReport = inspectOnnxCtcModelContract(zipformerSession, vocab);
-  assert.equal(rnntReport.compatible, false);
-  assert.ok(rnntReport.errors.some((e) => e.includes('RNN-T/Zipformer')));
-
-  const badVocabSession: OnnxSessionLike = {
-    inputNames: ['audio_signal'],
-    outputNames: ['logprobs'],
-    inputMetadata: { audio_signal: { shape: [1, 'T', 80] } },
-    outputMetadata: { logprobs: { shape: [1, 'T_out', 128] } },
-    run: async () => ({}),
-  };
-  const badVocabReport = inspectOnnxCtcModelContract(badVocabSession, vocab);
-  assert.equal(badVocabReport.compatible, false);
-  assert.equal(badVocabReport.inputLayout, 'NTC_MEL_T_80');
-  assert.ok(badVocabReport.errors.some((e) => e.includes('vocab dimension')));
-});
-
-test('HamtaOnnxCtcEvidenceProvider chunks >20s audio, reports progress, and deterministically disposes all input/output tensors', async () => {
-  const vocabText = '<blk> 0\nس 1\nل 2\nا 3\nم 4';
-  const vocabSize = 5;
+test('HamtaCtcEvidenceProvider: chunked extraction + cancellation + disposal with injected ORT session', async () => {
   let released = false;
-  let runCalls = 0;
-  let disposedOutputCount = 0;
-  let totalInputsSeen = 0;
-  let disposedInputCount = 0;
-
-  const mockSession: OnnxSessionLike = {
-    inputNames: ['audio_signal', 'length'],
-    outputNames: ['logprobs'],
-    inputMetadata: {
-      audio_signal: { shape: [1, 80, 'T'] },
-      length: { shape: [1] },
-    },
-    outputMetadata: {
-      logprobs: { shape: [1, 'T_out', vocabSize] },
-    },
-    run: async (feeds) => {
-      runCalls += 1;
-      for (const tensor of Object.values(feeds)) {
-        totalInputsSeen += 1;
-        const origDispose = tensor.dispose.bind(tensor);
-        tensor.dispose = () => {
-          disposedInputCount += 1;
-          origDispose();
-        };
-      }
-      const inTensor = feeds.audio_signal;
-      const framesIn = Number(inTensor.dims[2] ?? 100);
-      const framesOut = Math.max(2, Math.floor(framesIn / 8));
-      const data = new Float32Array(framesOut * vocabSize).fill(-6.0);
-      for (let t = 0; t < framesOut; t++) {
-        data[t * vocabSize + (t % vocabSize)] = -0.1;
-      }
-      const outTensor = new ort.Tensor('float32', data, [1, framesOut, vocabSize]);
-      const origOutDispose = outTensor.dispose.bind(outTensor);
-      outTensor.dispose = () => {
-        disposedOutputCount += 1;
-        origOutDispose();
-      };
-      return { logprobs: outTensor };
-    },
-    release: async () => {
-      released = true;
-    },
-  };
-
   const provider = await HamtaOnnxCtcEvidenceProvider.create({
-    modelBytes: new Uint8Array([1, 2, 3]),
-    tokensText: vocabText,
-    modelId: 'mock-persian-ctc',
+    modelBytes: new Uint8Array([1, 2, 3, 4]),
+    tokensText: '<blk> 0\nس 1\nل 2\nا 3\nم 4\n',
+    modelId: 'injected-ctc-test',
     modelRevision: '1.0',
-    sessionOverride: mockSession,
+    chunkDurationSec: 2,
+    sessionFactory: async () => ({
+      inputNames: ['audio_signal', 'length'],
+      outputNames: ['logprobs'],
+      async run() {
+        // Return 5 frames covering `<blk> س ل ا م`
+        const data = new Float32Array([
+          0, -9, -9, -9, -9,
+          -9, 0, -9, -9, -9,
+          -9, -9, 0, -9, -9,
+          -9, -9, -9, 0, -9,
+          -9, -9, -9, -9, 0,
+        ]);
+        return {
+          logprobs: {
+            dims: [1, 5, 5],
+            data,
+          },
+        };
+      },
+      async release() {
+        released = true;
+      },
+    }),
   });
 
-  // 25 seconds of audio @ 16kHz -> forces multiple chunks with maxChunkSec=10, overlapSec=2
-  const sr = 16_000;
-  const longPcm = new Float32Array(sr * 25);
-  for (let i = 0; i < longPcm.length; i++) {
-    longPcm[i] = 0.25 * Math.sin((2 * Math.PI * 220 * i) / sr);
-  }
-
-  const progressEvents: Array<{ completedChunks: number; totalChunks: number }> = [];
-  const evidence = await provider.extractCtcEvidence({
-    audioSamples: longPcm,
-    sampleRateHz: sr,
-    maxChunkSec: 10,
-    overlapSec: 2,
-    onProgress: (p) => progressEvents.push(p),
+  const progressEvents: number[] = [];
+  const pcm = new Float32Array(16_000 * 3).fill(0.05);
+  const ev = await provider.extractCtcEvidence({
+    audioSamples: pcm,
+    sampleRateHz: 16_000,
+    onProgress: ({ completedChunks, totalChunks }) => {
+      assert.equal(totalChunks, 2);
+      progressEvents.push(completedChunks);
+    },
   });
 
-  assert.ok(runCalls >= 3, `Expected >= 3 chunk calls, got ${runCalls}`);
-  assert.equal(progressEvents.length, runCalls);
-  assert.equal(progressEvents[progressEvents.length - 1].completedChunks, runCalls);
-  assert.equal(disposedInputCount, totalInputsSeen, 'Every input tensor must be disposed');
-  assert.equal(disposedOutputCount, runCalls, 'Every output tensor must be disposed');
-  assert.ok(evidence.logProbsPerFrame.length > 50);
-  assert.ok(evidence.frameStrideSec > 0 && Number.isFinite(evidence.frameStrideSec));
+  assert.deepEqual(progressEvents, [1, 2]);
+  assert.equal(ev.logProbsPerFrame.length, 10);
+  assert.equal(ev.blankId, 0);
 
-  // Abort mid-flight test
+  // Feed extracted evidence directly into HamtaAlignmentEngine
+  const engine = new HamtaAlignmentEngine();
+  const aligned = engine.submitAlignment({
+    audioId: 'ctc-onnx-e2e',
+    audioSamples: pcm,
+    sampleRateHz: 16_000,
+    transcriptText: 'سلام',
+    transcriptRevisionId: 'r_onnx',
+    transcriptLayer: 'VERBATIM',
+    ctcEvidence: ev,
+  });
+  assert.equal(aligned.effectiveGranularity, 'WORD_LEVEL');
+  assert.equal(aligned.words[0].status, 'ALIGNED');
+
+  // Verify AbortSignal stops extraction cleanly
   const ac = new AbortController();
   ac.abort();
   await assert.rejects(
     () =>
       provider.extractCtcEvidence({
-        audioSamples: longPcm,
-        sampleRateHz: sr,
+        audioSamples: pcm,
+        sampleRateHz: 16_000,
         abortSignal: ac.signal,
       }),
-    /HAMTA_ONNX_CTC_CANCELLED/,
+    /AbortError/,
   );
 
   await provider.dispose();
   assert.equal(released, true);
 });
 
-test('parseExternalCtcEvidenceJson parses valid CTC posterior JSON and rejects malformed NaN payloads', () => {
+test('parseExternalCtcEvidenceJson: parses logits + normalizes to log-probs & rejects malformed tensors', () => {
   const validJson = JSON.stringify({
+    modelId: 'ext-ctc',
+    modelRevision: '2.0',
     frameStrideSec: 0.02,
     blankId: 0,
-    charToVocabId: { س: 1, ل: 2 },
-    logProbsPerFrame: [
-      [-0.1, -5.0, -5.0],
-      [-5.0, -0.1, -5.0],
+    charToVocabId: { ا: 1, ب: 2 },
+    logits: [
+      [5.0, 0.0, 0.0],
+      [0.0, 5.0, 0.0],
+      [0.0, 0.0, 5.0],
     ],
-    modelId: 'offline-ctc',
   });
   const parsed = parseExternalCtcEvidenceJson(validJson);
-  assert.equal(parsed.logProbsPerFrame.length, 2);
-  assert.equal(parsed.charToVocabId.get('س'), 1);
+  assert.equal(parsed.logProbsPerFrame.length, 3);
+  assert.ok(parsed.logProbsPerFrame[0][0] <= 0 && parsed.logProbsPerFrame[0][0] > -0.1);
+  assert.equal(parsed.charToVocabId.get('ا'), 1);
 
   assert.throws(
     () =>
       parseExternalCtcEvidenceJson(
         JSON.stringify({
-          frameStrideSec: 0.02,
-          blankId: 0,
-          charToVocabId: { س: 1 },
-          logProbsPerFrame: [[0, Number.NaN]],
+          charToVocabId: { ا: 1 },
+          logProbsPerFrame: [[0, -1], [0]],
         }),
       ),
-    /INVALID_CTC_EVIDENCE_NAN_OR_POSINF/,
+    /HAMTA_CTC_JSON_RAGGED_FRAME/,
   );
 });

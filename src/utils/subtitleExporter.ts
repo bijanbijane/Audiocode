@@ -13,11 +13,18 @@
  */
 
 export type TranscriptExportFormat = 'txt' | 'srt' | 'vtt' | 'json';
+export type ExportAlignmentTimingClass =
+  | 'ACOUSTIC_WORD_LEVEL'
+  | 'SEGMENT_LEVEL'
+  | 'ESTIMATED'
+  | 'UNALIGNED';
 
 export interface ExportableWordTiming {
   readonly word: string;
   readonly startSec: number;
   readonly endSec: number;
+  readonly timingClass?: ExportAlignmentTimingClass;
+  readonly alignmentStatus?: string;
 }
 
 export interface ExportableTranscriptSegment {
@@ -28,6 +35,9 @@ export interface ExportableTranscriptSegment {
   readonly language?: string;
   readonly speaker?: string;
   readonly timestampGranularity?: 'WORD' | 'SEGMENT' | 'RECORDING' | 'UNAVAILABLE';
+  readonly timingClass?: ExportAlignmentTimingClass;
+  readonly alignmentStatus?: string;
+  readonly alignmentProvenance?: string;
   readonly words?: readonly ExportableWordTiming[];
 }
 
@@ -94,15 +104,47 @@ function normalizeSegmentsForExport(
     const endSec = Math.max(startSec + 0.05, rawEnd);
     lastEnd = endSec;
 
-    // Preserve genuine word timestamps ONLY when present; never fabricate them.
-    const words =
+    // Preserve genuine word timestamps ONLY when present; never fabricate or mislabel segment timings as acoustic word-level.
+    const words: ExportableWordTiming[] =
       Array.isArray(seg.words) && seg.words.length > 0
         ? seg.words.map((w) => {
             const ws = clampNonNegative(w.startSec) + offset;
             const we = Math.max(ws + 0.02, clampNonNegative(w.endSec) + offset);
-            return { word: w.word, startSec: Number(ws.toFixed(3)), endSec: Number(we.toFixed(3)) };
+            return {
+              word: w.word,
+              startSec: Number(ws.toFixed(3)),
+              endSec: Number(we.toFixed(3)),
+              ...(w.timingClass ? { timingClass: w.timingClass } : {}),
+              ...(w.alignmentStatus ? { alignmentStatus: w.alignmentStatus } : {}),
+            };
           })
         : [];
+
+    const hasAcousticWords =
+      words.length > 0 &&
+      (seg.timingClass === 'ACOUSTIC_WORD_LEVEL' ||
+        seg.timestampGranularity === 'WORD' ||
+        words.every((w) => w.timingClass === 'ACOUSTIC_WORD_LEVEL')) &&
+      seg.timingClass !== 'SEGMENT_LEVEL' &&
+      seg.timingClass !== 'ESTIMATED' &&
+      seg.timingClass !== 'UNALIGNED';
+
+    const resolvedGranularity: ExportableTranscriptSegment['timestampGranularity'] = hasAcousticWords
+      ? 'WORD'
+      : seg.timestampGranularity ??
+        (seg.timingClass === 'UNALIGNED'
+          ? 'UNAVAILABLE'
+          : seg.timingClass === 'SEGMENT_LEVEL' || seg.timingClass === 'ESTIMATED'
+            ? 'SEGMENT'
+            : 'SEGMENT');
+
+    const resolvedTimingClass: ExportAlignmentTimingClass =
+      seg.timingClass ??
+      (hasAcousticWords
+        ? 'ACOUSTIC_WORD_LEVEL'
+        : resolvedGranularity === 'UNAVAILABLE'
+          ? 'UNALIGNED'
+          : 'SEGMENT_LEVEL');
 
     return {
       id: seg.id,
@@ -111,10 +153,10 @@ function normalizeSegmentsForExport(
       text: seg.text.trim(),
       language: seg.language,
       speaker: seg.speaker,
-      timestampGranularity:
-        words.length > 0
-          ? 'WORD'
-          : seg.timestampGranularity ?? 'SEGMENT',
+      timestampGranularity: resolvedGranularity,
+      timingClass: resolvedTimingClass,
+      alignmentStatus: seg.alignmentStatus,
+      alignmentProvenance: seg.alignmentProvenance,
       words,
     };
   });
@@ -198,6 +240,9 @@ export function exportTranscript(options: TranscriptExportOptions): TranscriptEx
           language: seg.language ?? 'unknown',
           speaker: seg.speaker ?? null,
           timestampGranularity: seg.timestampGranularity ?? 'SEGMENT',
+          timingClass: seg.timingClass ?? 'SEGMENT_LEVEL',
+          alignmentStatus: seg.alignmentStatus ?? null,
+          alignmentProvenance: seg.alignmentProvenance ?? null,
           words: seg.words ?? [],
         })),
       };

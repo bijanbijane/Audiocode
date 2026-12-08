@@ -39,6 +39,7 @@ export type WorkspaceTab =
   | 'graph'
   | 'storage'
   | 'shahab'
+  | 'hamta-benchmark'
   | 'research'
   | 'security'
   | 'portal';
@@ -488,17 +489,19 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             <span>
               {activeTab === 'shahab'
                 ? 'LAB · SHAHAB'
-                : activeTab === 'graph'
-                  ? 'LAB · GRAPH'
-                  : activeTab === 'storage'
-                    ? 'LAB · OPFS'
-                    : activeTab === 'research'
-                      ? 'LAB · RESEARCH'
-                      : activeTab === 'security'
-                        ? 'LAB · SECURITY'
-                        : activeTab === 'portal'
-                          ? 'LAB · PORTAL'
-                          : 'LAB'}
+                : activeTab === 'hamta-benchmark'
+                  ? 'LAB · HAMTA'
+                  : activeTab === 'graph'
+                    ? 'LAB · GRAPH'
+                    : activeTab === 'storage'
+                      ? 'LAB · OPFS'
+                      : activeTab === 'research'
+                        ? 'LAB · RESEARCH'
+                        : activeTab === 'security'
+                          ? 'LAB · SECURITY'
+                          : activeTab === 'portal'
+                            ? 'LAB · PORTAL'
+                            : 'LAB'}
             </span>
             <ChevronDown className="w-3 h-3 shrink-0" aria-hidden="true" />
           </button>
@@ -513,6 +516,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                 [
                   { id: 'studio' as const, testId: 'lab-nav-studio', label: isFa ? 'استودیوی تدوین صوت' : 'Audio Editing Studio', icon: <Layers className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
                   { id: 'shahab' as const, testId: 'lab-nav-shahab', label: 'SHAHAB LAB (ASR Observatory)', icon: <Cpu className="w-3.5 h-3.5 text-[var(--avp-warning)]" /> },
+                  { id: 'hamta-benchmark' as const, testId: 'lab-nav-hamta-benchmark', label: isFa ? 'بنچمارک هم‌ترازی همتا' : 'HAMTA Alignment Benchmark', icon: <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
                   { id: 'graph' as const, testId: 'lab-nav-graph', label: isFa ? 'گراف پردازش و PDC' : 'Processing Graph & PDC', icon: <GitMerge className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
                   { id: 'storage' as const, testId: 'lab-nav-storage', label: isFa ? 'ذخیره‌سازی OPFS و کش' : 'OPFS Storage Broker', icon: <HardDrive className="w-3.5 h-3.5 text-[var(--avp-success)]" /> },
                   { id: 'research' as const, testId: 'lab-nav-asr-lab', label: isFa ? 'آزمایشگاه تحقیقاتی ASR' : 'ASR Research Lab', icon: <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
@@ -846,6 +850,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
                 [
                   { id: 'studio' as const, label: isFa ? 'استودیوی تدوین صوت' : 'Audio Editing Studio', icon: <Layers className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
                   { id: 'shahab' as const, label: 'SHAHAB LAB', icon: <Cpu className="w-3.5 h-3.5 text-[var(--avp-warning)]" /> },
+                  { id: 'hamta-benchmark' as const, label: isFa ? 'بنچمارک همتا' : 'HAMTA Benchmark', icon: <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
                   { id: 'graph' as const, label: isFa ? 'گراف پردازش و PDC' : 'Processing Graph & PDC', icon: <GitMerge className="w-3.5 h-3.5 text-[var(--avp-accent)]" /> },
                   { id: 'storage' as const, label: isFa ? 'ذخیره‌سازی OPFS و کش' : 'OPFS Storage Broker', icon: <HardDrive className="w-3.5 h-3.5 text-[var(--avp-success)]" /> },
                   { id: 'research' as const, label: isFa ? 'آزمایشگاه تحقیقاتی ASR' : 'ASR Research Lab', icon: <FlaskConical className="w-3.5 h-3.5 text-[var(--avp-brand)]" /> },
