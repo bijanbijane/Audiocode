@@ -2,9 +2,10 @@ name: AVAPARDAZ Quality & Release Gates (AVP-P0-005 / AVP-P0-006 / AVP-P0-007)
 
 on:
   push:
-    branches: [main, master, codex/avapardaz-audio-engines, docs/r0-baseline-audit-2026-11-27, feat/r6-target-specific-release-packaging, integration/r6-wp08-reconciled-2026-11-29]
+    # AUD-01-R2-013: keep triggers on live branches only (main + active fix branch).
+    branches: [main, fix/browser-asr-missing-model-preflight]
   pull_request:
-    branches: [main, master, docs/r0-baseline-audit-2026-11-27]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

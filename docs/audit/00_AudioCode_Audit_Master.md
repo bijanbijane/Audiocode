@@ -1,0 +1,38 @@
+# AudioCode Audit Master — Progress Ledger
+
+**مخزن:** `bijanbijane/Audiocode`  
+**مرجع تخصصی مرحلهٔ ۰۱:** `01_GitHub_Repository_and_Branches.md`  
+**یادداشت:** فایل مادر کامل خارج از این کلون آپلود نشده بود؛ این ledger فقط وضعیت Discovery و پیشرفت اصلاح‌های کد را ثبت می‌کند.
+
+## Discovery — تثبیت وضعیت مخزن (Cloud, 2026-12-09)
+
+| مورد | مقدار مشاهده‌شده | حکم |
+|---|---|---|
+| Live default branch | `main` | تأیید |
+| Live HEAD `main` | `14f6bb6ef3a944e851fca23a43c18109394a9912` | یک commit جلوتر از baseline ممیزی `08647715...` |
+| Live branches | `main`, `fix/browser-asr-missing-model-preflight` (`401eaa8...`) | ۲ شاخه |
+| Open PRs | ۰ | تأیید |
+| Cloud clone HEAD | برابر `origin/main` (`14f6bb6...`) | AUD-01-001 برای این محیط بسته شد |
+| Fetch refspec (cloud) | `+refs/heads/*:refs/remotes/origin/*` | AUD-01-002 برای این محیط بسته شد |
+| حذف/ادغام/force-push | انجام نشد | رعایت اصل ایمنی |
+
+### یافته‌های AUD-01 که در این محیط قابل بستن نبودند
+
+- AUD-01-003 / AUD-01-004 / AUD-01-005: متعلق به clone مک و worktreeهای محلی کاربر هستند؛ در کلون کلود موجود نیستند و بدون snapshot محلی دست نخورده‌اند.
+- AUD-01-R2-003: CI روی `14f6bb6` و `0864771` همچنان failure با jobهای صفر step و log ناموجود؛ علت در دادهٔ موجود نامشخص مانده است.
+
+## Remediation progress
+
+| Finding | اقدام کد | وضعیت | شواهد |
+|---|---|---|---|
+| AUD-01-R2-002 | حذف `contents/write` و `pull-requests/write` از handoff؛ `persist-credentials: false`؛ allowlist میزبان bundle | اصلاح‌شده در شاخهٔ کاری | `.github/workflows/avp-engine02-03-handoff-import.yml` + `scripts/verify-handoff-workflow-security.mjs` |
+| AUD-01-R2-009 | تغییر نام job از «open a draft PR» به verify/import/check | اصلاح‌شده | همان workflow |
+| AUD-01-R2-010 (جزئی) | pin کردن `actions/checkout` و `oven-sh/setup-bun` به SHA کامل در handoff | اصلاح‌شده در همان فایل | SHAهای `11bd7190...` و `735343b6...` |
+| AUD-01-R2-013 (جزئی) | حذف branchهای تاریخی از triggerهای `avapardaz-quality-gates.yml` | اصلاح‌شده | فقط `main` و شاخهٔ fix زنده |
+
+## Next (خارج از این نوبت)
+
+1. تعیین علت واقعی CI failure (runner/billing/policy) با دسترسی log یا rerun کنترل‌شده.
+2. Snapshot کار منتشرنشده روی مک (backup / Momentic / debug worktree).
+3. Pin کردن SHA برای Actions در سایر workflowها.
+4. سیاست branch protection از مسیر UI/دسترسی مجاز.
