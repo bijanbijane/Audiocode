@@ -1,6 +1,8 @@
 # AC-03 Remediation Ledger
 
-**Branch:** `cursor/audit-handoff-workflow-hardening-f277`
+**Branch:** `cursor/audit-handoff-workflow-hardening-f277`  
+**Closure commit:** `05e2955fd73b66970a3bc835e0e4095b679a5159`  
+**Push:** local commit is ready; `git push` failed because the GitHub token on this machine is invalid (`Invalid username or token`).
 
 | ID | Status | Evidence |
 |---|---|---|
