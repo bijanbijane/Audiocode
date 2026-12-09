@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hamtaAuthedFetch } from '../../security/localSessionFetch';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -341,7 +342,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
         }
 
         // Sync real workspace corpus samples & on-disk acoustic model inventory
-        const invRes = await fetch('/api/v1/benchmark/hamta/inventory').catch(() => null);
+        const invRes = await hamtaAuthedFetch('/api/v1/benchmark/hamta/inventory').catch(() => null);
         if (!cancelled && invRes && invRes.ok) {
           const inv = (await invRes.json()) as {
             manifest?: {
@@ -388,7 +389,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
               preferredRealSampleId = preferredRealSampleId ?? ws.sampleId;
               const existingSample = activeSuite.getSample(ws.sampleId);
               if (!existingSample) {
-                const audioRes = await fetch(
+                const audioRes = await hamtaAuthedFetch(
                   `/api/v1/benchmark/hamta/audio/${encodeURIComponent(ws.sampleId)}`,
                 ).catch(() => null);
                 if (audioRes && audioRes.ok) {
@@ -734,7 +735,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
       if (persistenceRef.current) {
         await persistenceRef.current.save(suite.serializeWorkspace());
       }
-      await fetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(saved.sampleId)}`, {
+      await hamtaAuthedFetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(saved.sampleId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(saved),
@@ -779,7 +780,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
 
   const syncAnnotationToWorkspaceDisk = useCallback((record: BenchmarkSampleAnnotationRecord | undefined) => {
     if (!record) return;
-    void fetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(record.sampleId)}`, {
+    void hamtaAuthedFetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(record.sampleId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(record),
@@ -907,7 +908,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
         let resolvedSampleId: string | undefined;
 
         // Persist to workspace Gold Corpus Registry (/data/hamta-gold-corpus/) when backend is online
-        const uploadRes = await fetch('/api/v1/benchmark/hamta/samples/upload', {
+        const uploadRes = await hamtaAuthedFetch('/api/v1/benchmark/hamta/samples/upload', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1170,7 +1171,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
         setBaselineRunId(summary.runId);
       }
       if (summary.sampleRuns.length > 0) {
-        void fetch('/api/v1/benchmark/hamta/runs', {
+        void hamtaAuthedFetch('/api/v1/benchmark/hamta/runs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(summary),
@@ -1909,7 +1910,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                               const nextSplit = e.target.value as DatasetSplitRole;
                               try {
                                 suite.assignSampleSplit(s.sampleId, nextSplit);
-                                void fetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
+                                void hamtaAuthedFetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
                                   method: 'PATCH',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({ split: nextSplit }),
@@ -1942,7 +1943,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                                 type="button"
                                 onClick={() => {
                                   suite.removeSample(s.sampleId);
-                                  void fetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
+                                  void hamtaAuthedFetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
                                     method: 'DELETE',
                                   }).catch(() => undefined);
                                   setPendingDeleteSampleId(null);
@@ -2218,7 +2219,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                             { transcriptText: studioTranscriptDraft },
                             annotatorId,
                           );
-                          void fetch(
+                          void hamtaAuthedFetch(
                             `/api/v1/benchmark/hamta/samples/${encodeURIComponent(selectedSample.sampleId)}`,
                             {
                               method: 'PATCH',

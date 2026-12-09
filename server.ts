@@ -382,7 +382,17 @@ async function startServer() {
         owner: 'HamtaBenchmarkHttpRouter',
         mountPath: '/api/v1/benchmark/hamta',
         authoritative: true,
-        router: createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry),
+        router: (() => {
+          const secured = express.Router();
+          secured.use(
+            audioApiSecurityGuard.middleware({
+              requireAuth: true,
+              requiredScope: 'hamta:benchmark',
+            }),
+          );
+          secured.use(createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
+          return secured;
+        })(),
       },
     ]),
   );

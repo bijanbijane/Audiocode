@@ -13,6 +13,11 @@
  */
 
 import express from 'express';
+import {
+  bindAnnotationActorsFromPrincipal,
+  readHamtaBenchmarkPrincipal,
+  requireHamtaBenchmarkAccess,
+} from './HamtaBenchmarkRouteSecurity.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -725,6 +730,7 @@ export class HamtaWorkspaceRegistry {
 
 export function createHamtaBenchmarkHttpRouter(registry: HamtaWorkspaceRegistry): express.Router {
   const router = express.Router();
+  router.use(requireHamtaBenchmarkAccess());
 
   router.get('/inventory', (_req, res) => {
     try {
@@ -838,18 +844,53 @@ export function createHamtaBenchmarkHttpRouter(registry: HamtaWorkspaceRegistry)
   router.put('/annotations/:sampleId', (req, res) => {
     try {
       const sampleId = String(req.params.sampleId || '').trim();
+      const principal = readHamtaBenchmarkPrincipal(res.locals as Record<string, unknown>);
       const body = req.body as BenchmarkSampleAnnotationRecord | undefined;
-      if (!body || body.sampleId !== sampleId) {
+      if (!principal || !body || body.sampleId !== sampleId) {
         res.status(400).json({ error: 'INVALID_ANNOTATION_PAYLOAD', message: 'sampleId mismatch.' });
         return;
       }
-      const saved = registry.saveAnnotationRecord(body);
+      if (
+        body.reviewState === 'APPROVED_GOLD' &&
+        (body.source === 'SYNTHETIC_FIXTURE' || body.source === 'HAMTA_MODEL_OUTPUT')
+      ) {
+        res.status(400).json({
+          error: 'HAMTA_BENCHMARK_GOLD_APPROVAL_BLOCKED_NON_HUMAN_SOURCE',
+          message: `Refusing Gold approval for source ${body.source}.`,
+        });
+        return;
+      }
+      const bound = bindAnnotationActorsFromPrincipal(body, principal);
+      const saved = registry.saveAnnotationRecord(bound);
       res.json({ annotation: saved });
     } catch (err) {
       res.status(400).json({
         error: 'HAMTA_ANNOTATION_SAVE_FAILED',
         message: err instanceof Error ? err.message : String(err),
       });
+    }
+  });
+
+  router.post('/annotations/:sampleId/approve', (req, res) => {
+    try {
+      const principal = readHamtaBenchmarkPrincipal(res.locals as Record<string, unknown>);
+      const sampleId = String(req.params.sampleId || '').trim();
+      if (!principal) {
+        res.status(401).json({ error: 'AUTH_TOKEN_MISSING', code: 'AUTH_TOKEN_MISSING' });
+        return;
+      }
+      const suite = registry.loadIntoSuite();
+      const approved = suite.approveGoldAnnotation({
+        sampleId,
+        reviewerId: principal.subject,
+        notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+      });
+      const saved = registry.saveAnnotationRecord(approved);
+      res.json({ annotation: saved, auditActor: principal.subject });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const status = message.includes('SELF_APPROVAL') || message.includes('NON_HUMAN') ? 403 : 400;
+      res.status(status).json({ error: 'HAMTA_GOLD_APPROVAL_REJECTED', message });
     }
   });
 
