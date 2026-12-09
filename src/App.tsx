@@ -2946,26 +2946,16 @@ export default function App() {
     originalSampleRateHz?: number;
     shahabTokens: PersianWordToken[];
     transcriptRevisionId: string;
+    ctcEvidence?: CtcLogProbEvidence | null;
+    audioSampleCount?: number;
+    audioSha256?: string;
+    readAudioWindow?: (startSample: number, frameCount: number) => Float32Array;
   }): Promise<PersianWordToken[]> => {
-    if (params.shahabTokens.length === 0) return [];
-    const primaryToken = params.shahabTokens[0];
-    const alignOutcome = await workflowRef.current!.alignTrackWithHamta({
-      trackId: primaryToken.trackId,
-      speakerName: primaryToken.speakerName,
-      request: {
-        audioId: params.audioId,
-        audioSamples: params.pcm,
-        sampleRateHz: params.sampleRateHz,
-        originalSampleRateHz: params.originalSampleRateHz,
-        transcriptText: params.shahabTokens.map((t) => t.displayText).join(' '),
-        transcriptRevisionId: params.transcriptRevisionId,
-        transcriptLayer: 'VERBATIM',
-        transcriptOrigin: 'SHAHAB_ASR',
-      },
-      previousTrackTokens: params.shahabTokens,
-      shahabTokens: params.shahabTokens,
+    const { applyHamtaToAsrTokens: applyHamta } = await import('./studio/applyHamtaToAsrTokens');
+    return applyHamta({
+      ...params,
+      workflow: workflowRef.current!,
     });
-    return alignOutcome.tokens;
   };
 
   const handleLoadExternalCtcOnnx = async (onnxFile: File, tokensFile: File) => {
@@ -3721,13 +3711,25 @@ export default function App() {
         return;
       }
 
+      const browserCtcEvidence = outcome.ctcEvidence ?? null;
       const alignedAsrTokens = await applyHamtaToAsrTokens({
         audioId: resolved.asset.id,
-        pcm: pcmData,
+        // AC-02-005: when verified CTC evidence exists, avoid re-materializing full PCM into HAMTA.
+        pcm: browserCtcEvidence ? new Float32Array(0) : pcmData,
+        audioSampleCount: pcmData.length,
+        readAudioWindow: (startSample, frameCount) => {
+          const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
+          const safeEnd = Math.max(
+            safeStart,
+            Math.min(pcmData.length, safeStart + Math.floor(frameCount)),
+          );
+          return pcmData.subarray(safeStart, safeEnd);
+        },
         sampleRateHz: project.sampleRate,
         originalSampleRateHz: resolved.asset.nativeSampleRate,
         shahabTokens: nextTokens,
         transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
+        ctcEvidence: browserCtcEvidence,
       });
       if (!isCurrentAsrRequest()) return;
 
@@ -3997,15 +3999,26 @@ export default function App() {
         }
 
         const nextTokens = outcome.tokens;
+        const sampleCtcEvidence = outcome.ctcEvidence ?? null;
         const alignedSampleTokens =
           nextTokens.length > 0
             ? await applyHamtaToAsrTokens({
                 audioId: primaryAsset.id,
-                pcm: samplePcm,
+                pcm: sampleCtcEvidence ? new Float32Array(0) : samplePcm,
+                audioSampleCount: samplePcm.length,
+                readAudioWindow: (startSample, frameCount) => {
+                  const safeStart = Math.max(0, Math.min(samplePcm.length, Math.floor(startSample)));
+                  const safeEnd = Math.max(
+                    safeStart,
+                    Math.min(samplePcm.length, safeStart + Math.floor(frameCount)),
+                  );
+                  return samplePcm.subarray(safeStart, safeEnd);
+                },
                 sampleRateHz: loaded.sampleRate,
                 originalSampleRateHz: primaryAsset.nativeSampleRate,
                 shahabTokens: nextTokens,
                 transcriptRevisionId: `shahab_local_${Date.now()}`,
+                ctcEvidence: sampleCtcEvidence,
               })
             : nextTokens;
         setTokens(alignedSampleTokens);

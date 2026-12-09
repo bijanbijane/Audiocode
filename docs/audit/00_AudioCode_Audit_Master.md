@@ -31,8 +31,20 @@
 | AUD-01-R2-010 | pin همهٔ `uses: …@vN` به SHA کامل در تمام workflowها | اصلاح‌شده | `scripts/verify-actions-pinned.mjs` |
 | AUD-01-R2-013 | حذف branchهای تاریخی از triggerهای push/PR | اصلاح‌شده | فقط `main` (+ اختیاری `fix/browser-asr-missing-model-preflight`) |
 
+## Phase B — AC-02 architecture remediation
+
+| Finding | اقدام کد | وضعیت | شواهد |
+|---|---|---|---|
+| AC-02-003 | handoff شواهد فریم ASR→HAMTA + wire worker→Studio | اصلاح‌شده | `AsrToHamtaEvidenceHandoff.ts`, worker/client, `BrowserOnnxAsrRuntimeAdapter`, App |
+| AC-02-004 | provenance واقعی (`ASR_FRAME_LOGPROBS` / `USER_LOADED_CTC`)؛ ممنوعیت ساخت از ysLogProbs | اصلاح‌شده | همان + `rejectYsLogProbsAsCtcFrames` |
+| AC-02-005 | CTC بدون materialize کامل PCM + VAD پنجره‌ای | اصلاح‌شده | `HamtaAlignmentEngine` + Studio bounded path |
+| AC-02-001 | مرز مسیر authoritative ASR | شروع معنادار | `AuthoritativeAsrPathBoundary.ts` |
+| AC-02-002 | استخراج orchestration هم‌ترازی از App | شروع معنادار | `studio/applyHamtaToAsrTokens.ts` |
+| AC-02-006 | شکستن بخشی از composition سرور | شروع معنادار | `SandboxStudioAccessMiddleware.ts` |
+
 ## Next (خارج از این نوبت)
 
 1. رفع billing / spending limit گیت‌هاب تا Actions دوباره jobها را start کند.
 2. Snapshot کار منتشرنشده روی مک (backup / Momentic / debug worktree).
 3. سیاست branch protection از مسیر UI/دسترسی مجاز.
+4. دوخت CTC چندپنجره‌ای برای فایل‌های بلند (فعلاً فقط single-window auto-handoff).

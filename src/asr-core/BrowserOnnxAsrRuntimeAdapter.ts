@@ -92,6 +92,12 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
   private lastErrorCode: AsrRuntimeErrorCode | null = null;
   private activeExecutionProvider: 'wasm' | 'webgpu' = 'wasm';
   private activeJobAborts = new Map<string, AbortController>();
+  /**
+   * AC-02-003/004: last single-window FastConformer CTC evidence for Studio→HAMTA.
+   * Multi-window jobs intentionally leave this null (honest timingValid).
+   */
+  private lastJobCtcEvidence: import('../hamta/HamtaAlignmentEngine').CtcLogProbEvidence | null =
+    null;
 
   constructor(options: BrowserOnnxAsrRuntimeAdapterOptions = {}) {
     this.modelManager = options.modelManager;
@@ -588,6 +594,14 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
       this.lastErrorCode = null;
       this.recordStateMachineInferenceVerified(this.activeDescriptor);
 
+      // AC-02-003/004: only single-window jobs have full-track CTC coverage without stitch risk.
+      this.lastJobCtcEvidence =
+        lastTotalChunks === 1 ? this.workerClient.consumeLastCtcEvidence() : null;
+      if (lastTotalChunks !== 1) {
+        // Drop any leftover wire so multi-window jobs never silently hand partial frames.
+        this.workerClient.consumeLastCtcEvidence();
+      }
+
       request.onProgress?.({
         jobId: request.jobId,
         runtimeTarget: this.runtimeTarget,
@@ -635,11 +649,21 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
     }
   }
 
+  /**
+   * AC-02-003/004: returns and clears verified CTC evidence from the last single-window job.
+   */
+  public consumeLastJobCtcEvidence(): import('../hamta/HamtaAlignmentEngine').CtcLogProbEvidence | null {
+    const evidence = this.lastJobCtcEvidence;
+    this.lastJobCtcEvidence = null;
+    return evidence;
+  }
+
   public async cancel(jobId: string): Promise<void> {
     const ctrl = this.activeJobAborts.get(jobId);
     if (ctrl) {
       ctrl.abort();
     }
+    this.lastJobCtcEvidence = null;
     await this.workerClient.cancelJob(jobId);
   }
 
