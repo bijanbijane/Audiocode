@@ -186,6 +186,7 @@ import { AudioRedactionMaskMode } from '../packages/audio-runtime';
 import { buildPeakPyramid } from './engine/peakPyramid';
 import { flicksToSeconds, formatTimecode, msToFlicks, secondsToFlicks } from './engine/timebase';
 import { evaluateLocalAsrExecutionReadiness } from './runtime/LocalExecutionPolicy';
+import { evaluateCloudAsrCapability } from './runtime/CloudAsrCapabilityHonesty';
 import { CompanionWebClient } from './host-bridge/companion/CompanionWebClient';
 import { BrowserOnnxAsrRuntimeAdapter } from './asr-core/BrowserOnnxAsrRuntimeAdapter';
 import { NativeCompanionAsrRuntimeAdapter } from './asr-core/NativeCompanionAsrRuntimeAdapter';
@@ -502,7 +503,13 @@ export default function App() {
     executionModeStoreRef.current.getPreferredMode(),
   );
   // AC-02-015: fail-closed — never advertise Cloud READY without configured endpoint.
-  const cloudAsrConfigured = false;
+  const cloudAsrCapability = evaluateCloudAsrCapability({
+    cloudAsrConfigured: false,
+    endpointUrl: null,
+    adapterReportsReady: false,
+  });
+  const cloudAsrConfigured =
+    cloudAsrCapability.availability === 'AVAILABLE' && cloudAsrCapability.cloudAsrConfigured;
   const [activeFailure, setActiveFailure] = useState<UserFacingFailureModel | null>(null);
   const hamtaAlignmentResult = workflowState.hamtaState.lastResult;
   const hamtaCtcSessionRef = useRef<HamtaOnnxCtcEvidenceProvider | null>(null);

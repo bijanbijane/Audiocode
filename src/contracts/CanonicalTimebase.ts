@@ -1,6 +1,11 @@
 /**
  * AC-02-011 — Canonical timebase façade.
  * Prefer this module for Studio/HAMTA sample↔time conversions.
+ *
+ * Versioned adapters:
+ * - `src/engine/timebase.ts` — Studio UI helpers (seconds/timecode)
+ * - `src/audio-timing/TimeConversion.ts` — audio-timing package bridge
+ * Both must ultimately agree with `TimeMath` in `timebase.contract.ts`.
  */
 
 import {

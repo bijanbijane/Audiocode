@@ -24,9 +24,9 @@ export const STREAMING_MODULE_STATUS_REGISTRY: readonly StreamingModuleStatus[] 
   {
     moduleId: 'playback-worklet',
     path: 'src/audio-engine/playback.worklet.ts',
-    maturity: 'production',
-    studioDefault: true,
-    notes: 'Studio playback worklet used by audio engine.',
+    maturity: 'unconnected',
+    studioDefault: false,
+    notes: 'AudioWorklet implementation exists but is not imported by App.tsx Studio default path.',
   },
   {
     moduleId: 'streaming-live-persian-asr',
@@ -45,9 +45,9 @@ export const STREAMING_MODULE_STATUS_REGISTRY: readonly StreamingModuleStatus[] 
   {
     moduleId: 'shared-ring-buffer',
     path: 'src/audio-engine/SharedRingBuffer.ts',
-    maturity: 'production',
-    studioDefault: true,
-    notes: 'OPFS broker ↔ AudioWorklet transport.',
+    maturity: 'unconnected',
+    studioDefault: false,
+    notes: 'Ring buffer for worklet path; not Studio App default until worklet is connected.',
   },
 ] as const;
 

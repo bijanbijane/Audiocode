@@ -100,7 +100,11 @@ export function buildHamtaRequestFromShahabTranscript(params: {
     transcriptText: params.transcriptText,
     transcriptRevisionId: params.transcriptRevisionId,
     transcriptLayer: 'VERBATIM',
+    // AC-02-004: this adapter is Shahab→HAMTA only; provider is explicit SHAHAB_SERVER.
     transcriptOrigin: 'SHAHAB_ASR',
+    asrRuntimeProvider: 'SHAHAB_SERVER',
+    asrModelId: params.modelId,
+    asrModelVersion: params.modelRevision,
     ctcEvidence: params.ctcEvidence,
     transducerEvidence,
     activeAsrModelId: params.modelId,
