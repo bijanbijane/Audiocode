@@ -20,8 +20,12 @@ export interface AriaLiveAnnouncement {
  * word-by-word, clip-by-clip, and disfluency-by-disfluency inside the Canvas studio.
  */
 export class AccessibleAudioStudioNavigator {
-  private currentTokenCursor = 0;
+  private currentTokenCursor = -1;
   private currentRecommendationCursor = 0;
+
+  public getCurrentTokenCursor(): number {
+    return this.currentTokenCursor;
+  }
 
   /**
    * 1. Navigates word-by-word via keyboard for screen-reader users (NVDA / VoiceOver)
@@ -34,20 +38,31 @@ export class AccessibleAudioStudioNavigator {
   ): AriaLiveAnnouncement | null {
     if (tokens.length === 0) return null;
 
-    this.currentTokenCursor = Math.max(
-      0,
-      Math.min(tokens.length - 1, this.currentTokenCursor + stepDelta),
-    );
+    if (this.currentTokenCursor < 0) {
+      this.currentTokenCursor = stepDelta >= 0 ? 0 : tokens.length - 1;
+    } else {
+      this.currentTokenCursor = Math.max(
+        0,
+        Math.min(tokens.length - 1, this.currentTokenCursor + stepDelta),
+      );
+    }
     const tok = tokens[this.currentTokenCursor];
     const startSec = TimeMath.flicksToSeconds(tok.range.start).toFixed(2);
+    const endSec = TimeMath.flicksToSeconds(tok.range.end).toFixed(2);
     const confPct = Math.round(tok.confidence * 100);
+    const timingNote =
+      tok.timingValid === false
+        ? '، زمان‌بندی ناموجود'
+        : tok.alignmentPrecision
+          ? `، دقت ${tok.alignmentPrecision}`
+          : '';
 
     const startSample = TimeMath.flicksToSamplesFloor(tok.range.start, sampleRate);
     const grainFrames = Math.floor(sampleRate * 0.06); // 60ms Acoustic Scrubbing Grain
 
     return {
       politeness: 'polite',
-      messageFa: `کلمه «${tok.displayText}»، ثانیه ${startSec}، اطمینان ${confPct} درصد.`,
+      messageFa: `کلمه «${tok.displayText}»، از ${startSec} تا ${endSec} ثانیه، اطمینان ${confPct} درصد${timingNote}.`,
       focusedTimeFlicks: tok.range.start,
       acousticScrubGrainRange: {
         startSample,

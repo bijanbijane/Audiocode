@@ -11,6 +11,14 @@ import {
   resolveViewportTier,
   type ViewportTier,
 } from './layoutUtils';
+import { AccessibleStudioLiveRegion } from '../ui/accessibility/AccessibleStudioLiveRegion';
+import {
+  STUDIO_SPLIT_SASH_DEFAULT_PX,
+  STUDIO_SPLIT_SASH_MAX_PX,
+  STUDIO_SPLIT_SASH_MIN_PX,
+  nextStudioSplitHeightFromKey,
+  studioSplitValueText,
+} from '../ui/accessibility/studioSplitSash';
 
 export interface StudioMainWorkspaceProps {
   isFa: boolean;
@@ -23,6 +31,8 @@ export interface StudioMainWorkspaceProps {
   sideDockTab: AuditionDockTabId;
   onStartSplitSashDrag: (e: React.MouseEvent<HTMLDivElement>) => void;
   onResetTrackHeight: () => void;
+  trackHeightPx?: number;
+  onTrackHeightChange?: (px: number) => void;
   inspectorProps: React.ComponentProps<typeof UnifiedEditorialInspector>;
   waveformProps: React.ComponentProps<typeof WaveformCanvas>;
   transcriptProps: React.ComponentProps<typeof TranscriptPanel>;
@@ -60,6 +70,8 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
   sideDockTab,
   onStartSplitSashDrag,
   onResetTrackHeight,
+  trackHeightPx = STUDIO_SPLIT_SASH_DEFAULT_PX,
+  onTrackHeightChange,
   inspectorProps,
   waveformProps,
   transcriptProps,
@@ -74,6 +86,16 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
     endSec: number;
     nonce: number;
   } | null>(null);
+
+  const handleSplitSashKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const next = nextStudioSplitHeightFromKey(trackHeightPx, e.key);
+      if (next == null) return;
+      e.preventDefault();
+      onTrackHeightChange?.(next);
+    },
+    [trackHeightPx, onTrackHeightChange],
+  );
 
   useEffect(() => {
     setSelectedTokenIds([]);
@@ -106,19 +128,34 @@ export const StudioMainWorkspace: React.FC<StudioMainWorkspaceProps> = ({
 
   const renderCenterWorkbench = () => (
     <>
+      <AccessibleStudioLiveRegion
+        isFa={isFa}
+        tokens={transcriptProps.tokens}
+        sampleRate={(transcriptProps.sampleRate ?? 48000) as never}
+        activeSuggestionLabel={
+          inspectorProps.recommendations.find((r) => r.status === 'Pending')?.id ?? null
+        }
+        onSeekSec={waveformProps.onSeekSec}
+      />
       <WaveformCanvas {...waveformProps} viewFocusRange={viewFocusRange} />
 
       <div
         role="separator"
+        tabIndex={0}
         aria-orientation="horizontal"
+        aria-valuemin={STUDIO_SPLIT_SASH_MIN_PX}
+        aria-valuemax={STUDIO_SPLIT_SASH_MAX_PX}
+        aria-valuenow={trackHeightPx}
+        aria-valuetext={studioSplitValueText(trackHeightPx, isFa)}
         aria-label={isFa ? 'تغییر ارتفاع تایملاین و بوم متن' : 'Resize timeline and transcript split'}
         data-testid="center-split-sash"
         onMouseDown={onStartSplitSashDrag}
         onDoubleClick={onResetTrackHeight}
+        onKeyDown={handleSplitSashKeyDown}
         title={
           isFa
-            ? 'کشیدن برای تنظیم نسبت تایملاین و متن (دابل‌کلیک: بازنشانی به 30/70)'
-            : 'Drag to resize timeline/transcript split (Double-click: reset 30/70)'
+            ? 'کشیدن یا پیکان‌ها برای تنظیم نسبت تایملاین و متن (دابل‌کلیک: بازنشانی به 30/70)'
+            : 'Drag or arrow keys to resize timeline/transcript split (Double-click: reset 30/70)'
         }
         className="hidden lg:flex avp-split-sash"
       >

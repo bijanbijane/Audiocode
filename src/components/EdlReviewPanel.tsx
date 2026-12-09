@@ -455,16 +455,27 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
               const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'horizontal');
               if (nextIdx !== null) {
                 e.preventDefault();
-                setActiveTab(tabs[nextIdx]);
+                const nextId = tabs[nextIdx];
+                setActiveTab(nextId);
                 setIsDrawerOpen(true);
+                const el = e.currentTarget.querySelector<HTMLButtonElement>(
+                  nextId === 'edl'
+                    ? '[data-testid="tab-edl-review"]'
+                    : nextId === 'events'
+                      ? '[data-testid="tab-speech-events"]'
+                      : '[data-testid="tab-persian-linguistics"]',
+                );
+                el?.focus();
               }
             }}
             className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80"
           >
             <button
               type="button"
+              id="edl-tab-edl"
               role="tab"
               aria-selected={activeTab === 'edl'}
+              aria-controls="edl-panel-edl"
               tabIndex={activeTab === 'edl' ? 0 : -1}
               data-testid="tab-edl-review"
               onClick={() => {
@@ -489,8 +500,10 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
 
             <button
               type="button"
+              id="edl-tab-events"
               role="tab"
               aria-selected={activeTab === 'events'}
+              aria-controls="edl-panel-events"
               tabIndex={activeTab === 'events' ? 0 : -1}
               data-testid="tab-speech-events"
               onClick={() => {
@@ -515,8 +528,10 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
 
             <button
               type="button"
+              id="edl-tab-linguistics"
               role="tab"
               aria-selected={activeTab === 'linguistics'}
+              aria-controls="edl-panel-linguistics"
               tabIndex={activeTab === 'linguistics' ? 0 : -1}
               data-testid="tab-persian-linguistics"
               onClick={() => {
@@ -600,6 +615,10 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
       {/* Tab 1: Mission 05 EDL Review (Rendered inside Unified Right Editorial Inspector) */}
       {drawerVisible && activeTab === 'edl' && (
         <div
+          id="edl-panel-edl"
+          role="tabpanel"
+          aria-labelledby="edl-tab-edl"
+          data-testid="edl-panel-edl"
           className={`p-2.5 space-y-2.5 overflow-y-auto bg-[var(--avp-surface)] ${
             forceExpanded ? 'flex-1 min-h-0' : 'max-h-[260px]'
           }`}
@@ -783,6 +802,10 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
       {/* Tab 2: Mission 04 Speech Events */}
       {drawerVisible && activeTab === 'events' && (
         <div
+          id="edl-panel-events"
+          role="tabpanel"
+          aria-labelledby="edl-tab-events"
+          data-testid="edl-panel-events"
           className={`p-2.5 space-y-2 overflow-y-auto text-[11.5px] bg-[var(--avp-surface)] ${
             forceExpanded ? 'flex-1 min-h-0' : 'max-h-[260px]'
           }`}
@@ -831,6 +854,10 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
       {/* Tab 3: Persian Linguistic Intelligence */}
       {drawerVisible && activeTab === 'linguistics' && (
         <div
+          id="edl-panel-linguistics"
+          role="tabpanel"
+          aria-labelledby="edl-tab-linguistics"
+          data-testid="edl-panel-linguistics"
           className={`p-2.5 space-y-2.5 overflow-y-auto text-[11.5px] bg-[var(--avp-surface)] ${
             forceExpanded ? 'flex-1 min-h-0' : 'max-h-[260px]'
           }`}

@@ -161,15 +161,22 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
             const nextIdx = getNextRovingTabIndex(idx, tabs.length, e.key, isFa, 'horizontal');
             if (nextIdx !== null) {
               e.preventDefault();
-              setDockTab(tabs[nextIdx]);
+              const nextId = tabs[nextIdx];
+              setDockTab(nextId);
+              const el = e.currentTarget.querySelector<HTMLButtonElement>(
+                `[data-testid="audition-dock-tab-${nextId}"]`,
+              );
+              el?.focus();
             }
           }}
           className="flex items-center gap-0.5 flex-1 min-w-0 p-0.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/85"
         >
           <button
             type="button"
+            id="audition-dock-tab-files"
             role="tab"
             aria-selected={dockTab === 'files'}
+            aria-controls="audition-dock-panel-files"
             tabIndex={dockTab === 'files' ? 0 : -1}
             data-testid="audition-dock-tab-files"
             onClick={() => setDockTab('files')}
@@ -185,8 +192,10 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
 
           <button
             type="button"
+            id="audition-dock-tab-effects"
             role="tab"
             aria-selected={dockTab === 'effects'}
+            aria-controls="audition-dock-panel-effects"
             tabIndex={dockTab === 'effects' ? 0 : -1}
             data-testid="audition-dock-tab-effects"
             onClick={() => setDockTab('effects')}
@@ -202,8 +211,10 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
 
           <button
             type="button"
+            id="audition-dock-tab-history"
             role="tab"
             aria-selected={dockTab === 'history'}
+            aria-controls="audition-dock-panel-history"
             tabIndex={dockTab === 'history' ? 0 : -1}
             data-testid="audition-dock-tab-history"
             onClick={() => setDockTab('history')}
@@ -235,7 +246,13 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
       {/* Scrollable Body */}
       <div className="p-2.5 space-y-2.5 overflow-y-auto flex-1 min-h-0">
         {dockTab === 'files' && (
-          <div className="space-y-2">
+          <div
+            id="audition-dock-panel-files"
+            role="tabpanel"
+            aria-labelledby="audition-dock-tab-files"
+            data-testid="audition-dock-panel-files"
+            className="space-y-2"
+          >
             <div className="px-1 flex items-center justify-between text-[11px] text-[var(--avp-text-muted)]">
               <span className="font-semibold text-[var(--avp-text-secondary)]">
                 {isFa ? 'منابع صوتی پروژه' : 'Project Audio Assets'}
@@ -341,10 +358,25 @@ export const AuditionSideDock: React.FC<AuditionSideDockProps> = ({
           </div>
         )}
 
-        {dockTab === 'effects' && <div>{dspRackNode}</div>}
+        {dockTab === 'effects' && (
+          <div
+            id="audition-dock-panel-effects"
+            role="tabpanel"
+            aria-labelledby="audition-dock-tab-effects"
+            data-testid="audition-dock-panel-effects"
+          >
+            {dspRackNode}
+          </div>
+        )}
 
         {dockTab === 'history' && (
-          <div className="space-y-2">
+          <div
+            id="audition-dock-panel-history"
+            role="tabpanel"
+            aria-labelledby="audition-dock-tab-history"
+            data-testid="audition-dock-panel-history"
+            className="space-y-2"
+          >
             {/* Markers CRUD */}
             <div className="space-y-1.5">
               <div className="px-1 flex items-center justify-between gap-2">

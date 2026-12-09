@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { focusFirstMenuItem, handleAriaMenuKeyDown } from '../ui/accessibility/ariaMenuKeyboard';
 import {
   ArrowLeft,
   ArrowRight,
@@ -137,6 +138,30 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   const [labMenuOpen, setLabMenuOpen] = useState(false);
   const [mobileStageMenuOpen, setMobileStageMenuOpen] = useState(false);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
+  const mobileStageMenuRef = useRef<HTMLDivElement | null>(null);
+  const labMenuRef = useRef<HTMLDivElement | null>(null);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const mobileStageTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const labTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (mobileStageMenuOpen && mobileStageMenuRef.current) {
+      focusFirstMenuItem(mobileStageMenuRef.current);
+    }
+  }, [mobileStageMenuOpen]);
+
+  useEffect(() => {
+    if (labMenuOpen && labMenuRef.current) {
+      focusFirstMenuItem(labMenuRef.current);
+    }
+  }, [labMenuOpen]);
+
+  useEffect(() => {
+    if (mobileMenuOpen && mobileMenuRef.current) {
+      focusFirstMenuItem(mobileMenuRef.current);
+    }
+  }, [mobileMenuOpen]);
 
   const saveLabel =
     saveStatus === 'saving'
@@ -419,7 +444,11 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         <div className="relative lg:hidden">
           <button
             type="button"
+            ref={mobileStageTriggerRef}
+            id="header-mobile-stage-trigger"
             data-testid="btn-mobile-stage-popover"
+            aria-haspopup="menu"
+            aria-controls="header-mobile-stage-menu"
             aria-expanded={mobileStageMenuOpen}
             onClick={() => {
               setMobileMenuOpen(false);
@@ -437,8 +466,19 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
           {mobileStageMenuOpen && (
             <div
+              ref={mobileStageMenuRef}
+              id="header-mobile-stage-menu"
               data-testid="mobile-workflow-stage-bar"
               role="menu"
+              aria-labelledby="header-mobile-stage-trigger"
+              onKeyDown={(e) => {
+                handleAriaMenuKeyDown({
+                  event: e,
+                  menu: e.currentTarget,
+                  onClose: () => setMobileStageMenuOpen(false),
+                  returnFocus: () => mobileStageTriggerRef.current?.focus(),
+                });
+              }}
               className="absolute top-full end-0 mt-1.5 w-52 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-1.5 z-[var(--avp-z-popover)] text-xs"
             >
               {workflowSteps.map((step) => {
@@ -475,7 +515,11 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         <div className="relative hidden md:inline-flex items-center">
           <button
             type="button"
+            ref={labTriggerRef}
+            id="header-lab-trigger"
             data-testid="lab-mode-indicator"
+            aria-haspopup="menu"
+            aria-controls="header-lab-menu"
             aria-expanded={labMenuOpen}
             onClick={() => {
               setMobileMenuOpen(false);
@@ -508,8 +552,19 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
           {labMenuOpen && (
             <div
+              ref={labMenuRef}
+              id="header-lab-menu"
               role="menu"
+              aria-labelledby="header-lab-trigger"
               data-testid="lab-switcher-menu"
+              onKeyDown={(e) => {
+                handleAriaMenuKeyDown({
+                  event: e,
+                  menu: e.currentTarget,
+                  onClose: () => setLabMenuOpen(false),
+                  returnFocus: () => labTriggerRef.current?.focus(),
+                });
+              }}
               className="absolute top-full end-0 mt-1.5 w-60 rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-1.5 z-[var(--avp-z-popover)] text-xs"
             >
               {(
@@ -622,7 +677,11 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
         {/* Tablet & Mobile Overflow Menu (< lg) */}
         <button
           type="button"
+          ref={mobileMenuTriggerRef}
+          id="header-mobile-more-trigger"
           data-testid="btn-header-mobile-menu"
+          aria-haspopup="menu"
+          aria-controls="header-mobile-more-menu"
           aria-expanded={mobileMenuOpen}
           aria-label={isFa ? 'منوی بیشتر استودیو' : 'More studio actions'}
           onClick={() => {
@@ -639,7 +698,19 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
       {/* Tablet & Mobile Overflow Popover */}
       {mobileMenuOpen && (
         <div
+          ref={mobileMenuRef}
+          id="header-mobile-more-menu"
           role="menu"
+          aria-labelledby="header-mobile-more-trigger"
+          data-testid="header-mobile-more-menu"
+          onKeyDown={(e) => {
+            handleAriaMenuKeyDown({
+              event: e,
+              menu: e.currentTarget,
+              onClose: () => setMobileMenuOpen(false),
+              returnFocus: () => mobileMenuTriggerRef.current?.focus(),
+            });
+          }}
           className="lg:hidden absolute top-full end-0 mt-1.5 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] py-2 z-[var(--avp-z-popover)] text-xs"
         >
           {activeTab === 'studio' && showCloudToggle && (
