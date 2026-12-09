@@ -1,6 +1,7 @@
 # AC-02 Remediation Ledger (code closure)
 
 **Branch:** `cursor/audit-handoff-workflow-hardening-f277`  
+**Closure commit:** `5df50ecffcfd40ea95800d3d5642f54d13e7e6c9`  
 **Base main:** synced with `origin/main` (incl. font lockfile)  
 **Rule:** each finding is `CLOSED` or `CLOSED_WITH_LIMIT` with code + test evidence.
 
