@@ -260,7 +260,21 @@ export interface AlignmentRequestInput {
   readonly transcriptText: string;
   readonly transcriptRevisionId: string;
   readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin?: 'SHAHAB_ASR' | 'USER_CORRECTED' | 'INDEPENDENT_SCRIPT';
+  readonly transcriptOrigin?:
+    | 'SHAHAB_ASR'
+    | 'BROWSER_LOCAL_ASR'
+    | 'NATIVE_LOCAL_ASR'
+    | 'USER_CORRECTED'
+    | 'INDEPENDENT_SCRIPT';
+  /** AC-02-004: real runtime/provider provenance (never invent SHAHAB for Browser/Native). */
+  readonly asrRuntimeProvider?:
+    | 'BROWSER_ONNX'
+    | 'NATIVE_COMPANION'
+    | 'SHAHAB_SERVER'
+    | 'USER_EXTERNAL'
+    | 'UNKNOWN';
+  readonly asrModelId?: string;
+  readonly asrModelVersion?: string;
   readonly ctcEvidence?: CtcLogProbEvidence;
   readonly transducerEvidence?: TransducerEmissionEvidence;
   readonly activeAsrModelId?: string;
@@ -359,7 +373,15 @@ export interface AlignmentResult {
   readonly transcriptSha256: string;
   readonly transcriptRevisionId: string;
   readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin: 'SHAHAB_ASR' | 'USER_CORRECTED' | 'INDEPENDENT_SCRIPT';
+  readonly transcriptOrigin:
+    | 'SHAHAB_ASR'
+    | 'BROWSER_LOCAL_ASR'
+    | 'NATIVE_LOCAL_ASR'
+    | 'USER_CORRECTED'
+    | 'INDEPENDENT_SCRIPT';
+  readonly asrRuntimeProvider?: AlignmentRequestInput['asrRuntimeProvider'];
+  readonly asrModelId?: string;
+  readonly asrModelVersion?: string;
   readonly backendMode: AlignmentBackendMode;
   readonly effectiveGranularity: AlignmentGranularity;
   readonly timingClass?: AlignmentTimingClass;
@@ -1790,7 +1812,13 @@ export class HamtaAlignmentEngine {
         ? 'INDEPENDENT_SCRIPT'
         : input.transcriptLayer === 'USER_CORRECTED' || input.transcriptLayer === 'USER_EDITED'
           ? 'USER_CORRECTED'
-          : 'SHAHAB_ASR');
+          : input.asrRuntimeProvider === 'BROWSER_ONNX'
+            ? 'BROWSER_LOCAL_ASR'
+            : input.asrRuntimeProvider === 'NATIVE_COMPANION'
+              ? 'NATIVE_LOCAL_ASR'
+              : input.asrRuntimeProvider === 'SHAHAB_SERVER'
+                ? 'SHAHAB_ASR'
+                : 'BROWSER_LOCAL_ASR');
 
     let computed: Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'>;
 
@@ -1881,6 +1909,10 @@ export class HamtaAlignmentEngine {
     const finalResult: AlignmentResult = {
       ...preResult,
       invariantCheck,
+      asrRuntimeProvider: input.asrRuntimeProvider,
+      asrModelId: input.asrModelId ?? input.activeAsrModelId ?? input.ctcEvidence?.modelId,
+      asrModelVersion:
+        input.asrModelVersion ?? input.activeAsrModelRevision ?? input.ctcEvidence?.modelRevision,
     };
 
     if (this.cache.size >= this.maxCacheEntries) {

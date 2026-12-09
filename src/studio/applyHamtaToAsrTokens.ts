@@ -11,6 +11,10 @@ import type {
   CtcLogProbEvidence,
 } from '../hamta/HamtaAlignmentEngine';
 import { canAutoHandoffAsrEvidenceToHamta } from '../hamta/AsrToHamtaEvidenceHandoff';
+import {
+  resolveStudioAsrLogicalOrigin,
+  type StudioAsrLogicalOrigin,
+} from '../asr-core/AuthoritativeAsrPathBoundary';
 
 export interface HamtaAlignTrackPort {
   alignTrackWithHamta(params: {
@@ -39,6 +43,12 @@ export interface ApplyHamtaToAsrTokensParams {
   readonly audioSampleCount?: number;
   readonly audioSha256?: string;
   readonly readAudioWindow?: (startSample: number, frameCount: number) => Float32Array;
+  /** AC-02-004 provenance — do not default Browser/Native to SHAHAB_ASR. */
+  readonly asrRuntimeProvider?: AlignmentRequestInput['asrRuntimeProvider'];
+  readonly asrModelId?: string;
+  readonly asrModelVersion?: string;
+  readonly runtimeTarget?: string | null;
+  readonly transcriptOrigin?: StudioAsrLogicalOrigin;
   readonly workflow: HamtaAlignTrackPort;
 }
 
@@ -54,6 +64,17 @@ export async function applyHamtaToAsrTokens(
         ? params.ctcEvidence
         : undefined;
 
+  const transcriptOrigin =
+    params.transcriptOrigin ??
+    resolveStudioAsrLogicalOrigin({
+      runtimeTarget: params.runtimeTarget,
+      preferenceHint:
+        params.asrRuntimeProvider === 'SHAHAB_SERVER'
+          ? 'SHAHAB'
+          : params.asrRuntimeProvider === 'NATIVE_COMPANION'
+            ? 'NATIVE'
+            : 'BROWSER',
+    });
   const request: AlignmentRequestInput = {
     audioId: params.audioId,
     audioSamples: params.pcm,
@@ -65,7 +86,12 @@ export async function applyHamtaToAsrTokens(
     transcriptText: params.shahabTokens.map((t) => t.displayText).join(' '),
     transcriptRevisionId: params.transcriptRevisionId,
     transcriptLayer: 'VERBATIM',
-    transcriptOrigin: 'SHAHAB_ASR',
+    transcriptOrigin,
+    asrRuntimeProvider: params.asrRuntimeProvider ?? 'UNKNOWN',
+    asrModelId: params.asrModelId ?? params.ctcEvidence?.modelId,
+    asrModelVersion: params.asrModelVersion ?? params.ctcEvidence?.modelRevision,
+    activeAsrModelId: params.asrModelId ?? params.ctcEvidence?.modelId,
+    activeAsrModelRevision: params.asrModelVersion ?? params.ctcEvidence?.modelRevision,
     ctcEvidence: evidence,
   };
 

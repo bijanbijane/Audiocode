@@ -88,3 +88,51 @@ export function classifyAuthoritativeAsrPath(input: {
     rationale: 'Unknown ASR path — fail closed: no automatic CTC handoff.',
   };
 }
+
+/** Parallel ASR surfaces and their authoritative owners (AC-02-001). */
+export const ASR_PATH_OWNER_REGISTRY = {
+  STUDIO_UI: {
+    ownerModule: 'src/workflow/UnifiedLocalAsrWorkflowService.ts',
+    contract: 'StudioLocalAsrRunRequest → LocalAsrRuntimeAdapter (Browser/Native)',
+    authoritativeForStudio: true,
+  },
+  SHAHAB_HTTP: {
+    ownerModule: 'src/shahab/ShahabHttpRouter.ts',
+    contract: 'Local Shahab Zipformer HTTP surface — not Studio default ASR',
+    authoritativeForStudio: false,
+  },
+  ASR_CORE: {
+    ownerModule: 'src/asr-core/',
+    contract: 'Core ASR engines/benchmarks — lab/core, not Studio default',
+    authoritativeForStudio: false,
+  },
+  PLATFORM_DATA_PLANE: {
+    ownerModule: 'src/platform/PlatformDataPlaneGateway.ts',
+    contract: 'Public data-plane transcription API — separate from Studio',
+    authoritativeForStudio: false,
+  },
+} as const;
+
+export type StudioAsrLogicalOrigin =
+  | 'BROWSER_LOCAL_ASR'
+  | 'NATIVE_LOCAL_ASR'
+  | 'SHAHAB_ASR'
+  | 'USER_CORRECTED'
+  | 'INDEPENDENT_SCRIPT';
+
+export function resolveStudioAsrLogicalOrigin(input: {
+  readonly runtimeTarget?: string | null;
+  readonly preferenceHint?: 'SHAHAB' | 'BROWSER' | 'NATIVE' | 'AUTO';
+}): StudioAsrLogicalOrigin {
+  const target = (input.runtimeTarget ?? '').toUpperCase();
+  if (input.preferenceHint === 'SHAHAB' || target.includes('SHAHAB')) return 'SHAHAB_ASR';
+  if (target.includes('NATIVE') || target.includes('COMPANION')) return 'NATIVE_LOCAL_ASR';
+  if (target.includes('BROWSER') || target.includes('WASM')) return 'BROWSER_LOCAL_ASR';
+  if (input.preferenceHint === 'NATIVE') return 'NATIVE_LOCAL_ASR';
+  if (input.preferenceHint === 'BROWSER') return 'BROWSER_LOCAL_ASR';
+  return 'BROWSER_LOCAL_ASR';
+}
+
+export function isStudioAuthoritativeAsrOwner(ownerKey: keyof typeof ASR_PATH_OWNER_REGISTRY): boolean {
+  return ASR_PATH_OWNER_REGISTRY[ownerKey].authoritativeForStudio === true;
+}

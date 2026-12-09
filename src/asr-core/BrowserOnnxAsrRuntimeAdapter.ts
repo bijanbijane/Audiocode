@@ -41,6 +41,7 @@ import { StudioAsrWorkerClient, StudioAsrWorkerLike } from '../ai-engine/workers
 import { StudioAsrInitializePayload } from '../ai-engine/workers/studio-asr.worker';
 import { PersianChunkedAsrEngine, RawWordPrediction } from '../ai-engine/PersianChunkedAsrWorker';
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
+import { shouldAutoHandoffBrowserCtcEvidence } from './BrowserCtcHandoffCapability';
 import {
   getSharedMemoryBudgetManager,
   MemoryBudgetManager,
@@ -594,11 +595,11 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
       this.lastErrorCode = null;
       this.recordStateMachineInferenceVerified(this.activeDescriptor);
 
-      // AC-02-003/004: only single-window jobs have full-track CTC coverage without stitch risk.
-      this.lastJobCtcEvidence =
-        lastTotalChunks === 1 ? this.workerClient.consumeLastCtcEvidence() : null;
-      if (lastTotalChunks !== 1) {
-        // Drop any leftover wire so multi-window jobs never silently hand partial frames.
+      // AC-02-003: SINGLE_WINDOW_ONLY handoff — never stitch overlapping windows.
+      if (shouldAutoHandoffBrowserCtcEvidence(lastTotalChunks)) {
+        this.lastJobCtcEvidence = this.workerClient.consumeLastCtcEvidence();
+      } else {
+        this.lastJobCtcEvidence = null;
         this.workerClient.consumeLastCtcEvidence();
       }
 

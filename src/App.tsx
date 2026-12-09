@@ -190,6 +190,7 @@ import { CompanionWebClient } from './host-bridge/companion/CompanionWebClient';
 import { BrowserOnnxAsrRuntimeAdapter } from './asr-core/BrowserOnnxAsrRuntimeAdapter';
 import { NativeCompanionAsrRuntimeAdapter } from './asr-core/NativeCompanionAsrRuntimeAdapter';
 import { UnifiedLocalAsrWorkflowService } from './workflow/UnifiedLocalAsrWorkflowService';
+import { runStudioLocalAsrAndAlign } from './studio/runStudioLocalAsr';
 import {
   fetchBundledBrowserSampleWav,
   installShenavaRizehInBrowser,
@@ -500,6 +501,7 @@ export default function App() {
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(() =>
     executionModeStoreRef.current.getPreferredMode(),
   );
+  // AC-02-015: fail-closed — never advertise Cloud READY without configured endpoint.
   const cloudAsrConfigured = false;
   const [activeFailure, setActiveFailure] = useState<UserFacingFailureModel | null>(null);
   const hamtaAlignmentResult = workflowState.hamtaState.lastResult;
@@ -2950,6 +2952,21 @@ export default function App() {
     audioSampleCount?: number;
     audioSha256?: string;
     readAudioWindow?: (startSample: number, frameCount: number) => Float32Array;
+    asrRuntimeProvider?:
+      | 'BROWSER_ONNX'
+      | 'NATIVE_COMPANION'
+      | 'SHAHAB_SERVER'
+      | 'USER_EXTERNAL'
+      | 'UNKNOWN';
+    asrModelId?: string;
+    asrModelVersion?: string;
+    runtimeTarget?: string | null;
+    transcriptOrigin?:
+      | 'SHAHAB_ASR'
+      | 'BROWSER_LOCAL_ASR'
+      | 'NATIVE_LOCAL_ASR'
+      | 'USER_CORRECTED'
+      | 'INDEPENDENT_SCRIPT';
   }): Promise<PersianWordToken[]> => {
     const { applyHamtaToAsrTokens: applyHamta } = await import('./studio/applyHamtaToAsrTokens');
     return applyHamta({
@@ -3425,6 +3442,10 @@ export default function App() {
           originalSampleRateHz: resolved.asset.nativeSampleRate,
           shahabTokens: nextTokens,
           transcriptRevisionId: `shahab_studio_${Date.now()}`,
+          asrRuntimeProvider: 'SHAHAB_SERVER',
+          asrModelId: response.transcript.modelId,
+          asrModelVersion: response.transcript.modelVersion,
+          transcriptOrigin: 'SHAHAB_ASR',
         });
         if (!isCurrentAsrRequest()) return;
 
@@ -3626,32 +3647,43 @@ export default function App() {
     setStatusNotice('در حال آماده‌سازی و اجرای موتور محلی مرورگر (ONNX/WASM)...');
 
     try {
-      // Browser ONNX / Companion local runtime
-      const outcome = await workflowService.runTranscription({
-        jobId,
-        projectId: workflowState.projectId,
-        trackId: primaryTrack.id,
-        speakerName: speakerLabel,
-        sourceAssetId: resolved.asset.id,
-        sourceAssetSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.id,
-        fileName: resolved.asset.name || 'studio-track.wav',
-        sampleRate: project.sampleRate,
-        totalSamples: pcmData.length,
-        readSourceRange: async (startSample, count) => {
-          const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
-          const safeEnd = Math.max(safeStart, Math.min(pcmData.length, safeStart + Math.floor(count)));
-          return pcmData.subarray(safeStart, safeEnd);
+      // AC-02-002: ASR+HAMTA orchestration lives in studio/runStudioLocalAsr (not App).
+      const { outcome, alignedTokens: alignedAsrTokens } = await runStudioLocalAsrAndAlign({
+        workflowService,
+        runRequest: {
+          jobId,
+          projectId: workflowState.projectId,
+          trackId: primaryTrack.id,
+          speakerName: speakerLabel,
+          sourceAssetId: resolved.asset.id,
+          sourceAssetSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.id,
+          fileName: resolved.asset.name || 'studio-track.wav',
+          sampleRate: project.sampleRate,
+          totalSamples: pcmData.length,
+          readSourceRange: async (startSample, count) => {
+            const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
+            const safeEnd = Math.max(
+              safeStart,
+              Math.min(pcmData.length, safeStart + Math.floor(count)),
+            );
+            return pcmData.subarray(safeStart, safeEnd);
+          },
+          preference: 'AUTO_LOCAL',
+          preferNativeCompanionWhenReady: true,
+          requestedCloudMode: false,
+          languageHint: 'fa',
+          signal: localWorkflowAbort.signal,
+          onProgress: (ev) => {
+            if (!localWorkflowAbort.signal.aborted && isMountedRef.current) {
+              setStatusNotice(`${ev.messageFa} (${ev.percent}٪)`);
+            }
+          },
         },
-        preference: 'AUTO_LOCAL',
-        preferNativeCompanionWhenReady: true,
-        requestedCloudMode: false,
-        languageHint: 'fa',
-        signal: localWorkflowAbort.signal,
-        onProgress: (ev) => {
-          if (!localWorkflowAbort.signal.aborted && isMountedRef.current) {
-            setStatusNotice(`${ev.messageFa} (${ev.percent}٪)`);
-          }
-        },
+        audioId: resolved.asset.id,
+        pcm: pcmData,
+        sampleRateHz: project.sampleRate,
+        originalSampleRateHz: resolved.asset.nativeSampleRate,
+        hamtaWorkflow: workflowRef.current!,
       });
 
       if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) return;
@@ -3711,26 +3743,6 @@ export default function App() {
         return;
       }
 
-      const browserCtcEvidence = outcome.ctcEvidence ?? null;
-      const alignedAsrTokens = await applyHamtaToAsrTokens({
-        audioId: resolved.asset.id,
-        // AC-02-005: when verified CTC evidence exists, avoid re-materializing full PCM into HAMTA.
-        pcm: browserCtcEvidence ? new Float32Array(0) : pcmData,
-        audioSampleCount: pcmData.length,
-        readAudioWindow: (startSample, frameCount) => {
-          const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
-          const safeEnd = Math.max(
-            safeStart,
-            Math.min(pcmData.length, safeStart + Math.floor(frameCount)),
-          );
-          return pcmData.subarray(safeStart, safeEnd);
-        },
-        sampleRateHz: project.sampleRate,
-        originalSampleRateHz: resolved.asset.nativeSampleRate,
-        shahabTokens: nextTokens,
-        transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
-        ctcEvidence: browserCtcEvidence,
-      });
       if (!isCurrentAsrRequest()) return;
 
       const beforeTokensSnapshot = cloneTokens(tokens);
@@ -3913,6 +3925,10 @@ export default function App() {
                 originalSampleRateHz: primaryAsset.nativeSampleRate,
                 shahabTokens: nextTokens,
                 transcriptRevisionId: `shahab_sample_${Date.now()}`,
+                asrRuntimeProvider: 'SHAHAB_SERVER',
+                asrModelId: response.transcript.modelId,
+                asrModelVersion: response.transcript.modelVersion,
+                transcriptOrigin: 'SHAHAB_ASR',
               })
             : nextTokens;
         setTokens(alignedSampleTokens);
@@ -4019,6 +4035,13 @@ export default function App() {
                 shahabTokens: nextTokens,
                 transcriptRevisionId: `shahab_local_${Date.now()}`,
                 ctcEvidence: sampleCtcEvidence,
+                runtimeTarget: outcome.runtimeTarget,
+                asrRuntimeProvider:
+                  outcome.runtimeTarget === 'NATIVE_COMPANION_CPU'
+                    ? 'NATIVE_COMPANION'
+                    : 'BROWSER_ONNX',
+                asrModelId: outcome.result?.modelId,
+                asrModelVersion: outcome.result?.modelVersion,
               })
             : nextTokens;
         setTokens(alignedSampleTokens);

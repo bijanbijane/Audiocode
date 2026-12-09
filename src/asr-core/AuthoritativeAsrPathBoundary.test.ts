@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyAuthoritativeAsrPath } from './AuthoritativeAsrPathBoundary.ts';
+import {
+  ASR_PATH_OWNER_REGISTRY,
+  classifyAuthoritativeAsrPath,
+  isStudioAuthoritativeAsrOwner,
+  resolveStudioAsrLogicalOrigin,
+} from './AuthoritativeAsrPathBoundary.ts';
 
 test('AC-02-001: FastConformer browser path may auto-handoff frame evidence', () => {
   const c = classifyAuthoritativeAsrPath({
@@ -30,4 +35,20 @@ test('AC-02-001: Whisper never fabricates CTC frames', () => {
   const c = classifyAuthoritativeAsrPath({ architecture: 'WHISPER_SEQ2SEQ' });
   assert.equal(c.evidenceCapability, 'NONE');
   assert.equal(c.mayAutoHandoffToHamta, false);
+});
+
+test('AC-02-001: Studio owner is UnifiedLocalAsrWorkflow; parallel paths are non-authoritative', () => {
+  assert.equal(isStudioAuthoritativeAsrOwner('STUDIO_UI'), true);
+  assert.equal(isStudioAuthoritativeAsrOwner('SHAHAB_HTTP'), false);
+  assert.equal(isStudioAuthoritativeAsrOwner('PLATFORM_DATA_PLANE'), false);
+  assert.match(ASR_PATH_OWNER_REGISTRY.STUDIO_UI.ownerModule, /UnifiedLocalAsrWorkflowService/);
+  assert.equal(
+    resolveStudioAsrLogicalOrigin({ runtimeTarget: 'BROWSER_WASM_CPU' }),
+    'BROWSER_LOCAL_ASR',
+  );
+  assert.equal(
+    resolveStudioAsrLogicalOrigin({ runtimeTarget: 'NATIVE_COMPANION_CPU' }),
+    'NATIVE_LOCAL_ASR',
+  );
+  assert.equal(resolveStudioAsrLogicalOrigin({ preferenceHint: 'SHAHAB' }), 'SHAHAB_ASR');
 });

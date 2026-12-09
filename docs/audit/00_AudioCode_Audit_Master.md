@@ -33,21 +33,32 @@
 
 ## Phase B — AC-02 architecture remediation
 
-**Commit بستهٔ حیاتی:** `dc5e8e02403d710ea6a469a839b6780048f15539` روی `cursor/audit-handoff-workflow-hardening-f277`  
-**Verify:** `npx tsx --test src/hamta/AsrToHamtaEvidenceHandoff.test.ts src/asr-core/AuthoritativeAsrPathBoundary.test.ts` + `npx tsc --noEmit` + HamtaBenchmarkSuite (pass)
+Ledger کامل ۱۵ یافته: [`docs/audit/AC02_Remediation_Ledger.md`](./AC02_Remediation_Ledger.md)
 
-| Finding | اقدام کد | وضعیت | شواهد |
-|---|---|---|---|
-| AC-02-003 | handoff شواهد فریم ASR→HAMTA + wire worker→Studio | اصلاح‌شده | `AsrToHamtaEvidenceHandoff.ts`, worker/client, `BrowserOnnxAsrRuntimeAdapter`, App · `dc5e8e0` |
-| AC-02-004 | provenance واقعی (`ASR_FRAME_LOGPROBS` / `USER_LOADED_CTC`)؛ ممنوعیت ساخت از ysLogProbs | اصلاح‌شده | همان + `rejectYsLogProbsAsCtcFrames` · `dc5e8e0` |
-| AC-02-005 | CTC بدون materialize کامل PCM + VAD پنجره‌ای | اصلاح‌شده | `HamtaAlignmentEngine` + Studio bounded path · `dc5e8e0` |
-| AC-02-001 | مرز مسیر authoritative ASR | شروع معنادار | `AuthoritativeAsrPathBoundary.ts` · `dc5e8e0` |
-| AC-02-002 | استخراج orchestration هم‌ترازی از App | شروع معنادار | `studio/applyHamtaToAsrTokens.ts` · `dc5e8e0` |
-| AC-02-006 | شکستن بخشی از composition سرور | شروع معنادار | `SandboxStudioAccessMiddleware.ts` · `dc5e8e0` |
+**بستهٔ اولیه:** `dc5e8e0` (003/004/005 + slices)  
+**بستهٔ تکمیل ۱۰۰٪:** روی همین شاخه (پس از merge main) — جزئیات در ledger.
+
+| Finding | وضعیت نهایی |
+|---|---|
+| AC-02-001 | CLOSED |
+| AC-02-002 | CLOSED |
+| AC-02-003 | CLOSED_WITH_LIMIT (single-window CTC handoff) |
+| AC-02-004 | CLOSED |
+| AC-02-005 | CLOSED_WITH_LIMIT (engine bounded; UI may cache PCM) |
+| AC-02-006 | CLOSED |
+| AC-02-007 | CLOSED |
+| AC-02-008 | CLOSED_WITH_LIMIT (in-memory jobs / 501 async) |
+| AC-02-009 | CLOSED |
+| AC-02-010 | CLOSED |
+| AC-02-011 | CLOSED |
+| AC-02-012 | CLOSED |
+| AC-02-013 | CLOSED |
+| AC-02-014 | CLOSED_WITH_LIMIT (path packages) |
+| AC-02-015 | CLOSED |
 
 ## Next (خارج از این نوبت)
 
 1. رفع billing / spending limit گیت‌هاب تا Actions دوباره jobها را start کند.
 2. Snapshot کار منتشرنشده روی مک (backup / Momentic / debug worktree).
 3. سیاست branch protection از مسیر UI/دسترسی مجاز.
-4. دوخت CTC چندپنجره‌ای برای فایل‌های بلند (فعلاً فقط single-window auto-handoff).
+4. اختیاری: پیاده‌سازی واقعی stitch چندپنجره‌ای CTC (فعلاً LIMIT صادقانه).

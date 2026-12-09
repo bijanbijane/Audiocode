@@ -53,6 +53,10 @@ import {
   createRequireSandboxStudioAccess,
   getSandboxStudioScope,
 } from './src/platform/SandboxStudioAccessMiddleware.ts';
+import {
+  createExpressDomainRegistry,
+  mountExpressDomainRouters,
+} from './src/platform/ExpressDomainRegistrar.ts';
 import { PlatformDataPlaneGateway } from './src/platform/PlatformDataPlaneGateway.ts';
 import { PlatformControlPlaneGateway } from './src/platform/PlatformControlPlaneGateway.ts';
 import { createPlatformControlPlaneHttpRouter } from './src/platform/PlatformControlPlaneHttpRouter.ts';
@@ -340,29 +344,48 @@ async function startServer() {
     });
   }
 
-  // AVP-SHAHAB-001 + Phase 1A: Hardened SHAHAB Zipformer-Transducer Execution Routes (/api/shahab/*)
-  // Auth, Origin/Host/Loopback, Replay Defense & Rate/Concurrency Limits run BEFORE express.raw().
-  app.use(
-    '/api/shahab',
-    createShahabHttpRouter({
-      shahabZipformerRuntime,
-      securityGuard: audioApiSecurityGuard,
-      contextMemoryStore: shahabContextMemoryStore,
-    }),
-  );
-
   // AVP-EXECUTION-001 + Phase 1A: Hardened 3-Engine Smart Audio Edit Vertical Slice (/api/v2/smart-edit/*)
   const { router: smartEditRouter } = createSmartAudioEditHttpRouter({
     neuralEngine: localCompanionService.neuralEngine,
     securityGuard: audioApiSecurityGuard,
   });
-  app.use('/api/v2/smart-edit', smartEditRouter);
 
   app.use(express.json({ limit: '16mb' }));
 
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
+
+  // AC-02-006/007: mount primary domain routers via composition registrar.
+  mountExpressDomainRouters(
+    app,
+    createExpressDomainRegistry([
+      {
+        family: 'SHAHAB',
+        owner: 'ShahabHttpRouter',
+        mountPath: '/api/shahab',
+        authoritative: true,
+        router: createShahabHttpRouter({
+          shahabZipformerRuntime,
+          securityGuard: audioApiSecurityGuard,
+          contextMemoryStore: shahabContextMemoryStore,
+        }),
+      },
+      {
+        family: 'SMART_EDIT',
+        owner: 'SmartAudioEditHttpRouter',
+        mountPath: '/api/v2/smart-edit',
+        authoritative: true,
+        router: smartEditRouter,
+      },
+      {
+        family: 'HAMTA_BENCHMARK',
+        owner: 'HamtaBenchmarkHttpRouter',
+        mountPath: '/api/v1/benchmark/hamta',
+        authoritative: true,
+        router: createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry),
+      },
+    ]),
+  );
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.

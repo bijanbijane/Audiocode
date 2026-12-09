@@ -1,6 +1,10 @@
 /**
  * SHAHAB-025 Compatibility Facade -> Engine 2: HAMTA (همتا)
  *
+ * @deprecated AC-02-010 — Import `HamtaAlignmentEngine` from
+ * `src/hamta/HamtaAlignmentEngine.ts` for new code. This file is a compatibility
+ * re-export only (`ShahabAlignmentEngine === HamtaAlignmentEngine`).
+ *
  * Architectural Pipeline:
  *   Audio -> SHAHAB (Engine 1: ASR) -> Transcript -> HAMTA (Engine 2: Alignment) -> Word-level timestamps
  *
