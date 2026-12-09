@@ -19,7 +19,7 @@
 ### یافته‌های AUD-01 که در این محیط قابل بستن نبودند
 
 - AUD-01-003 / AUD-01-004 / AUD-01-005: متعلق به clone مک و worktreeهای محلی کاربر هستند؛ در کلون کلود موجود نیستند و بدون snapshot محلی دست نخورده‌اند.
-- AUD-01-R2-003: CI روی `14f6bb6` و `0864771` همچنان failure با jobهای صفر step و log ناموجود؛ علت در دادهٔ موجود نامشخص مانده است.
+- AUD-01-R2-003: **closed-with-workaround** — علت تأیید شد: annotation گیت‌هاب Actions می‌گوید jobs به‌خاطر failed account payments / spending limit start نمی‌شوند (`The job was not started because recent account payments have failed or your spending limit needs to be increased.`). تا رفع billing، جایگزین محلی: `node scripts/verify-handoff-workflow-security.mjs && node scripts/verify-actions-pinned.mjs` (جزئیات: `scripts/verify-ci-billing-workaround.md`).
 
 ## Remediation progress
 
@@ -27,12 +27,12 @@
 |---|---|---|---|
 | AUD-01-R2-002 | حذف `contents/write` و `pull-requests/write` از handoff؛ `persist-credentials: false`؛ allowlist میزبان bundle | اصلاح‌شده در شاخهٔ کاری | `.github/workflows/avp-engine02-03-handoff-import.yml` + `scripts/verify-handoff-workflow-security.mjs` |
 | AUD-01-R2-009 | تغییر نام job از «open a draft PR» به verify/import/check | اصلاح‌شده | همان workflow |
-| AUD-01-R2-010 (جزئی) | pin کردن `actions/checkout` و `oven-sh/setup-bun` به SHA کامل در handoff | اصلاح‌شده در همان فایل | SHAهای `11bd7190...` و `735343b6...` |
-| AUD-01-R2-013 (جزئی) | حذف branchهای تاریخی از triggerهای `avapardaz-quality-gates.yml` | اصلاح‌شده | فقط `main` و شاخهٔ fix زنده |
+| AUD-01-R2-003 | ثبت blocker billing Actions و جایگزین verify محلی | closed-with-workaround | `scripts/verify-ci-billing-workaround.md` |
+| AUD-01-R2-010 | pin همهٔ `uses: …@vN` به SHA کامل در تمام workflowها | اصلاح‌شده | `scripts/verify-actions-pinned.mjs` |
+| AUD-01-R2-013 | حذف branchهای تاریخی از triggerهای push/PR | اصلاح‌شده | فقط `main` (+ اختیاری `fix/browser-asr-missing-model-preflight`) |
 
 ## Next (خارج از این نوبت)
 
-1. تعیین علت واقعی CI failure (runner/billing/policy) با دسترسی log یا rerun کنترل‌شده.
+1. رفع billing / spending limit گیت‌هاب تا Actions دوباره jobها را start کند.
 2. Snapshot کار منتشرنشده روی مک (backup / Momentic / debug worktree).
-3. Pin کردن SHA برای Actions در سایر workflowها.
-4. سیاست branch protection از مسیر UI/دسترسی مجاز.
+3. سیاست branch protection از مسیر UI/دسترسی مجاز.
