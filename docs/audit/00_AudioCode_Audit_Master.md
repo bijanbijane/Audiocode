@@ -33,14 +33,17 @@
 
 ## Phase B — AC-02 architecture remediation
 
+**Commit بستهٔ حیاتی:** `dc5e8e02403d710ea6a469a839b6780048f15539` روی `cursor/audit-handoff-workflow-hardening-f277`  
+**Verify:** `npx tsx --test src/hamta/AsrToHamtaEvidenceHandoff.test.ts src/asr-core/AuthoritativeAsrPathBoundary.test.ts` + `npx tsc --noEmit` + HamtaBenchmarkSuite (pass)
+
 | Finding | اقدام کد | وضعیت | شواهد |
 |---|---|---|---|
-| AC-02-003 | handoff شواهد فریم ASR→HAMTA + wire worker→Studio | اصلاح‌شده | `AsrToHamtaEvidenceHandoff.ts`, worker/client, `BrowserOnnxAsrRuntimeAdapter`, App |
-| AC-02-004 | provenance واقعی (`ASR_FRAME_LOGPROBS` / `USER_LOADED_CTC`)؛ ممنوعیت ساخت از ysLogProbs | اصلاح‌شده | همان + `rejectYsLogProbsAsCtcFrames` |
-| AC-02-005 | CTC بدون materialize کامل PCM + VAD پنجره‌ای | اصلاح‌شده | `HamtaAlignmentEngine` + Studio bounded path |
-| AC-02-001 | مرز مسیر authoritative ASR | شروع معنادار | `AuthoritativeAsrPathBoundary.ts` |
-| AC-02-002 | استخراج orchestration هم‌ترازی از App | شروع معنادار | `studio/applyHamtaToAsrTokens.ts` |
-| AC-02-006 | شکستن بخشی از composition سرور | شروع معنادار | `SandboxStudioAccessMiddleware.ts` |
+| AC-02-003 | handoff شواهد فریم ASR→HAMTA + wire worker→Studio | اصلاح‌شده | `AsrToHamtaEvidenceHandoff.ts`, worker/client, `BrowserOnnxAsrRuntimeAdapter`, App · `dc5e8e0` |
+| AC-02-004 | provenance واقعی (`ASR_FRAME_LOGPROBS` / `USER_LOADED_CTC`)؛ ممنوعیت ساخت از ysLogProbs | اصلاح‌شده | همان + `rejectYsLogProbsAsCtcFrames` · `dc5e8e0` |
+| AC-02-005 | CTC بدون materialize کامل PCM + VAD پنجره‌ای | اصلاح‌شده | `HamtaAlignmentEngine` + Studio bounded path · `dc5e8e0` |
+| AC-02-001 | مرز مسیر authoritative ASR | شروع معنادار | `AuthoritativeAsrPathBoundary.ts` · `dc5e8e0` |
+| AC-02-002 | استخراج orchestration هم‌ترازی از App | شروع معنادار | `studio/applyHamtaToAsrTokens.ts` · `dc5e8e0` |
+| AC-02-006 | شکستن بخشی از composition سرور | شروع معنادار | `SandboxStudioAccessMiddleware.ts` · `dc5e8e0` |
 
 ## Next (خارج از این نوبت)
 
