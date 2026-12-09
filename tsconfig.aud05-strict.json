@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "strictNullChecks": true,
+    "noImplicitAny": true,
+    "noImplicitThis": true,
+    "useUnknownInCatchVariables": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node", "vite/client"]
+  },
+  "files": [
+    "src/project/historyRestoreOrchestration.ts",
+    "src/project/journalLoadGuard.ts",
+    "src/project/ProjectLifecycleCoordinator.ts",
+    "src/utils/indexedTranscriptSearch.ts",
+    "src/hamta/HamtaBenchmarkHttpGuards.ts",
+    "src/platform/PlatformSessionStore.ts",
+    "src/utils/studioRouter.ts"
+  ],
+  "include": []
+}

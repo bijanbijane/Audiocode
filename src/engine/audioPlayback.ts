@@ -583,9 +583,16 @@ export class StudioAudioTransport {
   private rafId: number | null = null;
   private isPlaying = false;
   private activeSessionToken: symbol | null = null;
+  /** AC-05-009: abort pending OPFS/range reads on stop/seek/replace/dispose. */
+  private activePlaybackAbort: AbortController | null = null;
 
   public getIsPlaying(): boolean {
     return this.isPlaying;
+  }
+
+  /** Test/inspection helper — true when a playback abort controller is armed. */
+  public hasActivePlaybackAbort(): boolean {
+    return this.activePlaybackAbort !== null && !this.activePlaybackAbort.signal.aborted;
   }
 
   private ensureContext(sampleRate: number): AudioContext {
@@ -665,6 +672,8 @@ export class StudioAudioTransport {
     this.isPlaying = true;
     const playbackSessionToken = Symbol('playback');
     this.activeSessionToken = playbackSessionToken;
+    const playbackAbort = new AbortController();
+    this.activePlaybackAbort = playbackAbort;
 
     let scheduledUpToTimelineSec = startTimelineSec;
     let isSchedulingAsyncWindow = false;
@@ -753,9 +762,11 @@ export class StudioAudioTransport {
         },
         dspParams,
         dspBypassFlags,
+        abortSignal: playbackAbort.signal,
       })
         .then((chunkPcm) => {
           isSchedulingAsyncWindow = false;
+          if (playbackAbort.signal.aborted) return;
           commitRenderedWindow(winStartSec, winEndSec, chunkPcm);
           if (
             this.isPlaying &&
@@ -768,7 +779,9 @@ export class StudioAudioTransport {
         })
         .catch((err) => {
           isSchedulingAsyncWindow = false;
-          if (this.activeSessionToken !== playbackSessionToken) return;
+          if (playbackAbort.signal.aborted || this.activeSessionToken !== playbackSessionToken) {
+            return;
+          }
           this.stop();
           onMeter?.(-60, -60);
           onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -906,6 +919,10 @@ export class StudioAudioTransport {
   stop(): void {
     this.isPlaying = false;
     this.activeSessionToken = null;
+    if (this.activePlaybackAbort) {
+      this.activePlaybackAbort.abort();
+      this.activePlaybackAbort = null;
+    }
     this.stopRaf();
     for (const node of this.activeNodes) {
       try {

@@ -16,6 +16,8 @@ export interface ParsedStudioRoute {
   projectId: string | null;
   activeTab: StudioWorkspaceTab;
   isLabMode: boolean;
+  /** AC-05-012: explicit unknown/not-found — never silently pretend to be Hub. */
+  notFound?: boolean;
 }
 
 const LAB_ROUTE_TABS: Record<string, StudioWorkspaceTab> = {
@@ -100,7 +102,7 @@ export function parseStudioRoute(locationLike?: {
     };
   }
 
-  // Clean projects hub path: /projects or /
+  // Clean projects hub path: /projects
   if (path === '/projects') {
     return {
       appView: 'projects',
@@ -110,32 +112,44 @@ export function parseStudioRoute(locationLike?: {
     };
   }
 
-  // Backward-compatible root with ?mode=lab&view=<lab-tab> or ?view=studio or ?project=<id>
-  if (queryLab && isValidLabTab(queryView)) {
-    return {
-      appView: 'studio',
-      projectId: queryProject,
-      activeTab: queryView,
-      isLabMode: true,
-    };
-  }
+  // Canonical hub root
+  if (path === '/') {
+    // Backward-compatible root with ?mode=lab&view=<lab-tab> or ?view=studio or ?project=<id>
+    if (queryLab && isValidLabTab(queryView)) {
+      return {
+        appView: 'studio',
+        projectId: queryProject,
+        activeTab: queryView,
+        isLabMode: true,
+      };
+    }
 
-  if (queryView === 'studio' || queryProject) {
-    const resolvedTab: StudioWorkspaceTab =
-      queryLab && isValidLabTab(queryTab) ? queryTab : 'studio';
+    if (queryView === 'studio' || queryProject) {
+      const resolvedTab: StudioWorkspaceTab =
+        queryLab && isValidLabTab(queryTab) ? queryTab : 'studio';
+      return {
+        appView: 'studio',
+        projectId: queryProject,
+        activeTab: resolvedTab,
+        isLabMode: queryLab,
+      };
+    }
+
     return {
-      appView: 'studio',
-      projectId: queryProject,
-      activeTab: resolvedTab,
+      appView: 'projects',
+      projectId: null,
+      activeTab: 'studio',
       isLabMode: queryLab,
     };
   }
 
+  // AC-05-012: unknown path is an explicit not-found, not a silent Hub fallback.
   return {
     appView: 'projects',
     projectId: null,
     activeTab: 'studio',
-    isLabMode: queryLab,
+    isLabMode: false,
+    notFound: true,
   };
 }
 

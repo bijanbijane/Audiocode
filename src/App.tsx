@@ -161,6 +161,11 @@ import {
   splitTrackClipsAtPlayhead,
   TimelineHistoryManager,
 } from './engine/timeline';
+import { shouldRestoreHistoryForOpen } from './project/historyRestoreOrchestration';
+import {
+  ProjectLifecycleCoordinator,
+  digestJson,
+} from './project/ProjectLifecycleCoordinator';
 import {
   alignPersianScriptToAudio,
   analyzeDeepPersianDisfluenciesAndRetakes,
@@ -212,6 +217,7 @@ const DEFAULT_DSP_PARAMS: EphemeralDspParams = {
 
 export default function App() {
   const initialRoute = useMemo(() => parseStudioRoute(), []);
+  const [routeNotFound, setRouteNotFound] = useState<boolean>(() => Boolean(initialRoute.notFound));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialRoute.isLabMode ? initialRoute.activeTab : 'studio',
   );
@@ -514,7 +520,11 @@ export default function App() {
   const isMountedRef = useRef<boolean>(true);
   const activePlaybackScopeRef = useRef<'timeline' | 'selection'>('timeline');
   const playbackGenerationRef = useRef(0);
-  const historyRef = useRef<TimelineHistoryManager>(new TimelineHistoryManager());
+  /** AC-05-001/002: canonical owner for open/history/journal + session digests. */
+  const projectLifecycleRef = useRef(new ProjectLifecycleCoordinator());
+  const historyRef = useRef<TimelineHistoryManager>(projectLifecycleRef.current.getHistoryManager());
+  const activePersistedProjectIdRef = useRef<string | null>(activePersistedProjectId);
+  activePersistedProjectIdRef.current = activePersistedProjectId;
   const autosaveCoordinatorRef = useRef<AutosaveCoordinator<{
     readonly name: string;
     readonly tracks: Track[];
@@ -1232,7 +1242,9 @@ export default function App() {
 
   const handleOpenHubProject = useCallback(
     async (projectId: string, options?: { skipHistoryPush?: boolean; replaceHistory?: boolean }) => {
-      const requestSequence = ++projectOpenSequenceRef.current;
+      // Keep App sequence + coordinator sequence aligned (AC-05-001/004).
+      const requestSequence = projectLifecycleRef.current.nextOpenSequence();
+      projectOpenSequenceRef.current = requestSequence;
       try {
         setStatusNotice('در حال بارگذاری پروژه از حافظه محلی...');
         const recovery = await projectLibraryStore.executeProjectRecovery(projectId);
@@ -1245,15 +1257,11 @@ export default function App() {
         const loadedRec = await projectLibraryStore.getProjectWithAudio(projectId);
         if (requestSequence !== projectOpenSequenceRef.current) return;
 
-        if (activePersistedProjectId) {
-          const persistedHistory = await projectLibraryStore.getProjectHistory(projectId);
-          if (persistedHistory) {
-            historyRef.current.restoreHistory(
-              persistedHistory.undo,
-              persistedHistory.redo,
-            );
-          }
-        }
+        // AC-05-003: load persisted stacks for THIS open target (never gate on stale active id).
+        const persistedHistory = shouldRestoreHistoryForOpen(activePersistedProjectIdRef.current)
+          ? await projectLibraryStore.getProjectHistory(projectId)
+          : null;
+        if (requestSequence !== projectOpenSequenceRef.current) return;
 
         const imported = await importAudioProject(loadedRec.audioFile, {
           broker: brokerRef.current,
@@ -1270,7 +1278,6 @@ export default function App() {
         transportRef.current?.stop();
         setIsPlaying(false);
         projectResourceLeaseRef.current.replaceWith(imported.runtimeResourceLease ?? null);
-        historyRef.current = new TimelineHistoryManager();
 
         const hydratedProject: LoadedStudioProject = {
           ...imported,
@@ -1282,6 +1289,21 @@ export default function App() {
             : cloneTracks(imported.tracks);
         const hydratedTokens = cloneTokens(loadedRec.record.tokens);
         const hydratedRecs = cloneRecommendations(loadedRec.record.recommendations);
+
+        const openedProjectId = loadedRec.record.id;
+        const baseEditRevision = loadedRec.record.editRevision ?? 0;
+        // AC-05-001/002/003: coordinator owns history install + identity switch transaction.
+        projectLifecycleRef.current.commitProjectSwitch({
+          projectId: openedProjectId,
+          editRevision: baseEditRevision,
+          tracksDigest: digestJson(hydratedTracks.map((t) => t.id)),
+          tokensDigest: digestJson(hydratedTokens.map((t) => t.id)),
+          recommendationsDigest: digestJson(hydratedRecs.map((r) => r.id)),
+          history: persistedHistory
+            ? { undo: persistedHistory.undo, redo: persistedHistory.redo }
+            : null,
+        });
+        historyRef.current = projectLifecycleRef.current.getHistoryManager();
 
         setProject(hydratedProject);
         advanceProjectSession();
@@ -1297,32 +1319,29 @@ export default function App() {
         setWordDeletionSnapshotId(null);
         setWordDeletionSnapshotDigest(null);
         setWordDeletionSnapshot(null);
-        activeEditRevisionRef.current = loadedRec.record.editRevision ?? 0;
-        projectRevisionRef.current = Math.max(1, loadedRec.record.editRevision ?? 1);
-        void projectLibraryStore
-          .getDurableEditJournal(loadedRec.record.id)
-          .then((journalEntries) => {
-            let expectedRevision = 0;
-            for (const entry of journalEntries) {
-              if (
-                entry.projectId !== loadedRec.record.id ||
-                entry.previousRevision !== expectedRevision ||
-                entry.newRevision !== expectedRevision + 1
-              ) {
-                setStatusNotice('بازیابی تاریخچه ویرایش ناقص بود؛ تغییرات پایدار پیشین حفظ شدند.');
-                return;
-              }
-              expectedRevision = entry.newRevision;
-            }
-            projectRevisionRef.current = Math.max(
-              loadedRec.record.editRevision ?? 0,
-              expectedRevision,
-            );
-            activeEditRevisionRef.current = expectedRevision;
-          })
-          .catch(() => {
+        activeEditRevisionRef.current = baseEditRevision;
+        projectRevisionRef.current = Math.max(1, baseEditRevision || 1);
+        // Bind session identity before journal so stale A cannot win over B.
+        activePersistedProjectIdRef.current = openedProjectId;
+        setActivePersistedProjectId(openedProjectId);
+        // AC-05-001/004: guarded journal via coordinator (not unguarded App .then).
+        projectLifecycleRef.current.scheduleGuardedJournalLoad({
+          identity: { projectId: openedProjectId, requestSequence },
+          baseEditRevision,
+          loadJournal: () => projectLibraryStore.getDurableEditJournal(openedProjectId),
+          getCurrentSequence: () => projectOpenSequenceRef.current,
+          getActiveProjectId: () => activePersistedProjectIdRef.current,
+          onApplied: (revision) => {
+            projectRevisionRef.current = revision;
+            activeEditRevisionRef.current = revision;
+          },
+          onInvalidChain: () => {
+            setStatusNotice('بازیابی تاریخچه ویرایش ناقص بود؛ تغییرات پایدار پیشین حفظ شدند.');
+          },
+          onLoadError: () => {
             setStatusNotice('خواندن تاریخچه ویرایش پایدار ناموفق بود؛ پروژه به صورت ایمن باز شد.');
-          });
+          },
+        });
         setWordDeletionMode(
           interactionModeControllerRef.current.reset({
             projectId: loadedRec.record.id,
@@ -1346,7 +1365,6 @@ export default function App() {
         );
         pendingRestoreHamtaMetadataRef.current =
           loadedRec.record.projectPreferences?.hamtaMetadata ?? null;
-        setActivePersistedProjectId(loadedRec.record.id);
         setProjectSaveStatus('saved');
         setAppView('studio');
         setActiveTab('studio');
@@ -1372,13 +1390,11 @@ export default function App() {
   );
 
   // Sync browser Back/Forward history navigation cleanly with Studio & Lab routes
-  const activePersistedProjectIdRef = useRef<string | null>(activePersistedProjectId);
-  activePersistedProjectIdRef.current = activePersistedProjectId;
-
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       const parsed = parseStudioRoute();
+      setRouteNotFound(Boolean(parsed.notFound));
       if (parsed.appView !== 'studio' || !parsed.projectId) {
         projectOpenSequenceRef.current += 1;
       }
@@ -6003,6 +6019,36 @@ export default function App() {
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: mappedTab });
     }
   };
+
+  if (routeNotFound) {
+    return (
+      <div
+        dir={isFa ? 'rtl' : 'ltr'}
+        data-testid="studio-route-not-found"
+        role="alert"
+        className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--avp-bg)] text-[var(--avp-text)] p-6 text-center"
+      >
+        <h1 className="text-xl font-bold">{isFa ? 'صفحه پیدا نشد' : 'Page not found'}</h1>
+        <p className="text-sm text-[var(--avp-text-secondary)] max-w-md">
+          {isFa
+            ? 'مسیر واردشده معتبر نیست. می‌توانید به فهرست پروژه‌ها بازگردید.'
+            : 'That path is not a valid Studio route. You can return to the projects hub.'}
+        </p>
+        <button
+          type="button"
+          data-testid="studio-route-not-found-home"
+          className="avp-btn avp-btn-primary"
+          onClick={() => {
+            setRouteNotFound(false);
+            setAppView('projects');
+            navigateRoute({ appView: 'projects' }, { replace: true });
+          }}
+        >
+          {isFa ? 'بازگشت به پروژه‌ها' : 'Back to projects'}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div

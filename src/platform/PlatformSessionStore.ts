@@ -1,15 +1,19 @@
 /**
  * AVAPARDAZ — Browser Tab Session Persistence for AudioCode Platform Auth
+ * AC-05-010: memory-primary token + minimal durable cache + hard clears.
  */
 
 import type { PlatformApiUserSession } from './PlatformApiClient';
 
 export const PLATFORM_SESSION_STORAGE_KEY = 'audiocode.platform.session.v1';
+export const PLATFORM_SESSION_PRIVATE_KEY_PREFIX = 'audiocode.platform.';
 
 export interface SessionStorageLike {
   readonly getItem: (key: string) => string | null;
   readonly setItem: (key: string, value: string) => void;
   readonly removeItem: (key: string) => void;
+  readonly key?: (index: number) => string | null;
+  readonly length?: number;
 }
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
@@ -39,11 +43,40 @@ export function getPlatformSessionExpiryMs(accessToken: string): number | null {
   return null;
 }
 
+function clearPrefixedKeys(storage: SessionStorageLike | null): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
+    if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+      const doomed: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (k && k.startsWith(PLATFORM_SESSION_PRIVATE_KEY_PREFIX)) doomed.push(k);
+      }
+      for (const k of doomed) storage.removeItem(k);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export class PlatformSessionStore {
-  constructor(private readonly storage: SessionStorageLike | null =
-    typeof sessionStorage === 'undefined' ? null : sessionStorage) {}
+  private memorySession: PlatformApiUserSession | null = null;
+
+  constructor(
+    private readonly storage: SessionStorageLike | null =
+      typeof sessionStorage === 'undefined' ? null : sessionStorage,
+  ) {}
 
   public load(nowMs = Date.now()): PlatformApiUserSession | null {
+    if (this.memorySession) {
+      const expMs = getPlatformSessionExpiryMs(this.memorySession.accessToken);
+      if (expMs !== null && expMs <= nowMs) {
+        this.clear();
+        return null;
+      }
+      return this.memorySession;
+    }
     try {
       if (!this.storage) return null;
       const raw = this.storage.getItem(PLATFORM_SESSION_STORAGE_KEY);
@@ -55,28 +88,29 @@ export class PlatformSessionStore {
         typeof parsed?.accessToken !== 'string' ||
         parsed.accessToken.length === 0
       ) {
-        this.storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
+        this.clear();
         return null;
       }
       const expMs = getPlatformSessionExpiryMs(parsed.accessToken);
       if (expMs !== null && expMs <= nowMs) {
-        this.storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
+        this.clear();
         return null;
       }
       const subject = decodeJwtPayload(parsed.accessToken)?.sub;
       if (typeof subject === 'string' && subject !== parsed.userId) {
-        this.storage.removeItem(PLATFORM_SESSION_STORAGE_KEY);
+        this.clear();
         return null;
       }
-      return { userId: parsed.userId, accessToken: parsed.accessToken };
+      this.memorySession = { userId: parsed.userId, accessToken: parsed.accessToken };
+      return this.memorySession;
     } catch {
+      this.clear();
       return null;
     }
   }
 
   public save(session: PlatformApiUserSession, nowMs = Date.now()): boolean {
     try {
-      if (!this.storage) return false;
       if (
         typeof session.userId !== 'string' ||
         session.userId.length === 0 ||
@@ -90,7 +124,18 @@ export class PlatformSessionStore {
         if (typeof payload.sub === 'string' && payload.sub !== session.userId) return false;
         if (typeof payload.exp === 'number' && payload.exp * 1000 <= nowMs) return false;
       }
-      this.storage.setItem(PLATFORM_SESSION_STORAGE_KEY, JSON.stringify(session));
+      // AC-05-010: switching user clears previous private residue first.
+      if (this.memorySession && this.memorySession.userId !== session.userId) {
+        this.clear();
+      }
+      this.memorySession = { userId: session.userId, accessToken: session.accessToken };
+      // Minimal durable cache (same shape) for short-lived tab rehydrate; memory remains primary.
+      if (this.storage) {
+        this.storage.setItem(
+          PLATFORM_SESSION_STORAGE_KEY,
+          JSON.stringify({ userId: session.userId, accessToken: session.accessToken }),
+        );
+      }
       return true;
     } catch {
       return false;
@@ -98,8 +143,12 @@ export class PlatformSessionStore {
   }
 
   public clear(): void {
-    try {
-      this.storage?.removeItem(PLATFORM_SESSION_STORAGE_KEY);
-    } catch {}
+    this.memorySession = null;
+    clearPrefixedKeys(this.storage);
+  }
+
+  /** Alias for logout / multi-account transition. */
+  public clearAllPrivateState(): void {
+    this.clear();
   }
 }

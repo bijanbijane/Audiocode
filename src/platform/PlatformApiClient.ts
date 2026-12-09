@@ -77,6 +77,50 @@ export interface PlatformApiSignedModelManifest {
   readonly issuedAtMs: number;
 }
 
+export class PlatformApiValidationError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'PlatformApiValidationError';
+    this.code = code;
+  }
+}
+
+/** AC-05-006: runtime validation for successful Platform API JSON bodies. */
+export function parsePlatformApiSuccessBody<T>(
+  body: unknown,
+  path: string,
+): T {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new PlatformApiValidationError(
+      'PLATFORM_API_SCHEMA_INVALID',
+      `Platform API success body for ${path} is not a JSON object.`,
+    );
+  }
+  const record = body as Record<string, unknown>;
+
+  if (path.includes('/auth/login') || path.endsWith('/auth/login')) {
+    if (typeof record.userId !== 'string' || typeof record.accessToken !== 'string') {
+      throw new PlatformApiValidationError(
+        'PLATFORM_API_SCHEMA_INVALID',
+        'Login response requires userId and accessToken strings.',
+      );
+    }
+  }
+
+  if (path.includes('/auth/me') || path.endsWith('/auth/me')) {
+    if (typeof record.userId !== 'string' || typeof record.email !== 'string') {
+      throw new PlatformApiValidationError(
+        'PLATFORM_API_SCHEMA_INVALID',
+        'Account response requires userId and email.',
+      );
+    }
+  }
+
+  // Validated object — callers receive the narrowed record (no raw unvalidated cast).
+  return record as T;
+}
+
 export class PlatformApiHttpError extends Error {
   constructor(
     public readonly status: number,
@@ -343,6 +387,6 @@ export class PlatformApiClient {
       throw new PlatformApiHttpError(response.status, code, message);
     }
 
-    return body as T;
+    return parsePlatformApiSuccessBody<T>(body, path);
   }
 }
