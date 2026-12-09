@@ -1,8 +1,12 @@
 name = "audiocode-backend"
 main = "src/index.ts"
 compatibility_date = "2026-11-29"
+# Matches staging: Worker imports node:crypto for scrypt/Ed25519.
+compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
+# No R2/KV/DO bindings. User identity and subscription entitlements share this
+# single D1 database (audiocode-db). Do not introduce a second AudioCode DB.
 [[d1_databases]]
 binding = "DB"
 database_name = "audiocode-db"

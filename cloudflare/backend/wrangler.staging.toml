@@ -4,6 +4,8 @@ compatibility_date = "2026-11-29"
 compatibility_flags = ["nodejs_compat"]
 upload_source_maps = true
 
+# No R2/KV/DO bindings. Staging user + subscription data live only in
+# audiocode-staging-db (UUID must match the live Cloudflare D1 resource).
 [[d1_databases]]
 binding = "DB"
 database_name = "audiocode-staging-db"
@@ -38,10 +40,9 @@ namespace_id = "20261129014"
   limit = 20
   period = 60
 
-# Secret bindings are provisioned with `wrangler secret put`; values must never
-# be added to this file:
+# Live Staging Worker secrets (wrangler secret put / dashboard). Never commit values:
 # - ED25519_PRIVATE_KEY_PEM
 # - ED25519_PUBLIC_KEY_PEM
 # - ED25519_KEY_ID
 # - ED25519_KEY_VERSION
-# Optional ACCESS_TOKEN_TTL_SECONDS is a variable, not a secret.
+# - ACCESS_TOKEN_TTL_SECONDS  (provisioned as a Worker secret today; optional default 3600)

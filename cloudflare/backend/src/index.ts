@@ -202,10 +202,23 @@ async function register(request: Request, env: Env): Promise<Response> {
   catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
   const email = normalizedEmail.toLowerCase();
   const userId = `usr_${crypto.randomUUID()}`;
+  const subscriptionId = `sub_${crypto.randomUUID()}`;
+  // User identity and FREE_TRIAL entitlement share the single AudioCode D1 DB.
+  // Without an ACTIVE subscription row, offline-license lease issuance fails closed.
+  const periodStart = new Date();
+  const periodEnd = new Date(periodStart.getTime() + 14 * 86_400_000);
   try {
-    const result = await env.DB.prepare(`INSERT INTO users (user_id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`)
-      .bind(userId, email, await hashPassword(password)).run();
-    if (!result.success) throw new Error('D1_USER_INSERT_FAILED');
+    const results = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO users (user_id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`,
+      ).bind(userId, email, await hashPassword(password)),
+      env.DB.prepare(`
+        INSERT INTO subscriptions (
+          subscription_id, user_id, plan_tier, status, current_period_start, current_period_end
+        ) VALUES (?, ?, 'FREE_TRIAL', 'ACTIVE', ?, ?)
+      `).bind(subscriptionId, userId, periodStart.toISOString(), periodEnd.toISOString()),
+    ]);
+    if (results.some((result) => !result.success)) throw new Error('D1_REGISTRATION_BATCH_FAILED');
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) return json({ error: 'EMAIL_ALREADY_EXISTS', messageFa: 'این ایمیل قبلاً ثبت شده است.' }, 409);
     return json({ error: 'REGISTRATION_FAILED', messageFa: 'خطای داخلی هنگام ثبت حساب کاربری رخ داد.' }, 500);
