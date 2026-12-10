@@ -16,6 +16,12 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  appendJournal,
+  clearCompletedJournal,
+  recoverHamtaJournal,
+  scanHamtaOrphans,
+} from './HamtaCorpusJournal.ts';
 import type {
   CtcLogProbEvidence,
   PersianAlignmentEvalCategory,
@@ -128,6 +134,38 @@ export class HamtaWorkspaceRegistry {
     fs.mkdirSync(this.audioDir, { recursive: true });
     fs.mkdirSync(this.annotationsDir, { recursive: true });
     fs.mkdirSync(this.runsDir, { recursive: true });
+    // AC-09-005: reconcile incomplete register/delete journal after restart.
+    void this.recoverAtomicJournal();
+  }
+
+  /** AC-09-005: crash recovery for WAV↔Manifest journal. */
+  public recoverAtomicJournal(): { readonly recovered: number } {
+    const manifest = this.readManifest();
+    return recoverHamtaJournal({
+      corpusDir: this.corpusDir,
+      audioDir: this.audioDir,
+      manifestHasSample: (sampleId) => manifest.samples.some((s) => s.sampleId === sampleId),
+      removeManifestSample: (sampleId) => {
+        const m = this.readManifest();
+        const next = {
+          ...m,
+          samples: m.samples.filter((s) => s.sampleId !== sampleId),
+          updatedAtIso: new Date().toISOString(),
+        };
+        this.writeManifest(next);
+      },
+    });
+  }
+
+  public scanOrphans() {
+    const manifest = this.readManifest();
+    return scanHamtaOrphans({
+      audioDir: this.audioDir,
+      manifestSampleIds: manifest.samples.map((s) => s.sampleId),
+      manifestAudioPaths: manifest.samples.map((s) =>
+        path.resolve(this.workspaceRoot, s.audioRelativePath),
+      ),
+    });
   }
 
   private readManifest(): WorkspaceCorpusRegistryManifest {
@@ -402,6 +440,13 @@ export class HamtaWorkspaceRegistry {
     const sampleId = sanitizeSampleId(`${baseName}_${audioSha256.slice(0, 10)}`);
     const wavOutPath = path.join(this.audioDir, `${sampleId}.wav`);
     fs.writeFileSync(wavOutPath, params.wavBytes);
+    // AC-09-005: journal WAV_WRITTEN before Manifest commit (crash → orphan cleanup).
+    appendJournal(this.corpusDir, {
+      op: 'REGISTER',
+      sampleId,
+      wavPath: wavOutPath,
+      stage: 'WAV_WRITTEN',
+    });
 
     const manifest = this.readManifest();
     const nowIso = new Date().toISOString();
@@ -459,6 +504,13 @@ export class HamtaWorkspaceRegistry {
       ...manifest,
       updatedAtIso: nowIso,
     });
+    appendJournal(this.corpusDir, {
+      op: 'REGISTER',
+      sampleId,
+      wavPath: wavOutPath,
+      stage: 'MANIFEST_COMMITTED',
+    });
+    clearCompletedJournal(this.corpusDir);
     return entry;
   }
 
@@ -532,21 +584,38 @@ export class HamtaWorkspaceRegistry {
     const idx = manifest.samples.findIndex((s) => s.sampleId === sampleId);
     if (idx < 0) return false;
     const removed = manifest.samples[idx];
-    manifest.samples.splice(idx, 1);
+    const candidateWs = path.resolve(this.workspaceRoot, removed.audioRelativePath);
+    const candidateCorpus = path.resolve(this.corpusDir, removed.audioRelativePath);
+    const candidate = fs.existsSync(candidateCorpus) ? candidateCorpus : candidateWs;
+    const annFile = path.join(this.annotationsDir, `${sanitizeSampleId(sampleId)}.json`);
+
+    // AC-09-005: tombstone before mutating files/manifest.
+    appendJournal(this.corpusDir, {
+      op: 'DELETE',
+      sampleId,
+      wavPath: candidate,
+      annotationPath: annFile,
+      stage: 'TOMBSTONE',
+    });
 
     // Never delete user workspace fixtures outside our managed corpusDir/audio/
     if (removed.sourceOrigin === 'USER_UPLOADED') {
-      const candidateWs = path.resolve(this.workspaceRoot, removed.audioRelativePath);
-      const candidateCorpus = path.resolve(this.corpusDir, removed.audioRelativePath);
-      const candidate = fs.existsSync(candidateCorpus) ? candidateCorpus : candidateWs;
       if (candidate.startsWith(this.audioDir + path.sep) && fs.existsSync(candidate)) {
         fs.unlinkSync(candidate);
       }
     }
-    const annFile = path.join(this.annotationsDir, `${sanitizeSampleId(sampleId)}.json`);
     if (fs.existsSync(annFile)) {
       fs.unlinkSync(annFile);
     }
+    appendJournal(this.corpusDir, {
+      op: 'DELETE',
+      sampleId,
+      wavPath: candidate,
+      annotationPath: annFile,
+      stage: 'FILES_REMOVED',
+    });
+
+    manifest.samples.splice(idx, 1);
     const nowIso = new Date().toISOString();
     manifest.datasetChangeLog.push({
       changeId: `chg_${Date.now()}_del`,
@@ -557,6 +626,12 @@ export class HamtaWorkspaceRegistry {
       detail: `Removed "${removed.title}" from corpus registry`,
     });
     this.writeManifest({ ...manifest, updatedAtIso: nowIso });
+    appendJournal(this.corpusDir, {
+      op: 'DELETE',
+      sampleId,
+      stage: 'MANIFEST_COMMITTED',
+    });
+    clearCompletedJournal(this.corpusDir);
     return true;
   }
 

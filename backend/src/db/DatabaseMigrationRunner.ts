@@ -38,6 +38,14 @@ export class DatabaseMigrationRunner {
    * - The session advisory lock remains held across the entire migration batch.
    */
   public async applyPendingMigrations(migrationsDir: string): Promise<MigrationRunSummary> {
+    // AC-09-003: refuse legacy backend/db authority; only platform/migrations is canonical.
+    const normalized = path.resolve(migrationsDir).replace(/\\/g, '/');
+    if (normalized.endsWith('/backend/db') || /\/backend\/db$/i.test(normalized)) {
+      throw new Error(
+        'LEGACY_SCHEMA_PATH_BLOCKED: Refusing backend/db DDL authority. Use platform/migrations (ADR-002 / AC-09-003).',
+      );
+    }
+
     const lockCoordinator = new AdvisoryLockCoordinator(this.db);
     let summary: MigrationRunSummary = {
       appliedMigrations: [],
@@ -66,7 +74,7 @@ export class DatabaseMigrationRunner {
           appliedRes.rows.map((r) => [r.version, r.checksum_sha256]),
         );
 
-        // 3. Discover and deterministically sort migration SQL files
+        // 3. Discover and deterministically sort migration SQL files (canonical 000N_*.sql preferred)
         const files = fs
           .readdirSync(migrationsDir)
           .filter((f) => f.endsWith('.sql'))

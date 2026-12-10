@@ -111,13 +111,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
     volumes:
       - pg_data:/var/lib/postgresql/data
-      # Bootstrap a new empty database in deterministic dependency order.
-      - ../backend/db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
-      - ../backend/db/migration_002_payments.sql:/docker-entrypoint-initdb.d/002_payments.sql:ro
-      - ../backend/db/migration_004_model_rollout.sql:/docker-entrypoint-initdb.d/004_model_rollout.sql:ro
-      - ../backend/db/migration_005_outbox.sql:/docker-entrypoint-initdb.d/005_outbox.sql:ro
-      - ../backend/db/migration_006_enterprise_keys.sql:/docker-entrypoint-initdb.d/006_enterprise_keys.sql:ro
-      - ../backend/db/migration_007_billing_invoices.sql:/docker-entrypoint-initdb.d/007_billing_invoices.sql:ro
+      # AC-09-003 / ADR-002: sole Schema Authority is platform/migrations (legacy backend/db blocked).
+      - ../platform/migrations:/docker-entrypoint-initdb.d:ro
     networks:
       - avapardaz-runtime
     healthcheck:

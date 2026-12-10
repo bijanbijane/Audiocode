@@ -2621,56 +2621,171 @@ class ProjectLibraryRepository {
     }
   }
 
+  /**
+   * AC-09-004: cascade delete via ProjectDeletionCoordinator state machine.
+   * Purges journal/checkpoints/history/restore/recovery + OPFS assets; shared blobs respect refCount.
+   */
   public async deleteProject(projectId: string): Promise<{ deletedBlob: boolean }> {
     try {
-      const db = await this.openDb();
-      if (db) {
-        return await new Promise<{ deletedBlob: boolean }>((resolve, reject) => {
-          const tx = db.transaction([STORE_PROJECTS, STORE_AUDIO_BLOBS], 'readwrite');
-          const projStore = tx.objectStore(STORE_PROJECTS);
-          const blobStore = tx.objectStore(STORE_AUDIO_BLOBS);
-          let deletedBlob = false;
+      const { ProjectDeletionCoordinator, PROJECT_CASCADE_STORES } = await import(
+        './ProjectDeletionCoordinator'
+      );
 
-          const getReq = projStore.get(projectId);
-          getReq.onsuccess = () => {
-            const existing = getReq.result as Partial<PersistedProjectRecord> | undefined;
-            projStore.delete(projectId);
-            if (existing?.audioBlobId) {
-              const bReq = blobStore.get(existing.audioBlobId);
-              bReq.onsuccess = () => {
-                const blobRec = bReq.result as PersistedAudioBlobRecord | undefined;
-                if (!blobRec) return;
-                const plan = planBlobRefCountOnDelete(blobRec.refCount);
-                if (plan.shouldDeleteBlob) {
-                  blobStore.delete(existing.audioBlobId!);
-                  deletedBlob = true;
-                } else {
-                  blobStore.put({ ...blobRec, refCount: plan.nextRefCount });
-                }
-              };
-            }
-          };
-          tx.oncomplete = () => resolve({ deletedBlob });
+      const deleteIdbByProject = async (db: IDBDatabase): Promise<void> => {
+        const storeNames = [
+          STORE_EDIT_JOURNAL,
+          STORE_EDIT_CHECKPOINTS,
+          STORE_COMMIT_OPERATIONS,
+          STORE_PROJECT_CHECKPOINTS,
+          STORE_RECOVERY_OUTCOMES,
+          STORE_PROJECT_HISTORY,
+          STORE_RESTORE_CANDIDATES,
+        ];
+        const tx = db.transaction(storeNames, 'readwrite');
+        await Promise.all(
+          storeNames.map(
+            (name) =>
+              new Promise<void>((resolve, reject) => {
+                const store = tx.objectStore(name);
+                const req = store.getAll();
+                req.onsuccess = () => {
+                  const rows = (req.result ?? []) as Array<Record<string, unknown>>;
+                  for (const row of rows) {
+                    const matches =
+                      row.projectId === projectId ||
+                      (typeof row.transactionId === 'string' &&
+                        String(row.projectId ?? '') === projectId);
+                    if (!matches && row.projectId !== projectId) {
+                      // commitOperations / journal keyed differently — match projectId field
+                      if (row.projectId !== projectId) continue;
+                    }
+                    if (row.projectId !== projectId) continue;
+                    const key =
+                      (row.transactionId as string | undefined) ??
+                      (row.checkpointId as string | undefined) ??
+                      (row.operationId as string | undefined) ??
+                      (row.attemptId as string | undefined) ??
+                      (row.candidateId as string | undefined) ??
+                      (row.projectId as string | undefined);
+                    if (key != null) store.delete(key);
+                  }
+                  resolve();
+                };
+                req.onerror = () => reject(req.error);
+              }),
+          ),
+        );
+        await new Promise<void>((resolve, reject) => {
+          tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         });
-      }
+      };
 
-      const existing = this.memProjects.get(projectId);
-      this.memProjects.delete(projectId);
       let deletedBlob = false;
-      if (existing?.audioBlobId) {
-        const blobRec = this.memBlobs.get(existing.audioBlobId);
-        if (blobRec) {
+      const db = await this.openDb();
+
+      const coord = new ProjectDeletionCoordinator({
+        loadProject: async (id) => {
+          if (db) {
+            const tx = db.transaction(STORE_PROJECTS, 'readonly');
+            const rec = (await this.idbReq(tx.objectStore(STORE_PROJECTS).get(id))) as
+              | PersistedProjectRecord
+              | undefined;
+            return rec ? { audioBlobId: rec.audioBlobId } : null;
+          }
+          const mem = this.memProjects.get(id);
+          return mem ? { audioBlobId: mem.audioBlobId } : null;
+        },
+        tombstoneProject: async () => {
+          /* soft marker: deletion state held by coordinator */
+        },
+        deleteStoreRecordsForProject: async (id) => {
+          if (db) {
+            await deleteIdbByProject(db);
+          }
+          for (const [k, entry] of [...this.memJournal.entries()]) {
+            if (entry.projectId === id) this.memJournal.delete(k);
+          }
+          this.memCheckpoints.delete(id);
+          return [...PROJECT_CASCADE_STORES];
+        },
+        planBlobDelete: async (audioBlobId) => {
+          if (db) {
+            const tx = db.transaction(STORE_AUDIO_BLOBS, 'readwrite');
+            const store = tx.objectStore(STORE_AUDIO_BLOBS);
+            const blobRec = (await this.idbReq(store.get(audioBlobId))) as
+              | PersistedAudioBlobRecord
+              | undefined;
+            if (!blobRec) {
+              await new Promise<void>((r, j) => {
+                tx.oncomplete = () => r();
+                tx.onerror = () => j(tx.error);
+              });
+              return { deletedBlob: false };
+            }
+            const plan = planBlobRefCountOnDelete(blobRec.refCount);
+            if (plan.shouldDeleteBlob) {
+              store.delete(audioBlobId);
+              deletedBlob = true;
+            } else {
+              store.put({ ...blobRec, refCount: plan.nextRefCount });
+            }
+            await new Promise<void>((r, j) => {
+              tx.oncomplete = () => r();
+              tx.onerror = () => j(tx.error);
+            });
+            return { deletedBlob };
+          }
+          const blobRec = this.memBlobs.get(audioBlobId);
+          if (!blobRec) return { deletedBlob: false };
           const plan = planBlobRefCountOnDelete(blobRec.refCount);
           if (plan.shouldDeleteBlob) {
-            this.memBlobs.delete(existing.audioBlobId);
+            this.memBlobs.delete(audioBlobId);
             deletedBlob = true;
           } else {
-            this.memBlobs.set(existing.audioBlobId, { ...blobRec, refCount: plan.nextRefCount });
+            this.memBlobs.set(audioBlobId, { ...blobRec, refCount: plan.nextRefCount });
           }
-        }
+          return { deletedBlob };
+        },
+        purgeOpfsAssets: async (id) => {
+          // Best-effort OPFS project asset purge; typed failure is retryable.
+          const root = await (navigator.storage?.getDirectory?.() ?? Promise.resolve(null));
+          if (!root) {
+            // Memory-only / no OPFS — treat as success (nothing to purge).
+            return;
+          }
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const dir = root as any;
+            if (typeof dir.removeEntry === 'function') {
+              await dir.removeEntry(`project_${id}`, { recursive: true }).catch(() => undefined);
+            }
+          } catch (err) {
+            throw Object.assign(new Error('OPFS_UNAVAILABLE'), { cause: err });
+          }
+        },
+        removeProjectRecord: async (id) => {
+          if (db) {
+            const tx = db.transaction(STORE_PROJECTS, 'readwrite');
+            tx.objectStore(STORE_PROJECTS).delete(id);
+            await new Promise<void>((r, j) => {
+              tx.oncomplete = () => r();
+              tx.onerror = () => j(tx.error);
+            });
+          }
+          this.memProjects.delete(id);
+        },
+      });
+
+      const snap = await coord.deleteProject(projectId);
+      if (snap.phase !== 'DELETED') {
+        throw new ProjectStoreError(
+          'UNKNOWN_ERROR',
+          `Project deletion incomplete (${snap.phase})`,
+          'حذف پروژه کامل نشد.',
+        );
       }
-      return { deletedBlob };
+      return { deletedBlob: snap.blobDeleted || deletedBlob };
     } catch (err) {
       throw classifyStorageError(err);
     }

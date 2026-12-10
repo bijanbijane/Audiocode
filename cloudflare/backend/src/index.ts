@@ -22,6 +22,8 @@ export interface Env {
   readonly ED25519_KEY_ID?: string;
   readonly ED25519_KEY_VERSION?: string;
   readonly ACCESS_TOKEN_TTL_SECONDS?: string;
+  /** AC-09-006: sandbox HMAC webhook secret (min 16 chars). */
+  readonly PAYMENT_WEBHOOK_SECRET?: string;
 }
 interface UserRow { readonly user_id: string; readonly email: string; readonly password_hash: string; readonly status: string }
 interface JwtClaims { readonly sub: string; readonly email: string; readonly iat: number; readonly exp: number }
@@ -629,6 +631,38 @@ export default {
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
+
+    // AC-09-006: sandbox checkout + webhook (signature verified server-side).
+    if (request.method === 'POST' && path === '/api/v1/billing/checkout') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const secret = env.PAYMENT_WEBHOOK_SECRET;
+      if (!secret || secret.length < 16) return json({ error: 'PAYMENT_PROVIDER_NOT_CONFIGURED' }, 503);
+      const body = (await request.json()) as {
+        planTier: 'PRO_MONTHLY' | 'PRO_ANNUAL' | 'STUDIO_ENTERPRISE';
+        amountMinorUnits: number;
+        currency: string;
+        idempotencyKey: string;
+      };
+      const { handleCreateCheckout } = await import('../../payment/payment-http');
+      return handleCreateCheckout({
+        env: { DB: env.DB as never, PAYMENT_WEBHOOK_SECRET: secret },
+        userId: auth.principal.sub,
+        body,
+      });
+    }
+    if (request.method === 'POST' && path === '/api/v1/billing/webhook') {
+      const secret = env.PAYMENT_WEBHOOK_SECRET;
+      if (!secret || secret.length < 16) return json({ error: 'PAYMENT_PROVIDER_NOT_CONFIGURED' }, 503);
+      const rawBody = new Uint8Array(await request.arrayBuffer());
+      const { handlePaymentWebhook } = await import('../../payment/payment-http');
+      return handlePaymentWebhook({
+        env: { DB: env.DB as never, PAYMENT_WEBHOOK_SECRET: secret },
+        rawBody,
+        headers: request.headers,
+      });
+    }
+
     return json({ error: 'NOT_FOUND' }, 404);
   },
 };
