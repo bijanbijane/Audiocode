@@ -15,37 +15,66 @@ describe('Section 103: BackendAuthAndPaymentService (scrypt + EdDSA JWT + Idempo
     const seenTransactions = new Set<string>();
     let subscriptionInsertCount = 0;
 
+    const paymentRows = new Map<string, { id: string; status: string }>();
+    const runQuery = async <TRow>(sql: string, params: unknown[] = []) => {
+      if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+        return { rows: [] as TRow[], rowCount: 0 };
+      }
+      if (sql.includes('INSERT INTO users')) {
+        const email = String(params[0]);
+        const hash = String(params[1]);
+        if (users.has(email)) throw new Error('UNIQUE_VIOLATION');
+        const id = 'usr_103';
+        users.set(email, { id, email, password_hash: hash, status: 'ACTIVE' });
+        return { rows: [{ id } as unknown as TRow], rowCount: 1 };
+      }
+      if (sql.includes('SELECT id, password_hash, status FROM users')) {
+        const u = users.get(String(params[0]));
+        return { rows: u ? ([u] as unknown as TRow[]) : [], rowCount: u ? 1 : 0 };
+      }
+      if (sql.includes('SELECT id, email, status FROM users')) {
+        const u = [...users.values()].find((user) => user.id === String(params[0]));
+        return {
+          rows: u ? ([{ id: u.id, email: u.email, status: u.status }] as unknown as TRow[]) : [],
+          rowCount: u ? 1 : 0,
+        };
+      }
+      if (sql.includes('INSERT INTO payment_transactions')) {
+        const key = `${params[1]}:${params[2]}`;
+        if (seenTransactions.has(key) || paymentRows.has(key)) {
+          return { rows: [] as TRow[], rowCount: 0 };
+        }
+        seenTransactions.add(key);
+        paymentRows.set(key, { id: 'tx_001', status: 'PENDING' });
+        return { rows: [{ id: 'tx_001' } as unknown as TRow], rowCount: 1 };
+      }
+      if (sql.includes('SELECT id, status FROM payment_transactions')) {
+        const key = `${params[0]}:${params[1]}`;
+        const row = paymentRows.get(key);
+        return {
+          rows: row ? ([{ id: row.id, status: row.status }] as unknown as TRow[]) : [],
+          rowCount: row ? 1 : 0,
+        };
+      }
+      if (sql.includes('UPDATE payment_transactions SET status')) {
+        for (const row of paymentRows.values()) {
+          if (row.id === String(params[0])) row.status = 'VERIFIED_APPLIED';
+        }
+        return { rows: [] as TRow[], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO subscriptions')) {
+        subscriptionInsertCount++;
+        return { rows: [] as TRow[], rowCount: 1 };
+      }
+      return { rows: [] as TRow[], rowCount: 0 };
+    };
     const mockDb: PgPoolLike = {
-      async query<TRow>(sql: string, params: unknown[] = []) {
-        if (sql.includes('INSERT INTO users')) {
-          const email = String(params[0]);
-          const hash = String(params[1]);
-          if (users.has(email)) throw new Error('UNIQUE_VIOLATION');
-          const id = 'usr_103';
-          users.set(email, { id, email, password_hash: hash, status: 'ACTIVE' });
-          return { rows: [{ id } as unknown as TRow], rowCount: 1 };
-        }
-        if (sql.includes('SELECT id, password_hash, status FROM users')) {
-          const u = users.get(String(params[0]));
-          return { rows: u ? ([u] as unknown as TRow[]) : [], rowCount: u ? 1 : 0 };
-        }
-        if (sql.includes('SELECT id, email, status FROM users')) {
-          const u = [...users.values()].find((user) => user.id === String(params[0]));
-          return { rows: u ? ([{ id: u.id, email: u.email, status: u.status }] as unknown as TRow[]) : [], rowCount: u ? 1 : 0 };
-        }
-        if (sql.includes('INSERT INTO payment_transactions')) {
-          const key = `${params[1]}:${params[2]}`;
-          if (seenTransactions.has(key)) {
-            return { rows: [], rowCount: 0 };
-          }
-          seenTransactions.add(key);
-          return { rows: [{ id: 'tx_001' } as unknown as TRow], rowCount: 1 };
-        }
-        if (sql.includes('INSERT INTO subscriptions')) {
-          subscriptionInsertCount++;
-          return { rows: [], rowCount: 1 };
-        }
-        return { rows: [], rowCount: 0 };
+      query: runQuery,
+      async connect() {
+        return {
+          query: runQuery,
+          release() {},
+        };
       },
     };
 

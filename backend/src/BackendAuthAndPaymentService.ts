@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { FastifyInstanceLike, PgPoolLike } from './PlatformBackendServices';
+import { withPinnedPostgresTransaction } from './db/PinnedPostgresTransaction';
 
 export interface AuthAndPaymentConfig {
   readonly ed25519PrivateKeyPem: string;
@@ -156,16 +157,45 @@ export class BackendAuthAndPaymentService {
         return reply.status(400).send({ error: 'WEBHOOK_INVALID_PAYLOAD' });
       }
 
-      // On refund, immediately cancel active subscription and revoke all offline license leases
+      // AC-06-003: PAID and REFUNDED paths run inside a pinned Postgres transaction.
       if (b.status === 'REFUNDED') {
-        await this.db.query(
-          `UPDATE subscriptions SET status = 'CANCELLED' WHERE user_id = $1 AND status = 'ACTIVE'`,
-          [b.userId],
-        );
-        await this.db.query(
-          `UPDATE offline_license_leases SET revoked = TRUE WHERE user_id = $1`,
-          [b.userId],
-        );
+        try {
+          await withPinnedPostgresTransaction(this.db, async (tx) => {
+            // Idempotency / outcome row for refund events (unique on gateway pair).
+            const refundInsert = await tx.query<{ id: string }>(
+              `INSERT INTO payment_transactions
+               (user_id, gateway_name, gateway_tx_id, plan_tier, amount_minor_units, currency, status)
+               VALUES ($1, $2, $3, $4, $5, $6, 'REFUNDED')
+               ON CONFLICT (gateway_name, gateway_tx_id) DO NOTHING
+               RETURNING id`,
+              [
+                b.userId,
+                typeof b.gatewayName === 'string' && b.gatewayName.trim() ? b.gatewayName : 'REFUND',
+                typeof b.gatewayTxId === 'string' && b.gatewayTxId.trim()
+                  ? b.gatewayTxId
+                  : `refund:${b.userId}:${Date.now()}`,
+                typeof b.planTier === 'string' ? b.planTier : 'PRO_MONTHLY',
+                typeof b.amountMinorUnits === 'number' ? b.amountMinorUnits : 0,
+                typeof b.currency === 'string' ? b.currency : 'IRR',
+              ],
+            );
+            if (refundInsert.rows.length === 0) {
+              return;
+            }
+            await tx.query(
+              `UPDATE subscriptions SET status = 'CANCELLED' WHERE user_id = $1 AND status = 'ACTIVE'`,
+              [b.userId],
+            );
+            await tx.query(`UPDATE offline_license_leases SET revoked = TRUE WHERE user_id = $1`, [
+              b.userId,
+            ]);
+          });
+        } catch (err) {
+          return reply.status(500).send({
+            error: 'WEBHOOK_REFUND_TX_FAILED',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
         return reply.send({ processed: true, action: 'SUBSCRIPTION_AND_LEASES_REVOKED' });
       }
 
@@ -185,43 +215,77 @@ export class BackendAuthAndPaymentService {
         return reply.status(400).send({ error: 'WEBHOOK_UNSUPPORTED_OR_INVALID_PAYMENT_STATE' });
       }
 
-      // Idempotency step: attempt insert with ON CONFLICT DO NOTHING
-      const txInsert = await this.db.query<{ id: string }>(
-        `INSERT INTO payment_transactions
-         (user_id, gateway_name, gateway_tx_id, plan_tier, amount_minor_units, currency, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'VERIFIED_APPLIED')
-         ON CONFLICT (gateway_name, gateway_tx_id) DO NOTHING
-         RETURNING id`,
-        [
-          b.userId,
-          b.gatewayName,
-          b.gatewayTxId,
-          b.planTier,
-          b.amountMinorUnits,
-          b.currency,
-        ],
-      );
+      const daysToAdd = b.planTier === 'PRO_ANNUAL' ? 365 : 30;
+      try {
+        const outcome = await withPinnedPostgresTransaction(this.db, async (tx) => {
+          // Insert as PENDING first so a mid-TX failure cannot leave VERIFIED without subscription.
+          const txInsert = await tx.query<{ id: string }>(
+            `INSERT INTO payment_transactions
+             (user_id, gateway_name, gateway_tx_id, plan_tier, amount_minor_units, currency, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'PENDING')
+             ON CONFLICT (gateway_name, gateway_tx_id) DO NOTHING
+             RETURNING id`,
+            [
+              b.userId,
+              b.gatewayName,
+              b.gatewayTxId,
+              b.planTier,
+              b.amountMinorUnits,
+              b.currency,
+            ],
+          );
 
-      if (txInsert.rows.length === 0) {
+          let paymentId: string | null = txInsert.rows[0]?.id ?? null;
+          if (!paymentId) {
+            const existing = await tx.query<{ id: string; status: string }>(
+              `SELECT id, status FROM payment_transactions
+               WHERE gateway_name = $1 AND gateway_tx_id = $2
+               FOR UPDATE`,
+              [b.gatewayName, b.gatewayTxId],
+            );
+            const row = existing.rows[0];
+            if (!row) {
+              throw new Error('PAYMENT_IDEMPOTENCY_ROW_MISSING');
+            }
+            if (row.status === 'VERIFIED_APPLIED' || row.status === 'REFUNDED') {
+              return { kind: 'duplicate' as const, transactionId: row.id };
+            }
+            // PENDING left by a prior crashed attempt: finish effects in this TX.
+            paymentId = row.id;
+          }
+
+          await tx.query(
+            `INSERT INTO subscriptions (user_id, plan_tier, status, current_period_start, current_period_end)
+             VALUES ($1, $2, 'ACTIVE', NOW(), NOW() + ($3 || ' days')::interval)`,
+            [b.userId, b.planTier, daysToAdd],
+          );
+
+          await tx.query(
+            `UPDATE payment_transactions SET status = 'VERIFIED_APPLIED' WHERE id = $1`,
+            [paymentId],
+          );
+
+          return { kind: 'applied' as const, transactionId: paymentId };
+        });
+
+        if (outcome.kind === 'duplicate') {
+          return reply.status(200).send({
+            processed: false,
+            idempotentDuplicate: true,
+            transactionId: outcome.transactionId,
+          });
+        }
         return reply.status(200).send({
-          processed: false,
-          idempotentDuplicate: true,
+          processed: true,
+          transactionId: outcome.transactionId,
+          daysAdded: daysToAdd,
+        });
+      } catch (err) {
+        return reply.status(500).send({
+          error: 'WEBHOOK_PAYMENT_TX_FAILED',
+          message: err instanceof Error ? err.message : String(err),
         });
       }
-
-      // Activate or extend subscription in PostgreSQL
-      const daysToAdd = b.planTier === 'PRO_ANNUAL' ? 365 : 30;
-      await this.db.query(
-        `INSERT INTO subscriptions (user_id, plan_tier, status, current_period_start, current_period_end)
-         VALUES ($1, $2, 'ACTIVE', NOW(), NOW() + ($3 || ' days')::interval)`,
-        [b.userId, b.planTier, daysToAdd],
-      );
-
-      return reply.status(200).send({
-        processed: true,
-        transactionId: txInsert.rows[0].id,
-        daysAdded: daysToAdd,
-      });
     });
   }
 

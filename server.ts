@@ -107,11 +107,15 @@ import {
   AudioApiSecurityGuard,
   resolveServerBindHost,
 } from './src/security/AudioApiSecurityGuard.ts';
+import { createHostedLocalOnlyMiddleware } from './src/security/HostedLocalOnlyGuard.ts';
 import { createLocalModelArtifactHttpRouter } from './src/lifecycle/LocalModelArtifactHttpRouter.ts';
 import {
   forwardPlatformApiCompatibilityRequest,
   normalizeLegacyPlatformLeaseRequestBody,
 } from './src/platform/PlatformApiCompatibilityProxy.ts';
+import { buildContinuousLearningPublicStatus } from './src/ai-engine/asr/ContinuousLearningStatusProjection.ts';
+import { resolveTrustedFeedbackTenantId } from './src/ai-engine/asr/ContinuousLearningTenantPolicy.ts';
+import { resolveAudioRetentionConsent } from './src/ai-engine/asr/ContinuousLearningConsentPolicy.ts';
 
 interface SandboxStudioScope {
   readonly tenantId: string;
@@ -422,7 +426,24 @@ async function startServer() {
 
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
+  hamtaWorkspaceRegistry.recoverOrphanedStagingFiles();
+  // AC-06-001: Local authz + Hosted hard-disable; never mount unauthenticated in Hosted.
+  app.use(
+    '/api/v1/benchmark/hamta',
+    createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry, {
+      securityGuard: audioApiSecurityGuard,
+    }),
+  );
+
+  // AC-06-006 Path B: Map-backed Platform/Data/Model surfaces are Local/Sandbox-only.
+  const blockHostedMapSurfaces = createHostedLocalOnlyMiddleware(
+    audioApiSecurityGuard,
+    'MAP_BACKED_SURFACE_DISABLED_IN_HOSTED_MODE',
+  );
+  app.use('/api/v1/platform', blockHostedMapSurfaces);
+  app.use('/v1', blockHostedMapSurfaces);
+  app.use('/api/v1/data-factory', blockHostedMapSurfaces);
+  app.use('/api/v1/model-factory', blockHostedMapSurfaces);
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.
@@ -807,13 +828,15 @@ async function startServer() {
     });
   });
 
+  // AC-06-002: aggregate-only public status — never emit raw feedback rows.
   app.get('/api/v1/continuous-learning/status', (_req, res) => {
-    res.json({
-      feedbackCount: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.length,
-      activeLearningQueueCount: GLOBAL_CONTINUOUS_LEARNING_HUB.activeLearningQueue.length,
-      canaryState: GLOBAL_CONTINUOUS_LEARNING_HUB.canaryState,
-      recentFeedback: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.slice(-10),
-    });
+    res.json(
+      buildContinuousLearningPublicStatus({
+        feedbackCount: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.length,
+        activeLearningQueueCount: GLOBAL_CONTINUOUS_LEARNING_HUB.activeLearningQueue.length,
+        canaryState: GLOBAL_CONTINUOUS_LEARNING_HUB.canaryState,
+      }),
+    );
   });
 
   app.post(
@@ -842,15 +865,32 @@ async function startServer() {
         asrHypothesisRaw?: string;
         userCorrectionText?: string;
         trainingConsent?: boolean;
-        audioRetentionConsent?: boolean;
+        audioRetentionConsent?: boolean | null;
       };
       if (!body?.utteranceId || !body?.userCorrectionText) {
         res.status(400).json({ error: 'VALIDATION_ERROR', message: 'utteranceId and userCorrectionText are required' });
         return;
       }
-      const authenticatedOwner = res.locals.avapardazAuth?.ownerId ?? 'editor-user';
+      const authenticatedOwner = res.locals.avapardazAuth?.ownerId;
+      if (!authenticatedOwner) {
+        res.status(401).json({ error: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      // AC-06-004: tenant only from verified auth; spoof body.tenantId → 403.
+      const tenantResolution = resolveTrustedFeedbackTenantId({
+        trustedOwnerId: authenticatedOwner,
+        bodyTenantId: body.tenantId,
+      });
+      if (!tenantResolution.ok) {
+        res.status(403).json({
+          error: tenantResolution.code,
+          code: tenantResolution.code,
+          message: tenantResolution.message,
+        });
+        return;
+      }
       const result = GLOBAL_CONTINUOUS_LEARNING_HUB.submitFeedback({
-        tenantId: body.tenantId ?? 'tenant-studio-default',
+        tenantId: tenantResolution.tenantId,
         userId: authenticatedOwner,
         requestId: body.requestId ?? `req-${Date.now()}`,
         utteranceId: body.utteranceId,
@@ -860,8 +900,9 @@ async function startServer() {
         feedbackType: body.feedbackType ?? 'USER_CORRECTION',
         asrHypothesisRaw: body.asrHypothesisRaw ?? '',
         userCorrectionText: body.userCorrectionText,
-        trainingConsent: Boolean(body.trainingConsent),
-        audioRetentionConsent: Boolean(body.audioRetentionConsent ?? true),
+        trainingConsent: body.trainingConsent === true,
+        // AC-06-005: missing/null/undefined never grant retention.
+        audioRetentionConsent: resolveAudioRetentionConsent(body.audioRetentionConsent),
       });
       res.json(result);
     },
