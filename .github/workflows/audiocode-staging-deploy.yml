@@ -1,5 +1,7 @@
 name: AudioCode Staging Deployment
 
+# Manual-only deploy of isolated Staging Workers.
+# Targets only audiocode-*-staging + audiocode-staging-db (never Production, never R2).
 on:
   workflow_dispatch:
 
@@ -15,6 +17,9 @@ jobs:
     name: Build and deploy isolated AudioCode staging
     runs-on: ubuntu-latest
     environment: staging
+    env:
+      # Account Bijanbijane. Prefer GitHub Environment secret; fall back to the known account id.
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '5bafb2033937006704e81afcc0b18b38' }}
     steps:
       - name: Checkout exact branch commit
         uses: actions/checkout@v4
@@ -28,8 +33,10 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Type check
         run: npm run lint
-      - name: Test Cloudflare route contracts
+      - name: Test Cloudflare backend route contracts
         run: npx tsx --test cloudflare/backend/src/index.test.ts
+      - name: Test Cloudflare frontend proxy contracts
+        run: npx tsx --test cloudflare/frontend/src/index.test.ts
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
       - name: Validate isolated staging backend configuration
@@ -69,11 +76,20 @@ jobs:
             echo "::error::CLOUDFLARE_API_TOKEN is missing from the staging GitHub Environment. No Worker was deployed."
             exit 1
           fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::CLOUDFLARE_ACCOUNT_ID is missing. No Worker was deployed."
+            exit 1
+          fi
+      - name: Apply Staging D1 migrations (audiocode-staging-db only)
+        run: npx --yes wrangler@4.169.0 d1 migrations apply audiocode-staging-db --remote --config cloudflare/backend/wrangler.staging.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy staging backend only
         run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.staging.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
       - name: Smoke test deployed staging backend and fail-closed authentication
         run: |
           set -euo pipefail
@@ -88,4 +104,16 @@ jobs:
         run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: 5bafb2033937006704e81afcc0b18b38
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Smoke test frontend Worker → backend Service Binding → D1 path
+        run: |
+          set -euo pipefail
+          front="https://audiocode-frontend-staging.bijanbijane-1.workers.dev"
+          back_via_front_health="$(curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 --max-time 20 "$front/healthz")"
+          node -e 'const x=JSON.parse(process.argv[1]); if(x.service!=="audiocode-frontend" || x.status!=="ok") process.exit(1)' "$back_via_front_health"
+          # Same-origin /platform-api prefix must reach backend through BACKEND binding (no CORS).
+          me_status="$(curl --silent --show-error --output /tmp/audiocode-front-me.json --write-out '%{http_code}' "$front/platform-api/api/v1/auth/me")"
+          test "$me_status" = "401"
+          pk_status="$(curl --silent --show-error --output /tmp/audiocode-front-pk.json --write-out '%{http_code}' "$front/platform-api/api/v1/crypto/public-key")"
+          test "$pk_status" = "200" -o "$pk_status" = "503"
+          echo "PASS: frontend health and /platform-api proxy path are healthy."
