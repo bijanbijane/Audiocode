@@ -1,5 +1,10 @@
 import type { AsrModelRunnerAdapter, RawWordPrediction } from '../PersianChunkedAsrWorker';
 import type { AsrArchitectureKind } from '../asr/UnifiedOnnxPersianAsrEngine';
+import type { CtcLogProbEvidence } from '../../hamta/HamtaAlignmentEngine';
+import {
+  rebuildCtcEvidenceFromWire,
+  type CtcEvidenceWirePayload,
+} from '../../hamta/AsrToHamtaEvidenceHandoff';
 import type {
   StudioAsrInitializePayload,
   StudioAsrWorkerCommand,
@@ -98,6 +103,8 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
   private disposed = false;
   private crashCount = 0;
   private staleResponseCount = 0;
+  /** Last verified CTC wire from TRANSCRIBE_WINDOW (AC-02-003/004). */
+  private lastCtcEvidenceWire: CtcEvidenceWirePayload | null = null;
 
   public modelId = '';
   public modelVersion = '';
@@ -457,9 +464,25 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
       transfer: [buffer],
     });
     if (!response.ok) {
+      this.lastCtcEvidenceWire = null;
       throw new StudioAsrWorkerError(response.errorCode, response.message);
     }
+    this.lastCtcEvidenceWire = response.ctcEvidenceWire ?? null;
     return [...(response.words ?? [])];
+  }
+
+  /**
+   * AC-02-003/004: consume last verified FastConformer CTC evidence from the worker.
+   * Returns null for Whisper / empty / multi-window jobs that never attached wire frames.
+   */
+  public consumeLastCtcEvidence(): CtcLogProbEvidence | null {
+    const wire = this.lastCtcEvidenceWire;
+    this.lastCtcEvidenceWire = null;
+    return rebuildCtcEvidenceFromWire(wire);
+  }
+
+  public peekLastCtcEvidenceWire(): CtcEvidenceWirePayload | null {
+    return this.lastCtcEvidenceWire;
   }
 
   public async cancelJob(jobId: string): Promise<void> {

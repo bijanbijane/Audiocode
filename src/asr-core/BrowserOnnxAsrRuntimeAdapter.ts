@@ -41,6 +41,7 @@ import { StudioAsrWorkerClient, StudioAsrWorkerLike } from '../ai-engine/workers
 import { StudioAsrInitializePayload } from '../ai-engine/workers/studio-asr.worker';
 import { PersianChunkedAsrEngine, RawWordPrediction } from '../ai-engine/PersianChunkedAsrWorker';
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
+import { shouldAutoHandoffBrowserCtcEvidence } from './BrowserCtcHandoffCapability';
 import {
   getSharedMemoryBudgetManager,
   MemoryBudgetManager,
@@ -92,6 +93,12 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
   private lastErrorCode: AsrRuntimeErrorCode | null = null;
   private activeExecutionProvider: 'wasm' | 'webgpu' = 'wasm';
   private activeJobAborts = new Map<string, AbortController>();
+  /**
+   * AC-02-003/004: last single-window FastConformer CTC evidence for Studio→HAMTA.
+   * Multi-window jobs intentionally leave this null (honest timingValid).
+   */
+  private lastJobCtcEvidence: import('../hamta/HamtaAlignmentEngine').CtcLogProbEvidence | null =
+    null;
 
   constructor(options: BrowserOnnxAsrRuntimeAdapterOptions = {}) {
     this.modelManager = options.modelManager;
@@ -588,6 +595,14 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
       this.lastErrorCode = null;
       this.recordStateMachineInferenceVerified(this.activeDescriptor);
 
+      // AC-02-003: SINGLE_WINDOW_ONLY handoff — never stitch overlapping windows.
+      if (shouldAutoHandoffBrowserCtcEvidence(lastTotalChunks)) {
+        this.lastJobCtcEvidence = this.workerClient.consumeLastCtcEvidence();
+      } else {
+        this.lastJobCtcEvidence = null;
+        this.workerClient.consumeLastCtcEvidence();
+      }
+
       request.onProgress?.({
         jobId: request.jobId,
         runtimeTarget: this.runtimeTarget,
@@ -635,11 +650,21 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
     }
   }
 
+  /**
+   * AC-02-003/004: returns and clears verified CTC evidence from the last single-window job.
+   */
+  public consumeLastJobCtcEvidence(): import('../hamta/HamtaAlignmentEngine').CtcLogProbEvidence | null {
+    const evidence = this.lastJobCtcEvidence;
+    this.lastJobCtcEvidence = null;
+    return evidence;
+  }
+
   public async cancel(jobId: string): Promise<void> {
     const ctrl = this.activeJobAborts.get(jobId);
     if (ctrl) {
       ctrl.abort();
     }
+    this.lastJobCtcEvidence = null;
     await this.workerClient.cancelJob(jobId);
   }
 

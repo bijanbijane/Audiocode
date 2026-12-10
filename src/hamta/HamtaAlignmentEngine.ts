@@ -142,6 +142,20 @@ export interface CtcLogProbEvidence {
   readonly modelId: string;
   readonly modelRevision: string;
   readonly frameRateHz?: number;
+  /** AC-02-003/004: vocab encoding kind for BPE vs character maps. */
+  readonly vocabKind?: 'char' | 'bpe_token';
+  /** Optional ordered vocabulary pieces for provenance / fail-closed checks. */
+  readonly vocabulary?: readonly string[];
+  /** Audio seconds covered by the frame matrix (may differ from PCM length). */
+  readonly audioCoverageSec?: number;
+  /** Verified provenance — required for automatic ASR→HAMTA Studio handoff. */
+  readonly provenance?: {
+    readonly source: 'ASR_FRAME_LOGPROBS' | 'USER_LOADED_CTC' | 'TEST_FIXTURE';
+    readonly runtime: 'BROWSER_ONNX' | 'EXTERNAL_USER_CTC' | 'SYNTHETIC_FIXTURE';
+    readonly modelSha256Hex?: string;
+    readonly vocabularySize?: number;
+    readonly frameCount?: number;
+  };
 }
 
 export interface TransducerEmissionToken {
@@ -228,14 +242,39 @@ export interface AlignmentRequestInput {
   readonly requestId?: string;
   readonly audioId: string;
   readonly audioSha256?: string;
+  /**
+   * Full PCM buffer. Prefer empty + `audioSampleCount`/`readAudioWindow` for
+   * AC-02-005 bounded-memory CTC paths (full materialization not required).
+   */
   readonly audioSamples: Float32Array;
+  /** Total mono sample count when PCM is provided via windowed reads. */
+  readonly audioSampleCount?: number;
+  /**
+   * Bounded-memory PCM accessor. Used when `audioSamples` is empty and either
+   * VAD fallback needs audio or callers refuse full-track materialization.
+   */
+  readonly readAudioWindow?: (startSample: number, frameCount: number) => Float32Array;
   readonly sampleRateHz: number;
   readonly originalSampleRateHz?: number;
   readonly sourceOffsetSample?: number;
   readonly transcriptText: string;
   readonly transcriptRevisionId: string;
   readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin?: 'SHAHAB_ASR' | 'USER_CORRECTED' | 'INDEPENDENT_SCRIPT';
+  readonly transcriptOrigin?:
+    | 'SHAHAB_ASR'
+    | 'BROWSER_LOCAL_ASR'
+    | 'NATIVE_LOCAL_ASR'
+    | 'USER_CORRECTED'
+    | 'INDEPENDENT_SCRIPT';
+  /** AC-02-004: real runtime/provider provenance (never invent SHAHAB for Browser/Native). */
+  readonly asrRuntimeProvider?:
+    | 'BROWSER_ONNX'
+    | 'NATIVE_COMPANION'
+    | 'SHAHAB_SERVER'
+    | 'USER_EXTERNAL'
+    | 'UNKNOWN';
+  readonly asrModelId?: string;
+  readonly asrModelVersion?: string;
   readonly ctcEvidence?: CtcLogProbEvidence;
   readonly transducerEvidence?: TransducerEmissionEvidence;
   readonly activeAsrModelId?: string;
@@ -334,7 +373,15 @@ export interface AlignmentResult {
   readonly transcriptSha256: string;
   readonly transcriptRevisionId: string;
   readonly transcriptLayer: AlignmentTranscriptLayer;
-  readonly transcriptOrigin: 'SHAHAB_ASR' | 'USER_CORRECTED' | 'INDEPENDENT_SCRIPT';
+  readonly transcriptOrigin:
+    | 'SHAHAB_ASR'
+    | 'BROWSER_LOCAL_ASR'
+    | 'NATIVE_LOCAL_ASR'
+    | 'USER_CORRECTED'
+    | 'INDEPENDENT_SCRIPT';
+  readonly asrRuntimeProvider?: AlignmentRequestInput['asrRuntimeProvider'];
+  readonly asrModelId?: string;
+  readonly asrModelVersion?: string;
   readonly backendMode: AlignmentBackendMode;
   readonly effectiveGranularity: AlignmentGranularity;
   readonly timingClass?: AlignmentTimingClass;
@@ -864,6 +911,157 @@ function computeSubWindowSpectralFlatness(
   const geomMean = Math.exp(logSum / binCount);
   const arithMean = linSum / binCount;
   return Math.max(0, Math.min(1, geomMean / arithMean));
+}
+
+/**
+ * AC-02-005: VAD over a windowed PCM source without materializing the full track.
+ * Peak working set is one analysis frame (+ flatness DFT window), not the whole file.
+ */
+export function detectAcousticSpeechRegionsFromWindowReader(
+  readAudioWindow: (startSample: number, frameCount: number) => Float32Array,
+  sampleCount: number,
+  sampleRateHz: number,
+  options: AcousticVadOptions = {},
+): AcousticSpeechRegion[] {
+  if (
+    typeof readAudioWindow !== 'function' ||
+    !Number.isFinite(sampleCount) ||
+    sampleCount <= 0 ||
+    !Number.isFinite(sampleRateHz) ||
+    sampleRateHz <= 0
+  ) {
+    return [];
+  }
+
+  const frameMs = options.frameMs ?? 20;
+  const minSpeechMs = options.minSpeechMs ?? 80;
+  const mergeGapMs = options.mergeGapMs ?? 220;
+  const maxFlatness = options.maxFlatness ?? 0.88;
+  const frameLen = Math.max(32, Math.round((sampleRateHz * frameMs) / 1000));
+  const numFrames = Math.floor(sampleCount / frameLen);
+  if (numFrames === 0) return [];
+
+  const frameRms: number[] = [];
+  const framePeak: number[] = [];
+  let maxRms = 0;
+
+  for (let f = 0; f < numFrames; f++) {
+    const start = f * frameLen;
+    const buf = readAudioWindow(start, frameLen);
+    let sumSq = 0;
+    let peak = 0;
+    let finiteCount = 0;
+    for (let i = 0; i < buf.length; i++) {
+      const s = buf[i];
+      if (!Number.isFinite(s)) continue;
+      const absS = Math.abs(s);
+      if (absS > peak) peak = absS;
+      sumSq += s * s;
+      finiteCount += 1;
+    }
+    const rms = finiteCount > 0 ? Math.sqrt(sumSq / finiteCount) : 0;
+    frameRms.push(rms);
+    framePeak.push(peak);
+    if (rms > maxRms) maxRms = rms;
+  }
+
+  if (maxRms < 0.001) {
+    return [];
+  }
+
+  const sortedAll = [...frameRms].sort((a, b) => a - b);
+  const noiseFloor =
+    sortedAll.length >= 4
+      ? sortedAll[Math.floor(sortedAll.length * 0.15)]
+      : 0.0005;
+
+  const minThresholdLinear =
+    options.energyThresholdDbfs !== undefined
+      ? Math.pow(10, options.energyThresholdDbfs / 20)
+      : 0.004;
+  const noiseComponent = noiseFloor < maxRms * 0.25 ? noiseFloor * 2.2 : maxRms * 0.12;
+  const enterThresh = Math.min(
+    maxRms * 0.65,
+    Math.max(minThresholdLinear, noiseComponent, maxRms * 0.12),
+  );
+  const exitThresh = enterThresh * 0.55;
+
+  const flatnessOf = (f: number): number => {
+    const buf = readAudioWindow(f * frameLen, frameLen);
+    return computeSubWindowSpectralFlatness(buf, 0, buf.length);
+  };
+
+  const rawIntervals: { startFrame: number; endFrame: number }[] = [];
+  let activeStart: number | null = null;
+  let lastClosedEndFrame = 0;
+
+  for (let f = 0; f < numFrames; f++) {
+    const r = frameRms[f];
+    if (activeStart === null) {
+      if (r >= enterThresh) {
+        const flatness = flatnessOf(f);
+        if (flatness <= maxFlatness) {
+          const lookbackFrame =
+            f > lastClosedEndFrame && frameRms[f - 1] >= exitThresh * 0.8 ? f - 1 : f;
+          activeStart = lookbackFrame;
+        }
+      }
+    } else if (r < exitThresh) {
+      rawIntervals.push({ startFrame: activeStart, endFrame: f });
+      lastClosedEndFrame = f;
+      activeStart = null;
+    } else if (r < enterThresh * 0.9) {
+      const flatness = flatnessOf(f);
+      if (flatness > Math.min(0.96, maxFlatness + 0.08)) {
+        rawIntervals.push({ startFrame: activeStart, endFrame: f });
+        lastClosedEndFrame = f;
+        activeStart = null;
+      }
+    }
+  }
+  if (activeStart !== null) {
+    rawIntervals.push({ startFrame: activeStart, endFrame: numFrames });
+  }
+
+  const maxGapFrames = Math.max(1, Math.round(mergeGapMs / frameMs));
+  const merged: { startFrame: number; endFrame: number }[] = [];
+  for (const iv of rawIntervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && iv.startFrame - prev.endFrame <= maxGapFrames) {
+      prev.endFrame = iv.endFrame;
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+
+  const minFrames = Math.max(1, Math.round(minSpeechMs / frameMs));
+  const regions: AcousticSpeechRegion[] = [];
+  for (const iv of merged) {
+    if (iv.endFrame - iv.startFrame < minFrames) continue;
+    const startSample = iv.startFrame * frameLen;
+    const endSample = Math.min(sampleCount, iv.endFrame * frameLen);
+    let sumSq = 0;
+    let peak = 0;
+    for (let f = iv.startFrame; f < iv.endFrame; f++) {
+      sumSq += frameRms[f] * frameRms[f];
+      if (framePeak[f] > peak) peak = framePeak[f];
+    }
+    const avgRms = Math.sqrt(sumSq / Math.max(1, iv.endFrame - iv.startFrame));
+    const midFrame = Math.floor((iv.startFrame + iv.endFrame) / 2);
+    regions.push({
+      regionIndex: regions.length,
+      startSample,
+      endSample,
+      startSec: Number((startSample / sampleRateHz).toFixed(6)),
+      endSec: Number((endSample / sampleRateHz).toFixed(6)),
+      durationMs: Number((((endSample - startSample) / sampleRateHz) * 1000).toFixed(3)),
+      rmsDbfs: Number((20 * Math.log10(Math.max(1e-12, avgRms))).toFixed(2)),
+      peakDbfs: Number((20 * Math.log10(Math.max(1e-12, peak))).toFixed(2)),
+      spectralFlatness: Number(flatnessOf(midFrame).toFixed(4)),
+      interval: buildSampleInterval(startSample, endSample, sampleRateHz),
+    });
+  }
+  return regions;
 }
 
 export function detectAcousticSpeechRegions(
@@ -1514,9 +1712,40 @@ export class HamtaAlignmentEngine {
         : 0;
     const samples =
       input.audioSamples instanceof Float32Array ? input.audioSamples : new Float32Array(0);
-    const sampleCount = samples.length;
+    const windowedCount =
+      typeof input.audioSampleCount === 'number' &&
+      Number.isFinite(input.audioSampleCount) &&
+      input.audioSampleCount > 0
+        ? Math.trunc(input.audioSampleCount)
+        : 0;
+    const sampleCount = samples.length > 0 ? samples.length : windowedCount;
     const audioDurationSec = Number((sampleCount / safeRate).toFixed(6));
-    const audioSha256 = input.audioSha256?.trim() || hashFloat32Pcm(samples);
+    const providedSha = input.audioSha256?.trim() || '';
+    const audioSha256 =
+      providedSha ||
+      (samples.length > 0
+        ? hashFloat32Pcm(samples)
+        : `windowed:${input.audioId}:${sampleCount}:${safeRate}`);
+    const hasCtc =
+      !!input.ctcEvidence && input.ctcEvidence.logProbsPerFrame.length > 0;
+    // AC-02-005: CTC alignment may proceed without materializing full PCM when
+    // sample count (+ optional window reader) and provenance are available.
+    // Empty audio (sampleCount==0, no CTC) stays the legacy TIMING_UNAVAILABLE path.
+    if (
+      samples.length === 0 &&
+      !hasCtc &&
+      sampleCount > 0 &&
+      typeof input.readAudioWindow !== 'function'
+    ) {
+      throw new Error(
+        'HAMTA_PCM_REQUIRED: VAD/segment alignment needs audioSamples or readAudioWindow.',
+      );
+    }
+    if (samples.length === 0 && hasCtc && sampleCount <= 0) {
+      throw new Error(
+        'HAMTA_AUDIO_SAMPLE_COUNT_REQUIRED: CTC-without-PCM requires audioSampleCount > 0.',
+      );
+    }
     const transcriptSha256 = hashUtf8String(input.transcriptText ?? '');
 
     const resampled = origRate !== safeRate;
@@ -1583,7 +1812,13 @@ export class HamtaAlignmentEngine {
         ? 'INDEPENDENT_SCRIPT'
         : input.transcriptLayer === 'USER_CORRECTED' || input.transcriptLayer === 'USER_EDITED'
           ? 'USER_CORRECTED'
-          : 'SHAHAB_ASR');
+          : input.asrRuntimeProvider === 'BROWSER_ONNX'
+            ? 'BROWSER_LOCAL_ASR'
+            : input.asrRuntimeProvider === 'NATIVE_COMPANION'
+              ? 'NATIVE_LOCAL_ASR'
+              : input.asrRuntimeProvider === 'SHAHAB_SERVER'
+                ? 'SHAHAB_ASR'
+                : 'BROWSER_LOCAL_ASR');
 
     let computed: Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'>;
 
@@ -1629,6 +1864,12 @@ export class HamtaAlignmentEngine {
         createdAtUtc: nowUtc,
       });
     } else {
+      const vadSamples =
+        samples.length > 0
+          ? samples
+          : typeof input.readAudioWindow === 'function' && sampleCount > 0
+            ? null
+            : samples;
       computed = this.executeHonestVadSegmentAlignment({
         requestId,
         audioId: input.audioId,
@@ -1636,7 +1877,11 @@ export class HamtaAlignmentEngine {
         audioDurationSec,
         sampleCount,
         sampleRateHz: safeRate,
-        samples,
+        samples: vadSamples ?? new Float32Array(0),
+        readAudioWindow:
+          vadSamples === null && typeof input.readAudioWindow === 'function'
+            ? input.readAudioWindow
+            : undefined,
         prep,
         transcriptSha256,
         transcriptRevisionId: input.transcriptRevisionId,
@@ -1664,6 +1909,10 @@ export class HamtaAlignmentEngine {
     const finalResult: AlignmentResult = {
       ...preResult,
       invariantCheck,
+      asrRuntimeProvider: input.asrRuntimeProvider,
+      asrModelId: input.asrModelId ?? input.activeAsrModelId ?? input.ctcEvidence?.modelId,
+      asrModelVersion:
+        input.asrModelVersion ?? input.activeAsrModelRevision ?? input.ctcEvidence?.modelRevision,
     };
 
     if (this.cache.size >= this.maxCacheEntries) {
@@ -2306,6 +2555,7 @@ export class HamtaAlignmentEngine {
     readonly sampleCount: number;
     readonly sampleRateHz: number;
     readonly samples: Float32Array;
+    readonly readAudioWindow?: (startSample: number, frameCount: number) => Float32Array;
     readonly prep: PreparedPersianText;
     readonly transcriptSha256: string;
     readonly transcriptRevisionId: string;
@@ -2316,7 +2566,17 @@ export class HamtaAlignmentEngine {
     readonly createdAtUtc: string;
   }): Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'> {
     const { samples, sampleRateHz, sampleCount, prep, resamplingLineage } = params;
-    const regions = detectAcousticSpeechRegions(samples, sampleRateHz, params.vadOptions);
+    const regions =
+      samples.length > 0
+        ? detectAcousticSpeechRegions(samples, sampleRateHz, params.vadOptions)
+        : typeof params.readAudioWindow === 'function'
+          ? detectAcousticSpeechRegionsFromWindowReader(
+              params.readAudioWindow,
+              sampleCount,
+              sampleRateHz,
+              params.vadOptions,
+            )
+          : [];
     const hasTranscript = prep.alignableTokens.length > 0;
 
     if (regions.length === 0 || !hasTranscript) {

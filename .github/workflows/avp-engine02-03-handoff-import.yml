@@ -14,27 +14,29 @@ on:
         type: string
         default: ad5ead42d76f48a143e652fe17ddaedd3e69da3c3f03e6c6c8362297963eb88a
 
+# AUD-01-R2-002: never grant write tokens while downloading or executing imported sources.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: avp-engine02-engine03-handoff
   cancel-in-progress: false
 
 jobs:
-  import-handoff:
-    name: Verify bundle, import 20 files, and open a draft PR
+  # AUD-01-R2-009: this job verifies/imports/tests only; it does not open a PR.
+  import-and-verify:
+    name: Verify bundle, import 20 files, and run checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Download and verify handoff archive
         env:
@@ -46,16 +48,30 @@ jobs:
           import hashlib, os, re, urllib.parse, urllib.request
           from pathlib import Path
 
+          # Trusted hosts only. Callers cannot point the importer at an arbitrary origin.
+          ALLOWED_BUNDLE_HOSTS = {
+              "ais-dev-nhhkzg4i2m4rr6nxxtuczt-806369253221.us-east1.run.app",
+              "github.com",
+              "objects.githubusercontent.com",
+              "release-assets.githubusercontent.com",
+          }
+
           url = os.environ["BUNDLE_URL"].strip()
           expected = os.environ["EXPECTED_SHA256"].strip().lower()
           parsed = urllib.parse.urlparse(url)
           if parsed.scheme != "https" or not parsed.hostname:
               raise SystemExit("BUNDLE_URL must be an HTTPS URL")
+          hostname = parsed.hostname.lower()
+          if hostname not in ALLOWED_BUNDLE_HOSTS:
+              raise SystemExit(
+                  "BUNDLE_HOST_NOT_ALLOWED: "
+                  f"{hostname} is outside the trusted handoff host allowlist"
+              )
           if not re.fullmatch(r"[0-9a-f]{64}", expected):
               raise SystemExit("EXPECTED_SHA256 must be exactly 64 lowercase hexadecimal characters")
 
           target = Path(os.environ["RUNNER_TEMP"]) / "AVP-ENGINE02-03-FINAL-HANDOFF.zip"
-          request = urllib.request.Request(url, headers={"User-Agent": "AVP-Handoff-Importer/1.0"})
+          request = urllib.request.Request(url, headers={"User-Agent": "AVP-Handoff-Importer/1.1"})
           with urllib.request.urlopen(request, timeout=90) as response, target.open("wb") as out:
               while True:
                   chunk = response.read(1024 * 1024)
@@ -201,5 +217,6 @@ jobs:
             echo "- Engine 03 test exit code: $e03"
             echo "- TypeScript exit code: $lint"
             echo "- Production build exit code: $build"
+            echo "- Permissions: contents:read only; persist-credentials disabled; no PR/write job."
             echo "- Note: the SHAHAB real-model vertical-slice test may be environment-blocked when pinned ONNX assets and sample.wav are unavailable."
           } >> "$GITHUB_STEP_SUMMARY"

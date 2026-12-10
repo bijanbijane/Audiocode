@@ -6,6 +6,10 @@
  * - Idempotency key deduplication so duplicate submissions never re-run compute
  * - Cooperative AbortController cancellation
  * - Bounded memory retention & explicit TTL expiration
+ *
+ * AC-02-008: persistence is IN_MEMORY_ONLY. After process restart, unfinished jobs
+ * are treated as TERMINAL_FAILED_AFTER_RESTART (see JobDurabilityPolicy.ts).
+ * There is no silent resume of pre-restart QUEUED/RUNNING jobs.
  */
 
 import crypto from 'node:crypto';

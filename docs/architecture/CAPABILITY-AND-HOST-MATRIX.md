@@ -44,7 +44,8 @@
    - *Observed State:* Existing `/api/v1/asr/*`, `/api/v1/processing/*`, and sandbox endpoints remain active for backwards compatibility with existing studio modals and tests.
    - *Migration Path:* Kept non-breaking while `/api/v2/*` becomes the canonical Plugin-First backend interface; both share the exact same `UnifiedProcessingOrchestrator` instance (`INV-003`).
 3. **`DEBT-003` In-Memory Job & Project Store in Local Dev Mode:**
-   - *Observed State:* `ProcessingJobManager` and `CanonicalProjectService` run cleanly in-process without requiring an external PostgreSQL daemon during local development.
+   - *Observed State:* `ProcessingJobManager` and `CanonicalProjectService` run cleanly in-process without requiring an external PostgreSQL daemon during local development. Studio project persistence **does** use IndexedDB via `projectLibraryStore` (see `docs/audit/IndexedDB_Capability.md`); do not claim IndexedDB is absent.
+   - *Restart policy (AC-02-008):* unfinished in-memory processing jobs are `TERMINAL_FAILED_AFTER_RESTART` — never silently resumed (`JobDurabilityPolicy.ts`).
    - *Migration Path:* Introduce durable SQLite/PostgreSQL persistence adapter behind the same service boundary when packaging the desktop Companion binary or Cloud cluster.
 4. **`DEBT-004` Real Desktop Adobe Audition Verification (Section 16.2):**
    - *Observed State:* Cannot execute Adobe Audition GUI or CEP host inside a headless Linux container.

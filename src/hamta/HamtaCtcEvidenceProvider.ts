@@ -1007,6 +1007,14 @@ export class HamtaOnnxCtcEvidenceProvider {
       modelId: this.modelId,
       modelRevision: this.modelRevision,
       frameRateHz: frameStrideSec > 0 ? Number((1 / frameStrideSec).toFixed(3)) : 50,
+      vocabKind: 'char',
+      audioCoverageSec: totalDurationSec,
+      provenance: {
+        source: 'USER_LOADED_CTC',
+        runtime: 'EXTERNAL_USER_CTC',
+        vocabularySize: this.vocab.vocabSize,
+        frameCount: allFrames.length,
+      },
     };
   }
 
@@ -1106,5 +1114,12 @@ export function parseExternalCtcEvidenceJson(rawJson: string): CtcLogProbEvidenc
         ? parsed.modelRevision.trim()
         : 'external',
     frameRateHz: Number((1 / frameStrideSecRaw).toFixed(3)),
+    vocabKind: 'char',
+    provenance: {
+      source: 'USER_LOADED_CTC',
+      runtime: 'EXTERNAL_USER_CTC',
+      vocabularySize: expectedCols,
+      frameCount: logProbsPerFrame.length,
+    },
   };
 }

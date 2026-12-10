@@ -186,10 +186,12 @@ import { AudioRedactionMaskMode } from '../packages/audio-runtime';
 import { buildPeakPyramid } from './engine/peakPyramid';
 import { flicksToSeconds, formatTimecode, msToFlicks, secondsToFlicks } from './engine/timebase';
 import { evaluateLocalAsrExecutionReadiness } from './runtime/LocalExecutionPolicy';
+import { evaluateCloudAsrCapability } from './runtime/CloudAsrCapabilityHonesty';
 import { CompanionWebClient } from './host-bridge/companion/CompanionWebClient';
 import { BrowserOnnxAsrRuntimeAdapter } from './asr-core/BrowserOnnxAsrRuntimeAdapter';
 import { NativeCompanionAsrRuntimeAdapter } from './asr-core/NativeCompanionAsrRuntimeAdapter';
 import { UnifiedLocalAsrWorkflowService } from './workflow/UnifiedLocalAsrWorkflowService';
+import { runStudioLocalAsrAndAlign } from './studio/runStudioLocalAsr';
 import {
   fetchBundledBrowserSampleWav,
   installShenavaRizehInBrowser,
@@ -500,7 +502,14 @@ export default function App() {
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(() =>
     executionModeStoreRef.current.getPreferredMode(),
   );
-  const cloudAsrConfigured = false;
+  // AC-02-015: fail-closed — never advertise Cloud READY without configured endpoint.
+  const cloudAsrCapability = evaluateCloudAsrCapability({
+    cloudAsrConfigured: false,
+    endpointUrl: null,
+    adapterReportsReady: false,
+  });
+  const cloudAsrConfigured =
+    cloudAsrCapability.availability === 'AVAILABLE' && cloudAsrCapability.cloudAsrConfigured;
   const [activeFailure, setActiveFailure] = useState<UserFacingFailureModel | null>(null);
   const hamtaAlignmentResult = workflowState.hamtaState.lastResult;
   const hamtaCtcSessionRef = useRef<HamtaOnnxCtcEvidenceProvider | null>(null);
@@ -2946,26 +2955,31 @@ export default function App() {
     originalSampleRateHz?: number;
     shahabTokens: PersianWordToken[];
     transcriptRevisionId: string;
+    ctcEvidence?: CtcLogProbEvidence | null;
+    audioSampleCount?: number;
+    audioSha256?: string;
+    readAudioWindow?: (startSample: number, frameCount: number) => Float32Array;
+    asrRuntimeProvider?:
+      | 'BROWSER_ONNX'
+      | 'NATIVE_COMPANION'
+      | 'SHAHAB_SERVER'
+      | 'USER_EXTERNAL'
+      | 'UNKNOWN';
+    asrModelId?: string;
+    asrModelVersion?: string;
+    runtimeTarget?: string | null;
+    transcriptOrigin?:
+      | 'SHAHAB_ASR'
+      | 'BROWSER_LOCAL_ASR'
+      | 'NATIVE_LOCAL_ASR'
+      | 'USER_CORRECTED'
+      | 'INDEPENDENT_SCRIPT';
   }): Promise<PersianWordToken[]> => {
-    if (params.shahabTokens.length === 0) return [];
-    const primaryToken = params.shahabTokens[0];
-    const alignOutcome = await workflowRef.current!.alignTrackWithHamta({
-      trackId: primaryToken.trackId,
-      speakerName: primaryToken.speakerName,
-      request: {
-        audioId: params.audioId,
-        audioSamples: params.pcm,
-        sampleRateHz: params.sampleRateHz,
-        originalSampleRateHz: params.originalSampleRateHz,
-        transcriptText: params.shahabTokens.map((t) => t.displayText).join(' '),
-        transcriptRevisionId: params.transcriptRevisionId,
-        transcriptLayer: 'VERBATIM',
-        transcriptOrigin: 'SHAHAB_ASR',
-      },
-      previousTrackTokens: params.shahabTokens,
-      shahabTokens: params.shahabTokens,
+    const { applyHamtaToAsrTokens: applyHamta } = await import('./studio/applyHamtaToAsrTokens');
+    return applyHamta({
+      ...params,
+      workflow: workflowRef.current!,
     });
-    return alignOutcome.tokens;
   };
 
   const handleLoadExternalCtcOnnx = async (onnxFile: File, tokensFile: File) => {
@@ -3435,6 +3449,10 @@ export default function App() {
           originalSampleRateHz: resolved.asset.nativeSampleRate,
           shahabTokens: nextTokens,
           transcriptRevisionId: `shahab_studio_${Date.now()}`,
+          asrRuntimeProvider: 'SHAHAB_SERVER',
+          asrModelId: response.transcript.modelId,
+          asrModelVersion: response.transcript.modelVersion,
+          transcriptOrigin: 'SHAHAB_ASR',
         });
         if (!isCurrentAsrRequest()) return;
 
@@ -3636,32 +3654,43 @@ export default function App() {
     setStatusNotice('در حال آماده‌سازی و اجرای موتور محلی مرورگر (ONNX/WASM)...');
 
     try {
-      // Browser ONNX / Companion local runtime
-      const outcome = await workflowService.runTranscription({
-        jobId,
-        projectId: workflowState.projectId,
-        trackId: primaryTrack.id,
-        speakerName: speakerLabel,
-        sourceAssetId: resolved.asset.id,
-        sourceAssetSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.id,
-        fileName: resolved.asset.name || 'studio-track.wav',
-        sampleRate: project.sampleRate,
-        totalSamples: pcmData.length,
-        readSourceRange: async (startSample, count) => {
-          const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
-          const safeEnd = Math.max(safeStart, Math.min(pcmData.length, safeStart + Math.floor(count)));
-          return pcmData.subarray(safeStart, safeEnd);
+      // AC-02-002: ASR+HAMTA orchestration lives in studio/runStudioLocalAsr (not App).
+      const { outcome, alignedTokens: alignedAsrTokens } = await runStudioLocalAsrAndAlign({
+        workflowService,
+        runRequest: {
+          jobId,
+          projectId: workflowState.projectId,
+          trackId: primaryTrack.id,
+          speakerName: speakerLabel,
+          sourceAssetId: resolved.asset.id,
+          sourceAssetSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.id,
+          fileName: resolved.asset.name || 'studio-track.wav',
+          sampleRate: project.sampleRate,
+          totalSamples: pcmData.length,
+          readSourceRange: async (startSample, count) => {
+            const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
+            const safeEnd = Math.max(
+              safeStart,
+              Math.min(pcmData.length, safeStart + Math.floor(count)),
+            );
+            return pcmData.subarray(safeStart, safeEnd);
+          },
+          preference: 'AUTO_LOCAL',
+          preferNativeCompanionWhenReady: true,
+          requestedCloudMode: false,
+          languageHint: 'fa',
+          signal: localWorkflowAbort.signal,
+          onProgress: (ev) => {
+            if (!localWorkflowAbort.signal.aborted && isMountedRef.current) {
+              setStatusNotice(`${ev.messageFa} (${ev.percent}٪)`);
+            }
+          },
         },
-        preference: 'AUTO_LOCAL',
-        preferNativeCompanionWhenReady: true,
-        requestedCloudMode: false,
-        languageHint: 'fa',
-        signal: localWorkflowAbort.signal,
-        onProgress: (ev) => {
-          if (!localWorkflowAbort.signal.aborted && isMountedRef.current) {
-            setStatusNotice(`${ev.messageFa} (${ev.percent}٪)`);
-          }
-        },
+        audioId: resolved.asset.id,
+        pcm: pcmData,
+        sampleRateHz: project.sampleRate,
+        originalSampleRateHz: resolved.asset.nativeSampleRate,
+        hamtaWorkflow: workflowRef.current!,
       });
 
       if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) return;
@@ -3721,14 +3750,6 @@ export default function App() {
         return;
       }
 
-      const alignedAsrTokens = await applyHamtaToAsrTokens({
-        audioId: resolved.asset.id,
-        pcm: pcmData,
-        sampleRateHz: project.sampleRate,
-        originalSampleRateHz: resolved.asset.nativeSampleRate,
-        shahabTokens: nextTokens,
-        transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
-      });
       if (!isCurrentAsrRequest()) return;
 
       const beforeTokensSnapshot = cloneTokens(tokens);
@@ -3911,6 +3932,10 @@ export default function App() {
                 originalSampleRateHz: primaryAsset.nativeSampleRate,
                 shahabTokens: nextTokens,
                 transcriptRevisionId: `shahab_sample_${Date.now()}`,
+                asrRuntimeProvider: 'SHAHAB_SERVER',
+                asrModelId: response.transcript.modelId,
+                asrModelVersion: response.transcript.modelVersion,
+                transcriptOrigin: 'SHAHAB_ASR',
               })
             : nextTokens;
         setTokens(alignedSampleTokens);
@@ -3997,15 +4022,33 @@ export default function App() {
         }
 
         const nextTokens = outcome.tokens;
+        const sampleCtcEvidence = outcome.ctcEvidence ?? null;
         const alignedSampleTokens =
           nextTokens.length > 0
             ? await applyHamtaToAsrTokens({
                 audioId: primaryAsset.id,
-                pcm: samplePcm,
+                pcm: sampleCtcEvidence ? new Float32Array(0) : samplePcm,
+                audioSampleCount: samplePcm.length,
+                readAudioWindow: (startSample, frameCount) => {
+                  const safeStart = Math.max(0, Math.min(samplePcm.length, Math.floor(startSample)));
+                  const safeEnd = Math.max(
+                    safeStart,
+                    Math.min(samplePcm.length, safeStart + Math.floor(frameCount)),
+                  );
+                  return samplePcm.subarray(safeStart, safeEnd);
+                },
                 sampleRateHz: loaded.sampleRate,
                 originalSampleRateHz: primaryAsset.nativeSampleRate,
                 shahabTokens: nextTokens,
                 transcriptRevisionId: `shahab_local_${Date.now()}`,
+                ctcEvidence: sampleCtcEvidence,
+                runtimeTarget: outcome.runtimeTarget,
+                asrRuntimeProvider:
+                  outcome.runtimeTarget === 'NATIVE_COMPANION_CPU'
+                    ? 'NATIVE_COMPANION'
+                    : 'BROWSER_ONNX',
+                asrModelId: outcome.result?.modelId,
+                asrModelVersion: outcome.result?.modelVersion,
               })
             : nextTokens;
         setTokens(alignedSampleTokens);

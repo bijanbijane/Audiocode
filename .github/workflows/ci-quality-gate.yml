@@ -16,10 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
@@ -29,13 +29,13 @@ jobs:
           sudo apt-get install -y ffmpeg
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Install Dependencies from Frozen Bun Lockfile
         run: bun install --frozen-lockfile
 
       - name: Audit Rust Licenses & Supply Chain (cargo-deny)
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@34899fc7ba81ca6268d5947a7a16b4649013fea1 # v2.0.11
         with:
           manifest-path: wasm-audio-core/Cargo.toml
 
@@ -85,7 +85,7 @@ jobs:
     steps:
       - name: Checkout repository history
         if: github.ref == 'refs/heads/main'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
       - name: Detect release-relevant changes
@@ -149,15 +149,15 @@ jobs:
         os: [ubuntu-latest, macos-15-intel, windows-latest]
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Install Dependencies from Frozen Bun Lockfile
         run: bun install --frozen-lockfile
@@ -187,20 +187,20 @@ jobs:
             target: win32-x64
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Setup Python 3.12 for safe tar extraction
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Install Dependencies from Frozen Bun Lockfile
         run: bun install --frozen-lockfile
@@ -217,7 +217,7 @@ jobs:
         run: bunx tsx scripts/provision-release-native-runtime.ts
 
       - name: Upload verified target-native runtime payload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sherpa-runtime-${{ matrix.target }}
           path: ${{ runner.temp }}/avapardaz-native-runtime/
@@ -234,21 +234,21 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Install Dependencies from Frozen Bun Lockfile
         run: bun install --frozen-lockfile
 
       - name: Restore pinned Koochik model cache
-        uses: actions/cache@v4
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/avapardaz-koochik-model
           key: avapardaz-koochik-${{ hashFiles('src/asr-core/KoochikModelProvenance.mjs') }}
@@ -260,7 +260,7 @@ jobs:
         run: bunx vitest run scripts/koochik-model-provenance.spec.ts
 
       - name: Upload verified Koochik model payload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: koochik-model-pinned
           path: ${{ runner.temp }}/avapardaz-koochik-model/
@@ -281,33 +281,33 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Install Dependencies from Frozen Bun Lockfile
         run: bun install --frozen-lockfile
 
       - name: Download verified macOS arm64 runtime
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sherpa-runtime-darwin-arm64
           path: ${{ runner.temp }}/native-runtime/darwin-arm64
 
       - name: Download verified macOS Intel runtime
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sherpa-runtime-darwin-x64
           path: ${{ runner.temp }}/native-runtime/darwin-x64
 
       - name: Download verified Windows x64 runtime
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: sherpa-runtime-win32-x64
           path: ${{ runner.temp }}/native-runtime/win32-x64
@@ -418,7 +418,7 @@ jobs:
           NODE
 
       - name: Upload target package manifests (unsigned artifacts remain in the runner workspace)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: avapardaz-target-release-manifests
           path: ${{ runner.temp }}/avapardaz-release-packages/**/release-artifacts-manifest.json

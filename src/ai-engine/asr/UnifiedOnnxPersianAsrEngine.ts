@@ -4,6 +4,8 @@ import {
   PersianCtcPrefixBeamSearchDecoder,
   PersianLanguageModelScorer,
 } from './PersianCtcPrefixBeamSearchDecoder';
+import type { CtcLogProbEvidence } from '../../hamta/HamtaAlignmentEngine';
+import { buildCtcEvidenceFromVerifiedAsrFrames } from '../../hamta/AsrToHamtaEvidenceHandoff';
 
 /** قرارداد مشترک با ONNX Runtime Web و ONNX Runtime Node (تضمین استقلال از Runtime) */
 export interface OrtTensorLike {
@@ -51,6 +53,9 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
   private decoderSession: OrtSessionLike | null = null;
   private ctcDecoder: PersianCtcPrefixBeamSearchDecoder | null = null;
   private readonly ctcVocabularySize: number;
+  private readonly ctcVocabulary: readonly string[];
+  private readonly ctcBlankId: number;
+  private lastCtcEvidence: CtcLogProbEvidence | null = null;
 
   // نگاشت معکوس Byte-Level BPE ویسپر برای دیکد صحیح بایت‌های UTF-8 فارسی
   private readonly whisperByteDecoderMap: Map<string, number>;
@@ -75,7 +80,8 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
     this.architecture = architecture;
     this.modelId = config.modelId;
     this.modelVersion = config.modelVersion;
-    this.ctcVocabularySize = config.ctcVocabulary?.length ?? 0;
+    this.ctcVocabulary = config.ctcVocabulary ?? [];
+    this.ctcVocabularySize = this.ctcVocabulary.length;
     this.featureExtractor = new OnnxPersianAsrAndVadAdapter(
       config.modelId,
       config.modelVersion,
@@ -84,15 +90,18 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
     this.whisperByteDecoderMap = decoderMap;
     this.whisperByteEncoderMap = encoderMap;
 
-    if (architecture === 'FASTCONFORMER_CTC' && config.ctcVocabulary && config.ctcVocabulary.length > 0) {
-      const detectedBlankId = config.ctcVocabulary.indexOf('<blk>');
+    if (architecture === 'FASTCONFORMER_CTC' && this.ctcVocabulary.length > 0) {
+      const detectedBlankId = this.ctcVocabulary.indexOf('<blk>');
       const blankTokenId = detectedBlankId >= 0 ? detectedBlankId : 0;
+      this.ctcBlankId = blankTokenId;
       this.ctcDecoder = new PersianCtcPrefixBeamSearchDecoder(
-        config.ctcVocabulary,
+        this.ctcVocabulary,
         blankTokenId,
         ' ',
         config.persianLmScorer,
       );
+    } else {
+      this.ctcBlankId = 0;
     }
 
     this.whisperIdToToken = config.whisperIdToBpeToken ?? new Map();
@@ -195,11 +204,26 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
   /**
    * ۲. اجرای کامل خط لوله استنتاج روی یک پنجره صوتی 16kHz Mono و استخراج کلمات زمان‌بندی‌شده فارسی
    */
+  /**
+   * AC-02-003/004: returns (and clears) the last verified FastConformer CTC frame evidence
+   * produced by `transcribeWindow`. Whisper / empty windows yield null — never fabricated.
+   */
+  public consumeLastCtcEvidence(): CtcLogProbEvidence | null {
+    const evidence = this.lastCtcEvidence;
+    this.lastCtcEvidence = null;
+    return evidence;
+  }
+
+  public peekLastCtcEvidence(): CtcLogProbEvidence | null {
+    return this.lastCtcEvidence;
+  }
+
   public async transcribeWindow(pcm16kMono: Float32Array): Promise<RawWordPrediction[]> {
     if (!this.encoderSession) {
       throw new Error('ASR_ENGINE_NOT_LOADED: جلسه مدل استنتاج هنوز بارگذاری نشده است.');
     }
 
+    this.lastCtcEvidence = null;
     const { melTensor, numFrames, nMels } =
       this.architecture === 'FASTCONFORMER_CTC'
         ? this.featureExtractor.computeNemoLogMelSpectrogram(pcm16kMono)
@@ -289,6 +313,19 @@ export class UnifiedOnnxPersianAsrEngine implements AsrModelRunnerAdapter {
       logProbsPerFrame: framesArray,
       frameDurationSec,
       beamWidth: 16,
+    });
+
+    // Keep owned frame evidence for HAMTA handoff (AC-02-003/004). Do not drop after decode.
+    this.lastCtcEvidence = buildCtcEvidenceFromVerifiedAsrFrames({
+      logProbsPerFrame: framesArray,
+      frameStrideSec: frameDurationSec,
+      blankId: this.ctcBlankId,
+      vocabulary: this.ctcVocabulary,
+      vocabKind: 'bpe_token',
+      modelId: this.modelId,
+      modelRevision: this.modelVersion,
+      runtime: 'BROWSER_ONNX',
+      audioCoverageSec: outFrames * frameDurationSec,
     });
 
     return decoded.words;

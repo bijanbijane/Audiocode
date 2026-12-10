@@ -16,6 +16,10 @@ import {
   MemoryReservation,
 } from '../../runtime/memory/MemoryBudgetManager';
 import type { RawWordPrediction } from '../PersianChunkedAsrWorker';
+import {
+  serializeCtcEvidenceForWire,
+  type CtcEvidenceWirePayload,
+} from '../../hamta/AsrToHamtaEvidenceHandoff';
 
 export type StudioAsrWorkerCommand =
   | 'INITIALIZE_MODEL'
@@ -65,6 +69,8 @@ export interface StudioAsrWorkerSuccessResponse {
   };
   readonly vad?: { readonly hasSpeech: boolean; readonly speechRatio: number };
   readonly words?: readonly RawWordPrediction[];
+  /** AC-02-003/004: verified FastConformer CTC frames for Studio→HAMTA handoff. */
+  readonly ctcEvidenceWire?: CtcEvidenceWirePayload;
 }
 
 export interface StudioAsrWorkerErrorResponse {
@@ -505,12 +511,15 @@ export class StudioAsrWorkerRuntimeHost {
           message: 'Window inference cancelled.',
         };
       }
+      const evidence = this.engine.consumeLastCtcEvidence();
+      const ctcEvidenceWire = evidence ? serializeCtcEvidenceForWire(evidence) ?? undefined : undefined;
       return {
         requestId: msg.requestId,
         jobId: msg.jobId,
         ok: true,
         command: 'TRANSCRIBE_WINDOW',
         words,
+        ctcEvidenceWire,
       };
     } finally {
       this.activeJobAborts.delete(msg.jobId);

@@ -23,6 +23,8 @@ import { LocalModelLifecycleManager } from '../lifecycle/LocalModelLifecycleMana
 import { parseCtcTokensTxt } from '../lifecycle/CanonicalModelProvenance';
 import { buildCompanionTranscriptTokens } from '../utils/transcriptDisplay';
 import type { PersianWordToken } from '../contracts/v1_2';
+import type { CtcLogProbEvidence } from '../hamta/HamtaAlignmentEngine';
+import { classifyAuthoritativeAsrPath } from '../asr-core/AuthoritativeAsrPathBoundary';
 
 const VOCAB_STORAGE_PREFIX = 'avapardaz.ctc_vocab.v1:';
 
@@ -94,6 +96,8 @@ export interface StudioLocalAsrRunOutcome {
   readonly runtimeTarget: LocalAsrRuntimeTarget | null;
   readonly result: AvapardazTranscriptResult | null;
   readonly tokens: PersianWordToken[];
+  /** AC-02-003/004: verified ASR frame evidence when authoritative path allows handoff. */
+  readonly ctcEvidence?: CtcLogProbEvidence | null;
   readonly errorCode?: string;
   readonly errorTitleFa?: string;
   readonly errorMessageFa?: string;
@@ -268,11 +272,28 @@ export class UnifiedLocalAsrWorkflowService {
         speakerName: request.speakerName,
       });
 
+      const pathClass = classifyAuthoritativeAsrPath({
+        architecture: result.architecture,
+        runtimeTarget: result.runtimeTarget,
+        modelId: result.modelId,
+      });
+      let ctcEvidence: CtcLogProbEvidence | null = null;
+      const evidenceConsumer = adapter as LocalAsrRuntimeAdapter & {
+        consumeLastJobCtcEvidence?: () => CtcLogProbEvidence | null;
+      };
+      if (
+        pathClass.mayAutoHandoffToHamta &&
+        typeof evidenceConsumer.consumeLastJobCtcEvidence === 'function'
+      ) {
+        ctcEvidence = evidenceConsumer.consumeLastJobCtcEvidence() ?? null;
+      }
+
       return {
         ok: true,
         runtimeTarget: result.runtimeTarget,
         result,
         tokens,
+        ctcEvidence,
       };
     } catch (err) {
       const asrErr = err instanceof AsrRuntimeError ? err : null;

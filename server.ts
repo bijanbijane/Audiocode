@@ -49,8 +49,14 @@ import {
   GLOBAL_PLATFORM_CONTROL_PLANE,
   PHASE10_PUBLIC_MODEL_CATALOG,
 } from './src/platform/PlatformControlPlaneEngine.ts';
-import type { OrganizationRole } from './src/platform/PlatformContractsAndSchemas.ts';
-import { getActiveOrganizationRoleForOperation } from './src/security/AuthorizationPolicyEngine.ts';
+import {
+  createRequireSandboxStudioAccess,
+  getSandboxStudioScope,
+} from './src/platform/SandboxStudioAccessMiddleware.ts';
+import {
+  createExpressDomainRegistry,
+  mountExpressDomainRouters,
+} from './src/platform/ExpressDomainRegistrar.ts';
 import { PlatformDataPlaneGateway } from './src/platform/PlatformDataPlaneGateway.ts';
 import { PlatformControlPlaneGateway } from './src/platform/PlatformControlPlaneGateway.ts';
 import { createPlatformControlPlaneHttpRouter } from './src/platform/PlatformControlPlaneHttpRouter.ts';
@@ -113,69 +119,7 @@ import {
   normalizeLegacyPlatformLeaseRequestBody,
 } from './src/platform/PlatformApiCompatibilityProxy.ts';
 
-interface SandboxStudioScope {
-  readonly tenantId: string;
-  readonly operatorId: string;
-  readonly operatorRole: OrganizationRole;
-}
-
-function getSandboxStudioScope(res: express.Response): SandboxStudioScope {
-  const scope = res.locals.sandboxStudioScope as SandboxStudioScope | undefined;
-  if (!scope) {
-    throw new Error('SANDBOX_STUDIO_SCOPE_UNAVAILABLE');
-  }
-  return scope;
-}
-
-/**
- * Sandbox-only routes are disabled unless explicitly provisioned with a tenant,
- * operator, and high-entropy bearer token. No demo tenant identity is hardcoded
- * into the HTTP server, and production callers cannot reach these routes by
- * relying on implicit sample credentials.
- */
-const requireSandboxStudioAccess: express.RequestHandler = (req, res, next) => {
-  const enabled = process.env.ENABLE_SANDBOX_STUDIO_ROUTES === 'true';
-  const tenantId = process.env.AVAPARDAZ_SANDBOX_TENANT_ID?.trim();
-  const operatorId = process.env.AVAPARDAZ_SANDBOX_OPERATOR_ID?.trim();
-  const expectedToken = process.env.AVAPARDAZ_SANDBOX_STUDIO_TOKEN ?? '';
-
-  if (!enabled || !tenantId || !operatorId || expectedToken.length < 32) {
-    res.status(404).json({ error: 'SANDBOX_STUDIO_DISABLED' });
-    return;
-  }
-
-  const authorization = req.headers.authorization ?? '';
-  const suppliedToken = authorization.startsWith('Bearer ')
-    ? authorization.slice('Bearer '.length)
-    : '';
-  const suppliedBytes = Buffer.from(suppliedToken);
-  const expectedBytes = Buffer.from(expectedToken);
-  if (
-    suppliedBytes.byteLength !== expectedBytes.byteLength ||
-    !crypto.timingSafeEqual(suppliedBytes, expectedBytes)
-  ) {
-    res.status(401).json({ error: 'SANDBOX_STUDIO_UNAUTHORIZED' });
-    return;
-  }
-
-  const operatorRole = getActiveOrganizationRoleForOperation(
-    GLOBAL_PLATFORM_CONTROL_PLANE,
-    tenantId,
-    operatorId,
-    'ML_ROLLBACK_DEPLOYMENT',
-  );
-  if (!operatorRole) {
-    res.status(403).json({ error: 'SANDBOX_STUDIO_MEMBERSHIP_REQUIRED' });
-    return;
-  }
-
-  res.locals.sandboxStudioScope = {
-    tenantId,
-    operatorId,
-    operatorRole,
-  } satisfies SandboxStudioScope;
-  next();
-};
+const requireSandboxStudioAccess = createRequireSandboxStudioAccess();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -400,29 +344,48 @@ async function startServer() {
     });
   }
 
-  // AVP-SHAHAB-001 + Phase 1A: Hardened SHAHAB Zipformer-Transducer Execution Routes (/api/shahab/*)
-  // Auth, Origin/Host/Loopback, Replay Defense & Rate/Concurrency Limits run BEFORE express.raw().
-  app.use(
-    '/api/shahab',
-    createShahabHttpRouter({
-      shahabZipformerRuntime,
-      securityGuard: audioApiSecurityGuard,
-      contextMemoryStore: shahabContextMemoryStore,
-    }),
-  );
-
   // AVP-EXECUTION-001 + Phase 1A: Hardened 3-Engine Smart Audio Edit Vertical Slice (/api/v2/smart-edit/*)
   const { router: smartEditRouter } = createSmartAudioEditHttpRouter({
     neuralEngine: localCompanionService.neuralEngine,
     securityGuard: audioApiSecurityGuard,
   });
-  app.use('/api/v2/smart-edit', smartEditRouter);
 
   app.use(express.json({ limit: '16mb' }));
 
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
+
+  // AC-02-006/007: mount primary domain routers via composition registrar.
+  mountExpressDomainRouters(
+    app,
+    createExpressDomainRegistry([
+      {
+        family: 'SHAHAB',
+        owner: 'ShahabHttpRouter',
+        mountPath: '/api/shahab',
+        authoritative: true,
+        router: createShahabHttpRouter({
+          shahabZipformerRuntime,
+          securityGuard: audioApiSecurityGuard,
+          contextMemoryStore: shahabContextMemoryStore,
+        }),
+      },
+      {
+        family: 'SMART_EDIT',
+        owner: 'SmartAudioEditHttpRouter',
+        mountPath: '/api/v2/smart-edit',
+        authoritative: true,
+        router: smartEditRouter,
+      },
+      {
+        family: 'HAMTA_BENCHMARK',
+        owner: 'HamtaBenchmarkHttpRouter',
+        mountPath: '/api/v1/benchmark/hamta',
+        authoritative: true,
+        router: createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry),
+      },
+    ]),
+  );
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.

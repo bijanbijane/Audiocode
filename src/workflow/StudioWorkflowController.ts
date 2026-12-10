@@ -34,6 +34,10 @@ import {
 import { sanitizeExportFilename } from '../security/LocalPrivacyPolicy';
 import { flicksToSeconds } from '../engine/timebase';
 import {
+  createMacrotaskHamtaAlignmentWorkerPort,
+  scheduleHamtaAlignmentJob,
+} from '../hamta/HamtaAlignmentWorkerBoundary';
+import {
   AlignmentInvalidationEvent,
   AlignmentRequestInput,
   AlignmentResult,
@@ -479,6 +483,7 @@ export class StudioWorkflowController {
   private readonly renderEngine: AudioRenderEngine;
   private readonly projectStore: LocalProjectIndexStore | null;
   private readonly hamtaEngine: HamtaAlignmentEngine;
+  private readonly hamtaWorkerPort = createMacrotaskHamtaAlignmentWorkerPort();
   private readonly listeners = new Set<(next: StudioWorkflowState) => void>();
 
   private activeEventAbort: AbortController | null = null;
@@ -486,6 +491,7 @@ export class StudioWorkflowController {
   private activeAsrAbort: AbortController | null = null;
   private activeHamtaAbort: AbortController | null = null;
   private hamtaRequestSeq = 0;
+  private activeHamtaJobId: string | null = null;
   private activeRenderArtifact: RenderOutputArtifact | null = null;
   private pauseRenderRequested = false;
   private disposed = false;
@@ -1319,6 +1325,10 @@ export class StudioWorkflowController {
       this.activeHamtaAbort.abort();
       this.activeHamtaAbort = null;
     }
+    if (this.activeHamtaJobId) {
+      this.hamtaWorkerPort.cancel(this.activeHamtaJobId);
+      this.activeHamtaJobId = null;
+    }
     if (this.state.hamtaState.status === 'RUNNING') {
       this.setState({
         hamtaState: {
@@ -1475,7 +1485,40 @@ export class StudioWorkflowController {
         },
       });
 
-      const result = this.hamtaEngine.submitAlignment(params.request);
+      // AC-02-013: schedule HAMTA off the current UI turn (macrotask/worker port).
+      const hamtaJobId = `hamta_${params.trackId}_${reqSeq}`;
+      this.activeHamtaJobId = hamtaJobId;
+      const result = await scheduleHamtaAlignmentJob({
+        port: this.hamtaWorkerPort,
+        jobId: hamtaJobId,
+        onProgress: (progress) => {
+          if (isCancelledOrStale()) return;
+          this.setState({
+            hamtaState: {
+              ...this.state.hamtaState,
+              status: 'RUNNING',
+              activeTrackId: params.trackId,
+              progressPct: Math.max(15, Math.min(90, progress.progressPct)),
+              message:
+                progress.message ??
+                'در حال تحلیل شواهد آکوستیک و هم‌ترازی با موتور همتا (HAMTA)...',
+              updatedAtMs: Date.now(),
+            },
+          });
+        },
+        work: async (signal) => {
+          if (signal.aborted || isCancelledOrStale()) {
+            const err = new Error('HAMTA_ALIGNMENT_CANCELLED');
+            (err as Error & { code?: string }).code = 'HAMTA_ALIGNMENT_CANCELLED';
+            throw err;
+          }
+          return this.hamtaEngine.submitAlignment({
+            ...params.request,
+            abortSignal: signal,
+          });
+        },
+      });
+      this.activeHamtaJobId = null;
 
       if (isCancelledOrStale()) {
         return {
