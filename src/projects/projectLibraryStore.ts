@@ -284,6 +284,7 @@ function toSummary(record: PersistedProjectRecord): PersistedProjectSummary {
     updatedAtMs: record.updatedAtMs,
     lastOpenedAtMs: record.lastOpenedAtMs,
     waveformPreviewPeaks: record.waveformPreviewPeaks,
+    ownerAccountId: record.ownerAccountId ?? null,
   };
 }
 
@@ -1580,7 +1581,9 @@ class ProjectLibraryRepository {
     return { project, candidateId };
   }
 
-  public async listProjects(): Promise<{
+  public async listProjects(options?: {
+    readonly ownerAccountId?: string | null;
+  }): Promise<{
     projects: PersistedProjectSummary[];
     corruptedCount: number;
   }> {
@@ -1598,6 +1601,16 @@ class ProjectLibraryRepository {
       let corruptedCount = 0;
       for (const rec of rawRecords) {
         if (isPersistedProjectRecordValid(rec)) {
+          // AC-10-006 Path A — logical owner namespace filter when logged in / logged out.
+          if (options && 'ownerAccountId' in (options ?? {})) {
+            const wanted = options.ownerAccountId ?? null;
+            const actual = rec.ownerAccountId ?? null;
+            if (wanted == null) {
+              if (actual != null && actual !== '') continue;
+            } else if (actual !== wanted) {
+              continue;
+            }
+          }
           projects.push(toSummary(rec));
         } else {
           corruptedCount++;
@@ -1688,6 +1701,8 @@ class ProjectLibraryRepository {
     recommendations: SmartRecommendation[];
     waveformPreviewPeaks: number[] | null;
     wordDeletionDecisions?: PersistedProjectRecord['wordDeletionDecisions'];
+    /** AC-10-006 Path A — stamp logged-in account namespace when present. */
+    ownerAccountId?: string | null;
   }): Promise<PersistedProjectRecord> {
     if (!params.file || !(params.file instanceof Blob) || params.file.size <= 0) {
       throw new ProjectStoreError(
@@ -1764,6 +1779,12 @@ class ProjectLibraryRepository {
         recommendations: params.recommendations,
       }),
       storageState,
+      ownerAccountId:
+        typeof params.ownerAccountId === 'string' && params.ownerAccountId.trim().length > 0
+          ? params.ownerAccountId.trim()
+          : params.ownerAccountId === null
+            ? null
+            : null,
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
       lastOpenedAtMs: nowMs,

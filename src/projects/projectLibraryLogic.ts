@@ -65,6 +65,11 @@ export interface PersistedProjectSummary {
   readonly lastOpenedAtMs: number;
   /** Downsampled real peaks (32–64 buckets) from actual PCM, or null if unavailable */
   readonly waveformPreviewPeaks: readonly number[] | null;
+  /**
+   * AC-10-006 Path A — logical account namespace when logged in.
+   * IndexedDB remains browser-profile/origin scoped; this is not password-isolated encryption.
+   */
+  readonly ownerAccountId?: string | null;
 }
 
 export interface PersistedProjectRecord extends PersistedProjectSummary {
@@ -287,6 +292,9 @@ export function isPersistedProjectRecordValid(raw: unknown): raw is PersistedPro
     Array.isArray(r.tokens) &&
     Array.isArray(r.recommendations)
     &&
+    (r.ownerAccountId === undefined ||
+      r.ownerAccountId === null ||
+      (typeof r.ownerAccountId === 'string' && r.ownerAccountId.trim().length > 0)) &&
     (r.sourceIntegrityState === undefined ||
       r.sourceIntegrityState === 'UNVERIFIED_LEGACY' ||
       (r.sourceIntegrityState === 'VERIFIED' &&

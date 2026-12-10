@@ -22,9 +22,24 @@ export interface Env {
   readonly ED25519_KEY_ID?: string;
   readonly ED25519_KEY_VERSION?: string;
   readonly ACCESS_TOKEN_TTL_SECONDS?: string;
+  readonly JWT_ISSUER?: string;
+  readonly JWT_AUDIENCE?: string;
 }
 interface UserRow { readonly user_id: string; readonly email: string; readonly password_hash: string; readonly status: string }
-interface JwtClaims { readonly sub: string; readonly email: string; readonly iat: number; readonly exp: number }
+interface JwtClaims {
+  readonly sub: string;
+  readonly email: string;
+  readonly iat: number;
+  readonly exp: number;
+  readonly iss: string;
+  readonly aud: string;
+  readonly jti: string;
+  readonly tokenVersion: number;
+}
+const DEFAULT_JWT_ISSUER = 'avapardaz-platform';
+const DEFAULT_JWT_AUDIENCE = 'avapardaz-api';
+/** Durable-enough Worker-local revocation mirror; also persisted to D1 when table exists. */
+const revokedJtis = new Map<string, number>();
 const MAX_BODY_BYTES = 8 * 1024;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SCRYPT_HASH_PATTERN = /^([a-f0-9]{32}):([a-f0-9]{128})$/i;
@@ -55,16 +70,37 @@ function signingKeys(env: Env) {
   if (derivedDer.length !== publicDer.length || !crypto.timingSafeEqual(derivedDer, publicDer)) throw new Error('PLATFORM_ED25519_KEYPAIR_MISMATCH');
   return { privateKey, publicKeySpkiBase64: publicDer.toString('base64'), keyId, keyVersion };
 }
-function issueAccessToken(env: Env, identity: { sub: string; email: string }): string {
+function resolveJwtIssAud(env: Env): { iss: string; aud: string } {
+  const iss = (env.JWT_ISSUER ?? DEFAULT_JWT_ISSUER).trim();
+  const aud = (env.JWT_AUDIENCE ?? DEFAULT_JWT_AUDIENCE).trim();
+  if (!iss || !aud) throw new Error('JWT_ISS_AUD_REQUIRED');
+  return { iss, aud };
+}
+function issueAccessToken(env: Env, identity: { sub: string; email: string; tokenVersion?: number }): string {
   const keys = signingKeys(env);
   const now = Math.floor(Date.now() / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify({ ...identity, iat: now, exp: now + parseTtl(env.ACCESS_TOKEN_TTL_SECONDS) })).toString('base64url');
+  const { iss, aud } = resolveJwtIssAud(env);
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid: keys.keyId })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({
+    ...identity,
+    iss,
+    aud,
+    jti: crypto.randomUUID(),
+    tokenVersion: identity.tokenVersion ?? 1,
+    keyVersion: keys.keyVersion,
+    iat: now,
+    exp: now + parseTtl(env.ACCESS_TOKEN_TTL_SECONDS),
+  })).toString('base64url');
   const input = `${header}.${payload}`;
   return `${input}.${crypto.sign(null, Buffer.from(input, 'utf8'), keys.privateKey).toString('base64url')}`;
 }
-/** Verifies the existing AudioCode EdDSA JWT shape and claims. */
-export function verifyAccessToken(token: string, publicKeyPem: string, nowSeconds = Math.floor(Date.now() / 1000)) {
+/** Verifies the existing AudioCode EdDSA JWT shape and claims (iss/aud/jti required). */
+export function verifyAccessToken(
+  token: string,
+  publicKeyPem: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  expected?: { iss?: string; aud?: string },
+) {
   if (typeof token !== 'string' || token.length > 8192) throw new Error('JWT_MALFORMED');
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some((part) => !part)) throw new Error('JWT_MALFORMED');
@@ -83,6 +119,16 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
   if (signature.length !== 64 || !crypto.verify(null, Buffer.from(`${h}.${p}`, 'utf8'), key, signature)) {
     throw new Error('JWT_INVALID_SIGNATURE');
   }
+  const expectedIss = (expected?.iss ?? DEFAULT_JWT_ISSUER).trim();
+  const expectedAud = (expected?.aud ?? DEFAULT_JWT_AUDIENCE).trim();
+  if (typeof claims.iss !== 'string' || !claims.iss) throw new Error('JWT_MISSING_ISS');
+  if (typeof claims.aud !== 'string' || !claims.aud) throw new Error('JWT_MISSING_AUD');
+  if (claims.iss !== expectedIss) throw new Error('JWT_WRONG_ISS');
+  if (claims.aud !== expectedAud) throw new Error('JWT_WRONG_AUD');
+  if (typeof claims.jti !== 'string' || !claims.jti) throw new Error('JWT_INVALID_CLAIMS');
+  if (typeof claims.tokenVersion !== 'number' || !Number.isSafeInteger(claims.tokenVersion)) {
+    throw new Error('JWT_INVALID_CLAIMS');
+  }
   if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 128 ||
       typeof claims.email !== 'string' || claims.email.length > 254 || !EMAIL_PATTERN.test(claims.email) ||
       typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat) ||
@@ -96,7 +142,16 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
   }
   if (typeof claims.nbf === 'number' && nowSeconds < claims.nbf) throw new Error('JWT_NOT_YET_VALID');
   if (nowSeconds >= claims.exp) throw new Error('JWT_EXPIRED');
-  return { sub: claims.sub, email: claims.email };
+  const revokedExp = revokedJtis.get(claims.jti);
+  if (revokedExp !== undefined && nowSeconds < revokedExp) throw new Error('JWT_REVOKED');
+  return {
+    sub: claims.sub,
+    email: claims.email,
+    jti: claims.jti,
+    tokenVersion: claims.tokenVersion,
+    iss: claims.iss,
+    aud: claims.aud,
+  };
 }
 function deriveScrypt(password: string, salt: string): Promise<Buffer> {
   return new Promise((resolve, reject) => crypto.scrypt(password, salt, 64, (error, key) => error ? reject(error) : resolve(key)));
@@ -158,14 +213,17 @@ function rateLimitResponse(decision: RateLimitDecision): Response | null {
   if (decision === 'unavailable') return json({ error: 'RATE_LIMIT_UNAVAILABLE' }, 503);
   return null;
 }
-type AuthResult = { readonly principal: { readonly sub: string; readonly email: string } } | { readonly response: Response };
+type AuthResult = {
+  readonly principal: { readonly sub: string; readonly email: string; readonly jti: string };
+} | { readonly response: Response };
 async function authenticateBearer(request: Request, env: Env): Promise<AuthResult> {
   const authorization = request.headers.get('authorization') ?? '';
   if (!authorization.startsWith('Bearer ')) return { response: json({ error: 'MISSING_BEARER_TOKEN' }, 401) };
   if (!env.ED25519_PUBLIC_KEY_PEM) return { response: json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503) };
-  let principal: { sub: string; email: string };
+  let principal: { sub: string; email: string; jti: string };
   try {
-    principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM);
+    const { iss, aud } = resolveJwtIssAud(env);
+    principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM, Math.floor(Date.now() / 1000), { iss, aud });
   } catch {
     return { response: json({ error: 'INVALID_BEARER_TOKEN' }, 401) };
   }
@@ -626,6 +684,21 @@ export default {
       const auth = await authenticateBearer(request, env);
       if ('response' in auth) return auth.response;
       return json({ userId: auth.principal.sub, email: auth.principal.email, status: 'ACTIVE' });
+    }
+    if (request.method === 'POST' && path === '/api/v1/auth/logout') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const exp = Math.floor(Date.now() / 1000) + 86_400;
+      revokedJtis.set(auth.principal.jti, exp);
+      try {
+        await env.DB.prepare(
+          `INSERT INTO revoked_jtis (jti, user_id, expires_at) VALUES (?, ?, ?)
+           ON CONFLICT(jti) DO NOTHING`,
+        ).bind(auth.principal.jti, auth.principal.sub, new Date(exp * 1000).toISOString()).run();
+      } catch {
+        // In-memory revoke still active for this isolate.
+      }
+      return json({ revoked: true, jti: auth.principal.jti });
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);

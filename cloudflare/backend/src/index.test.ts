@@ -24,6 +24,9 @@ function harness() {
       return Object.assign({
         bind(...args: unknown[]) { values = args; return this; },
         async run() {
+          if (query.includes('INSERT INTO revoked_jtis')) {
+            return { success: true, meta: { changes: 1 } };
+          }
           if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run');
           const [id, email, hash] = values as [string, string, string];
           if ([...users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('D1_ERROR: UNIQUE constraint failed: users.email');
@@ -79,7 +82,17 @@ function signedTokenWithClaims(privatePem: string, claims: Record<string, unknow
 }
 function signedToken(privatePem: string, sub = 'usr_test', exp?: number): string {
   const now = Math.floor(Date.now() / 1000);
-  return signedTokenWithClaims(privatePem, { sub, email: 'test@example.com', iat: now, exp: exp ?? now + 3600 });
+  return signedTokenWithClaims(privatePem, {
+    sub,
+    email: 'test@example.com',
+    iat: now,
+    exp: exp ?? now + 3600,
+    iss: 'avapardaz-platform',
+    aud: 'avapardaz-api',
+    jti: crypto.randomUUID(),
+    tokenVersion: 1,
+    keyVersion: 1,
+  });
 }
 test('registration retains legacy scrypt storage and EdDSA JWT claims', async () => {
   const { env, users, publicPem } = harness();
@@ -303,11 +316,19 @@ test('request bodies larger than the limit are rejected without creating an acco
 test('JWT verifier rejects missing, future, inconsistent and malformed temporal claims', () => {
   const { publicPem, privatePem } = harness();
   const now = Math.floor(Date.now() / 1000);
+  const base = {
+    sub: 'usr_test',
+    email: 'test@example.com',
+    iss: 'avapardaz-platform',
+    aud: 'avapardaz-api',
+    jti: 'jti-temporal',
+    tokenVersion: 1,
+  };
   const invalidClaims = [
-    { sub: 'usr_test', email: 'test@example.com', exp: now + 3600 },
-    { sub: 'usr_test', email: 'test@example.com', iat: now + 60, exp: now + 3600 },
-    { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now },
-    { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now + 3600, nbf: 'later' },
+    { ...base, exp: now + 3600 },
+    { ...base, iat: now + 60, exp: now + 3600 },
+    { ...base, iat: now, exp: now },
+    { ...base, iat: now, exp: now + 3600, nbf: 'later' },
   ];
   for (const claims of invalidClaims) {
     assert.throws(
@@ -315,6 +336,18 @@ test('JWT verifier rejects missing, future, inconsistent and malformed temporal 
       /JWT_INVALID_CLAIMS/,
     );
   }
+  assert.throws(
+    () => verifyAccessToken(signedTokenWithClaims(privatePem, {
+      ...base, iat: now, exp: now + 60, iss: 'wrong-iss',
+    }), publicPem, now),
+    /JWT_WRONG_ISS/,
+  );
+  assert.throws(
+    () => verifyAccessToken(signedTokenWithClaims(privatePem, {
+      ...base, iat: now, exp: now + 60, aud: 'wrong-aud',
+    }), publicPem, now),
+    /JWT_WRONG_AUD/,
+  );
 });
 
 test('protected routes immediately reject inactive accounts and do not write data', async () => {
