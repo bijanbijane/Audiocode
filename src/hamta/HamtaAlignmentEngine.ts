@@ -120,7 +120,8 @@ export interface AlignmentCapabilityReport {
   readonly activeAsrModelId: string;
   readonly activeAsrModelRevision: string;
   readonly activeAsrArchitecture: string;
-  readonly activeAsrFrameStrideMs: number;
+  /** Null/absent when active ASR runtime metadata is UNKNOWN (AC-07-008). */
+  readonly activeAsrFrameStrideMs: number | null;
   readonly activeModelTokensPresentOnDisk: boolean;
   readonly activeModelOnnxWeightsPresentOnDisk: boolean;
   readonly dedicatedCtcAlignerWeightsPresentOnDisk: boolean;
@@ -515,12 +516,11 @@ export function buildDefaultHamtaCapabilityReport(
     engineId: 'HAMTA',
     contractVersion: HAMTA_CONTRACT_VERSION,
     inspectedAtUtc: new Date().toISOString(),
-    activeAsrModelId: overrides.activeAsrModelId ?? 'ramin-mahmoodi/persian-zipformer-asr',
-    activeAsrModelRevision:
-      overrides.activeAsrModelRevision ?? '0408facbcf3f670121def48e0802c395c225d150',
-    activeAsrArchitecture:
-      overrides.activeAsrArchitecture ?? 'zipformer2 pruned_transducer_stateless7 (RNN-T, 1024 BPE)',
-    activeAsrFrameStrideMs: overrides.activeAsrFrameStrideMs ?? 40,
+    // AC-07-008: never invent Zipformer/Rizeh defaults — UNKNOWN unless runtime/manifest override.
+    activeAsrModelId: overrides.activeAsrModelId ?? 'UNKNOWN',
+    activeAsrModelRevision: overrides.activeAsrModelRevision ?? 'UNKNOWN',
+    activeAsrArchitecture: overrides.activeAsrArchitecture ?? 'UNKNOWN',
+    activeAsrFrameStrideMs: overrides.activeAsrFrameStrideMs ?? null,
     activeModelTokensPresentOnDisk: tokensPresent,
     activeModelOnnxWeightsPresentOnDisk: activeOnnxPresent,
     dedicatedCtcAlignerWeightsPresentOnDisk: dedicatedCtcPresent,

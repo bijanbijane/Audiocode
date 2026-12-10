@@ -209,6 +209,7 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
       !hasAlignmentError &&
       !isSegmentAnchoredOnly &&
       (tok.alignmentSource === 'Estimated' ||
+        tok.alignmentSource === 'ESTIMATED_WORD' ||
         tok.alignmentPrecision === 'distributed_segment') &&
       tok.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
       tok.alignmentPrecision !== 'missing' &&
@@ -217,6 +218,10 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
       !hasAlignmentError &&
       tok.timingValid !== false &&
       tok.alignmentSource !== 'Estimated' &&
+      tok.alignmentSource !== 'ESTIMATED_WORD' &&
+      tok.alignmentSource !== 'SEGMENT' &&
+      tok.alignmentSource !== 'TIMING_UNAVAILABLE' &&
+      tok.alignmentSource !== 'AcousticSnap' &&
       tok.alignmentSource !== 'SegmentAnchored' &&
       tok.alignmentGranularity !== 'TIMING_UNAVAILABLE' &&
       tok.alignmentGranularity !== 'SEGMENT_LEVEL' &&

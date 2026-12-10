@@ -3628,7 +3628,33 @@ export default function App() {
 
     const jobId = `studio_asr_${Date.now()}`;
     const speakerLabel = primaryTrack.speakerLabel || primaryTrack.name || 'گوینده ۱';
-    const pcmData = resolved.pcm;
+    // AC-07-003: prefer windowed broker reads for long-form; resident PCM only under short-clip ceiling.
+    const { openStudioAudioSourceForAsr, SHORT_CLIP_MAX_SAMPLES } = await import('./audio/StudioAudioSource');
+    const assetId = resolved.primaryAssetId;
+    const totalSamples =
+      resolved.asset.exactSampleCount > 0 ? resolved.asset.exactSampleCount : resolved.pcm.length;
+    const studioSource = await openStudioAudioSourceForAsr({
+      totalSamples,
+      sampleRateHz: project.sampleRate,
+      maybeResidentPcm: totalSamples <= SHORT_CLIP_MAX_SAMPLES ? resolved.pcm : null,
+      readRemoteRange: async (startSample, count) => {
+        if (brokerRef.current) {
+          const blockSize = resolved.asset.blockSizeSamples ?? Math.max(1, resolved.asset.nativeSampleRate * 4);
+          return brokerRef.current.streamReadRange(
+            assetId,
+            startSample,
+            count,
+            blockSize,
+            localWorkflowAbort.signal,
+            'io-broker',
+          );
+        }
+        const pcmData = resolved.pcm;
+        const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
+        const safeEnd = Math.max(safeStart, Math.min(pcmData.length, safeStart + Math.floor(count)));
+        return pcmData.subarray(safeStart, safeEnd);
+      },
+    });
 
     setIsTranscribingAsr(true);
     setActiveFailure(null);
@@ -3646,12 +3672,8 @@ export default function App() {
         sourceAssetSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.id,
         fileName: resolved.asset.name || 'studio-track.wav',
         sampleRate: project.sampleRate,
-        totalSamples: pcmData.length,
-        readSourceRange: async (startSample, count) => {
-          const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
-          const safeEnd = Math.max(safeStart, Math.min(pcmData.length, safeStart + Math.floor(count)));
-          return pcmData.subarray(safeStart, safeEnd);
-        },
+        totalSamples: studioSource.totalSamples,
+        readSourceRange: (startSample, count) => studioSource.readRange(startSample, count),
         preference: 'AUTO_LOCAL',
         preferNativeCompanionWhenReady: true,
         requestedCloudMode: false,
@@ -3664,9 +3686,13 @@ export default function App() {
         },
       });
 
-      if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) return;
+      if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) {
+        studioSource.dispose();
+        return;
+      }
 
       if (!outcome.ok || !outcome.result) {
+        studioSource.dispose();
         const isNotInstalled = outcome.errorCode === 'MODEL_NOT_INSTALLED';
         const isRuntimeUnavailable = outcome.errorCode === 'RUNTIME_UNAVAILABLE';
         workflowRef.current?.setAsrState({
@@ -3721,14 +3747,17 @@ export default function App() {
         return;
       }
 
-      const alignedAsrTokens = await applyHamtaToAsrTokens({
-        audioId: resolved.asset.id,
-        pcm: pcmData,
-        sampleRateHz: project.sampleRate,
-        originalSampleRateHz: resolved.asset.nativeSampleRate,
-        shahabTokens: nextTokens,
-        transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
-      });
+      const residentForHamta = studioSource.tryGetResidentPcm();
+      const alignedAsrTokens = residentForHamta
+        ? await applyHamtaToAsrTokens({
+            audioId: resolved.asset.id,
+            pcm: residentForHamta,
+            sampleRateHz: project.sampleRate,
+            originalSampleRateHz: resolved.asset.nativeSampleRate,
+            shahabTokens: nextTokens,
+            transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
+          })
+        : nextTokens;
       if (!isCurrentAsrRequest()) return;
 
       const beforeTokensSnapshot = cloneTokens(tokens);
@@ -3758,6 +3787,7 @@ export default function App() {
         `رونویسی ۱۰۰٪ محلی کامل شد (${alignedAsrTokens.length} واژه | ${result.modelId} | ${result.runtimeTarget} | RTF=${result.realTimeFactor})`,
       );
     } finally {
+      studioSource.dispose();
       await browserAdapter.dispose().catch(() => {});
       const ownsActiveLocalRequest = activeLocalWorkflowAbortRef.current === localWorkflowAbort;
       if (ownsActiveLocalRequest) {

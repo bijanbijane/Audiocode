@@ -79,7 +79,7 @@ export const SHAHAB_FA_LITE_MANIFEST: ShahabModelManifest = Object.freeze({
     upstreamLicense: 'Apache-2.0',
     fineTunedByAvapardaz: false,
     notes:
-      'Official Apache-2.0 Persian NeMo FastConformer CTC INT8 Shenava-Rizeh baseline (38,183,269-byte model.int8.onnx). AVAPARDAZ does not fine-tune these weights. Word-level timing is published only when the runtime returns valid native token durations; otherwise timing remains segment-level.',
+      'Official Apache-2.0 Persian NeMo FastConformer CTC INT8 Shenava-Rizeh baseline (38,183,269-byte model.int8.onnx). AVAPARDAZ does not fine-tune these weights. Word-level timing is published only when the runtime returns valid native token durations; otherwise timing remains segment-level. Full FLEURS quality for Rizeh is NOT_VERIFIED until a complete benchmark artifact passes the Rizeh quality gate (AC-07-002); do not attribute Koochik scores to Rizeh.',
   }),
   maxArtifactBytes: SHAHAB_MODEL_MAX_SIZE_BYTES,
   files: Object.freeze([

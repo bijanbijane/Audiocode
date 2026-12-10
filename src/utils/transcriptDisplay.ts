@@ -32,24 +32,40 @@ function normalizeWordForOverlapMatch(word: string): string {
     .toLowerCase();
 }
 
+/** AC-07-001: explicit timing provenance — never label proportional splits as acoustic. */
+export type TranscriptTimingSource =
+  | 'ASR_WORD'
+  | 'ESTIMATED_WORD'
+  | 'SEGMENT'
+  | 'TIMING_UNAVAILABLE';
+
 interface RawTimedWord {
   word: string;
   startSec: number;
   endSec: number;
-  alignmentSource: 'ASR' | 'AcousticSnap';
+  alignmentSource: TranscriptTimingSource;
   confidence: number | null;
+  timingValid: boolean;
+  alignmentGranularity: PersianWordToken['alignmentGranularity'];
 }
 
 /**
  * Converts Local Companion ASR segments into canonical PersianWordToken[] objects,
  * deduplicating overlapping words emitted across >25s chunk seams.
+ *
+ * AC-07-001: Segment-only output may emit ESTIMATED_WORD (proportional) with
+ * timingValid=false — never AcousticSnap / ASR_WORD.
+ * AC-07-009: Prefer canonicalSegments from the engine when available (caller passes them).
  */
 export function buildCompanionTranscriptTokens(params: {
   readonly segments: ReadonlyArray<CompanionTranscriptionSegment>;
   readonly trackId: string;
   readonly speakerName: string;
+  /** When false, emit one SEGMENT token per segment instead of proportional words. */
+  readonly allowEstimatedWordSplits?: boolean;
 }): PersianWordToken[] {
   const speaker = params.speakerName.trim() || 'گوینده ۱';
+  const allowEstimated = params.allowEstimatedWordSplits !== false;
   const collected: RawTimedWord[] = [];
 
   for (const seg of params.segments) {
@@ -66,26 +82,42 @@ export function buildCompanionTranscriptTokens(params: {
           word: clean,
           startSec,
           endSec,
-          alignmentSource: 'ASR',
+          alignmentSource: 'ASR_WORD',
           confidence: null,
+          timingValid: true,
+          alignmentGranularity: 'WORD_LEVEL',
         });
       }
     } else if (seg.text && seg.text.trim().length > 0) {
-      const splitWords = seg.text.trim().split(/\s+/).filter(Boolean);
       const segStart = Number.isFinite(seg.startSec) ? Math.max(0, seg.startSec) : 0;
       const segEnd = Number.isFinite(seg.endSec) ? Math.max(segStart + 0.1, seg.endSec) : segStart + 0.5;
-      const step = (segEnd - segStart) / Math.max(1, splitWords.length);
-      splitWords.forEach((word, idx) => {
-        const ws = segStart + idx * step;
-        const we = Math.max(ws + 0.04, ws + step);
-        segWords.push({
-          word,
-          startSec: ws,
-          endSec: we,
-          alignmentSource: 'AcousticSnap',
-          confidence: null,
+      if (allowEstimated) {
+        const splitWords = seg.text.trim().split(/\s+/).filter(Boolean);
+        const step = (segEnd - segStart) / Math.max(1, splitWords.length);
+        splitWords.forEach((word, idx) => {
+          const ws = segStart + idx * step;
+          const we = Math.max(ws + 0.04, ws + step);
+          segWords.push({
+            word,
+            startSec: ws,
+            endSec: we,
+            alignmentSource: 'ESTIMATED_WORD',
+            confidence: null,
+            timingValid: false,
+            alignmentGranularity: 'SEGMENT_LEVEL',
+          });
         });
-      });
+      } else {
+        segWords.push({
+          word: seg.text.trim(),
+          startSec: segStart,
+          endSec: segEnd,
+          alignmentSource: 'SEGMENT',
+          confidence: null,
+          timingValid: false,
+          alignmentGranularity: 'SEGMENT_LEVEL',
+        });
+      }
     }
 
     if (segWords.length === 0) continue;
@@ -136,8 +168,32 @@ export function buildCompanionTranscriptTokens(params: {
       },
       confidence: item.confidence ?? 0,
       confidenceAvailable: item.confidence !== null,
+      timingValid: item.timingValid,
       alignmentSource: item.alignmentSource,
+      alignmentGranularity: item.alignmentGranularity,
+      alignmentProvenance:
+        item.alignmentSource === 'ESTIMATED_WORD'
+          ? 'proportional_segment_split'
+          : item.alignmentSource === 'ASR_WORD'
+            ? 'model_word_timestamps'
+            : 'segment_span',
       detectedLanguage: /[A-Za-z]/.test(item.word) ? 'EN' : 'FA',
     };
   });
+}
+
+/** AC-07-001: precise timeline snap/trim must no-op for estimated / segment-only timing. */
+export function canUseTokenForPreciseTimelineEdit(tok: Pick<PersianWordToken, 'alignmentSource' | 'timingValid'>): boolean {
+  if (tok.timingValid === false) return false;
+  if (
+    tok.alignmentSource === 'ESTIMATED_WORD' ||
+    tok.alignmentSource === 'Estimated' ||
+    tok.alignmentSource === 'SegmentAnchored' ||
+    tok.alignmentSource === 'SEGMENT' ||
+    tok.alignmentSource === 'TIMING_UNAVAILABLE' ||
+    tok.alignmentSource === 'AcousticSnap'
+  ) {
+    return false;
+  }
+  return tok.alignmentSource === 'ASR_WORD' || tok.alignmentSource === 'ASR' || tok.alignmentSource === 'ForcedAlignment';
 }

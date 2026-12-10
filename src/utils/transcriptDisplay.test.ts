@@ -85,7 +85,47 @@ test('buildCompanionTranscriptTokens deduplicates overlapping chunk-seam words a
   );
   assert.equal(tokens[0].speakerName, 'گوینده فایل ورودی');
   assert.ok(tokens.every((t) => t.range && t.range.endFlicks > t.range.startFlicks));
-  assert.equal(tokens[0].alignmentSource, 'ASR');
+  assert.equal(tokens[0].alignmentSource, 'ASR_WORD');
+  assert.equal(tokens[0].timingValid, true);
+});
+
+test('AC-07-001: segment-only proportional splits are ESTIMATED_WORD never AcousticSnap/ASR_WORD', () => {
+  const tokens = buildCompanionTranscriptTokens({
+    trackId: 'track-1',
+    speakerName: 'سارا',
+    segments: [
+      {
+        id: 'seg_0',
+        index: 0,
+        startSec: 0,
+        endSec: 2,
+        text: 'سلام دنیا',
+        language: 'fa',
+        timestampGranularity: 'SEGMENT',
+        words: [],
+      },
+    ],
+  });
+  assert.equal(tokens.length, 2);
+  assert.ok(tokens.every((t) => t.alignmentSource === 'ESTIMATED_WORD'));
+  assert.ok(tokens.every((t) => t.timingValid === false));
+  assert.ok(tokens.every((t) => t.alignmentProvenance === 'proportional_segment_split'));
+  assert.equal(
+    tokens.some((t) => t.alignmentSource === 'AcousticSnap' || t.alignmentSource === 'ASR_WORD'),
+    false,
+  );
+});
+
+test('AC-07-001: precise timeline edit rejects ESTIMATED_WORD', async () => {
+  const { canUseTokenForPreciseTimelineEdit } = await import('./transcriptDisplay');
+  assert.equal(
+    canUseTokenForPreciseTimelineEdit({ alignmentSource: 'ESTIMATED_WORD', timingValid: false }),
+    false,
+  );
+  assert.equal(
+    canUseTokenForPreciseTimelineEdit({ alignmentSource: 'ASR_WORD', timingValid: true }),
+    true,
+  );
 });
 
 test('buildCompanionTranscriptTokens handles segment-only Whisper output and zero-speech segments', () => {
@@ -126,5 +166,6 @@ test('buildCompanionTranscriptTokens handles segment-only Whisper output and zer
   assert.equal(whisperSeg.length, 2);
   assert.equal(whisperSeg[0].detectedLanguage, 'FA');
   assert.equal(whisperSeg[1].detectedLanguage, 'EN');
-  assert.equal(whisperSeg[0].alignmentSource, 'AcousticSnap');
+  assert.equal(whisperSeg[0].alignmentSource, 'ESTIMATED_WORD');
+  assert.equal(whisperSeg[0].timingValid, false);
 });

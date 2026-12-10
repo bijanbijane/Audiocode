@@ -50,6 +50,16 @@ import type {
   NormalizationProfileId,
   TimestampGranularity,
 } from './CoreAsrContracts';
+import { aggregateTimestampGranularity } from './AsrTimestampGranularity';
+import {
+  buildAsrExecutionManifest,
+  type AsrExecutionManifestV1,
+} from './AsrExecutionManifest';
+import {
+  assembleCanonicalSegments,
+  type CanonicalSegmentView,
+  type RawChunkSegmentView,
+} from './CanonicalSegmentAssembly';
 
 export type LocalNeuralProfileId =
   | 'AVP_MODEL_LITE'
@@ -139,11 +149,20 @@ export interface LocalNeuralTranscriptionResult {
   readonly rawText: string;
   readonly normalizedByProfile: Readonly<Record<NormalizationProfileId, string>>;
   readonly timestampGranularity: TimestampGranularity;
+  /** AC-07-010: 0..1 fraction of non-empty segments with valid word timings. */
+  readonly wordTimingCoverage: number;
+  /** Per-segment granularity is authoritative; global alone must not imply full WORD coverage. */
   readonly segments: readonly LocalNeuralSegment[];
+  /** AC-07-009: raw per-chunk texts before overlap seam reconciliation. */
+  readonly rawChunkSegments: readonly RawChunkSegmentView[];
+  /** AC-07-009: canonical texts whose join equals rawText. */
+  readonly canonicalSegments: readonly CanonicalSegmentView[];
   readonly sampleRateHz: number;
   readonly channelCount: number;
   readonly audioSha256: string;
   readonly ingestionMemory?: NativeIngestionMemorySnapshot;
+  /** AC-07-007: additive execution manifest (missing → UNKNOWN). */
+  readonly executionManifest: AsrExecutionManifestV1;
 }
 
 export interface SherpaJsonOutput {
@@ -1809,7 +1828,7 @@ export class LocalSherpaNeuralEngine {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avp-asr-'));
     const numThreads = Math.max(1, Math.min(8, request.numThreads ?? this.defaultCpuThreads));
     const segments: LocalNeuralSegment[] = [];
-    let hasAnyWordTimestamps = false;
+    let ffmpegVersionUsed: string | null = null;
 
     try {
       // Energy-valley VAD boundary planning directly on the canonical disk file
@@ -1861,7 +1880,6 @@ export class LocalSherpaNeuralEngine {
         const chunkEndSec = Number((range.endSample / sampleRate).toFixed(3));
         const segText = String(out.text ?? '').trim();
         const words = buildWordTimingsFromTokens(out.tokens, out.timestamps, out.durations, chunkStartSec, chunkEndSec);
-        if (words.length > 0) hasAnyWordTimestamps = true;
 
         const langTag: DetectedLanguageTag =
           out.lang === 'fa' || out.lang === 'en'
@@ -1982,9 +2000,43 @@ export class LocalSherpaNeuralEngine {
     }));
 
     const { stitchedRawText } = stitchSegmentsWithOverlapDeduplication(pseudoCoreSegments);
-    const dominantLanguage = detectTextLanguageTag(stitchedRawText).language;
+    const assembled = assembleCanonicalSegments(
+      segments.map((s) => ({
+        id: s.id,
+        index: s.index,
+        startSec: s.startSec,
+        endSec: s.endSec,
+        text: s.text,
+      })),
+    );
+    // Prefer assembly rawText (canonical join invariant); fall back to stitch helper.
+    const rawText = assembled.rawText || stitchedRawText;
+    const timingAgg = aggregateTimestampGranularity(segments);
+    const dominantLanguage = detectTextLanguageTag(rawText).language;
     const processingTimeMs = Number((performance.now() - t0).toFixed(2));
     const realTimeFactor = durationSec > 0 ? Number(((processingTimeMs / 1000) / durationSec).toFixed(4)) : 0;
+    const executionManifest = buildAsrExecutionManifest({
+      audioSha256,
+      modelId: model.modelId,
+      modelRevisionOrHash:
+        typeof (model as { revision?: string }).revision === 'string'
+          ? (model as { revision: string }).revision
+          : typeof (model as { modelHash?: string }).modelHash === 'string'
+            ? (model as { modelHash: string }).modelHash
+            : 'UNKNOWN',
+      runtimeVersion: SHENAVA_RIZEH_RUNTIME_RELEASE.runtimeVersion || 'UNKNOWN',
+      decoder: model.architecture || 'UNKNOWN',
+      threads: numThreads,
+      chunkSeconds: maxChunkSec,
+      overlapSeconds: overlapSec,
+      resamplerConfigId: 'canonical_16k_mono_v1',
+      resamplerParams: {
+        targetSampleRateHz: CANONICAL_TARGET_SAMPLE_RATE_HZ,
+        targetChannels: 1,
+      },
+      ffmpegVersion: ffmpegVersionUsed,
+      normalizationProtocolId: 'persian-norm-profiles-v1',
+    });
 
     return {
       modelId: model.modelId,
@@ -1995,14 +2047,18 @@ export class LocalSherpaNeuralEngine {
       processingTimeMs,
       realTimeFactor,
       dominantLanguage,
-      rawText: stitchedRawText,
-      normalizedByProfile: buildAllNormalizationProfiles(stitchedRawText),
-      timestampGranularity: hasAnyWordTimestamps ? 'WORD' : 'SEGMENT',
+      rawText,
+      normalizedByProfile: buildAllNormalizationProfiles(rawText),
+      timestampGranularity: timingAgg.timestampGranularity,
+      wordTimingCoverage: timingAgg.wordTimingCoverage,
       segments,
+      rawChunkSegments: assembled.rawChunkSegments,
+      canonicalSegments: assembled.canonicalSegments,
       sampleRateHz: canonicalSource.sourceSampleRateHz,
       channelCount: canonicalSource.sourceChannels,
       audioSha256,
       ingestionMemory: memoryTracker.getSnapshot(),
+      executionManifest,
     };
   }
 }

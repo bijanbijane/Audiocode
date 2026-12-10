@@ -274,7 +274,15 @@ export interface PersianWordToken {
   confidenceAvailable?: boolean;
   /** False when word timestamps are missing, segment-only navigation markers, or acoustically unverified */
   timingValid?: boolean;
-  alignmentSource: 'ASR' | 'ForcedAlignment' | 'AcousticSnap' | 'Estimated' | 'SegmentAnchored';
+  alignmentSource:
+    | 'ASR'
+    | 'ASR_WORD'
+    | 'ForcedAlignment'
+    | 'AcousticSnap'
+    | 'Estimated'
+    | 'ESTIMATED_WORD'
+    | 'SegmentAnchored'
+    | 'TIMING_UNAVAILABLE';
   alignmentGranularity?:
     | 'WORD_LEVEL'
     | 'TOKEN_LEVEL'

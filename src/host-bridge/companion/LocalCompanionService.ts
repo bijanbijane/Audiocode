@@ -75,7 +75,7 @@ const ALLOWED_AUDIO_EXTENSIONS = new Set([
   '.webm',
   '.aif',
   '.aiff',
-  '.pcm',
+  // AC-07-006 Path A: .pcm removed until a full Raw PCM contract exists.
 ]);
 
 /**
