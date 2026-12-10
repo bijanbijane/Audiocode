@@ -16,12 +16,16 @@ type PaymentRow = {
   status: string;
 };
 
-function createTransactionalMock(options?: { failAfterPaymentInsertOnce?: boolean }) {
+function createTransactionalMock(options?: {
+  failAfterPaymentInsertOnce?: boolean;
+  failAfterRefundCancelOnce?: boolean;
+}) {
   const users = new Map<string, { id: string; email: string; password_hash: string; status: string }>();
   const payments = new Map<string, PaymentRow>();
   const subscriptions: Array<{ user_id: string; plan_tier: string; status: string }> = [];
   const leases: Array<{ user_id: string; revoked: boolean }> = [];
   let failAfterPayment = options?.failAfterPaymentInsertOnce === true;
+  let failAfterRefundCancel = options?.failAfterRefundCancelOnce === true;
   let subscriptionInsertCount = 0;
   let openTx = false;
   let txGate: Promise<void> = Promise.resolve();
@@ -139,6 +143,10 @@ function createTransactionalMock(options?: { failAfterPaymentInsertOnce?: boolea
       for (const s of subscriptions) {
         if (s.user_id === String(params[0]) && s.status === 'ACTIVE') s.status = 'CANCELLED';
       }
+      if (failAfterRefundCancel) {
+        failAfterRefundCancel = false;
+        throw new Error('INJECTED_FAIL_AFTER_REFUND_CANCEL');
+      }
       return { rows: [] as TRow[], rowCount: 1 };
     }
     if (sql.includes('UPDATE offline_license_leases')) {
@@ -177,6 +185,13 @@ function createTransactionalMock(options?: { failAfterPaymentInsertOnce?: boolea
     },
     get subscriptions() {
       return subscriptions;
+    },
+    get leases() {
+      return leases;
+    },
+    seedActiveEntitlements(userId: string) {
+      subscriptions.push({ user_id: userId, plan_tier: 'PRO_MONTHLY', status: 'ACTIVE' });
+      leases.push({ user_id: userId, revoked: false });
     },
     get openTx() {
       return openTx;
@@ -431,5 +446,91 @@ describe('AC-06-003 payment webhook atomicity', () => {
     const duplicates = [r1.getPayload(), r2.getPayload()].filter((p) => p?.idempotentDuplicate === true);
     assert.equal(processed.length, 1);
     assert.equal(duplicates.length, 1);
+  });
+
+  it('refund fail-between rolls back; retry cancels subscription and revokes leases once', async () => {
+    const mock = createTransactionalMock({ failAfterRefundCancelOnce: true });
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const hmacSecret = 'refund-webhook-secret-key-32bytes!!!!';
+    const postRoutes = new Map<string, (req: any, reply: FastifyReplyLike) => Promise<unknown>>();
+    const mockFastify: FastifyInstanceLike = {
+      get() {},
+      post(url, handler) {
+        postRoutes.set(url, handler);
+      },
+    };
+    const service = new BackendAuthAndPaymentService(mock.pool, {
+      ed25519PrivateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      ed25519PublicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      paymentWebhookHmacSecret: hmacSecret,
+    });
+    service.registerRoutes(mockFastify);
+    const makeReply = () => {
+      let statusCode = 200;
+      let payload: any = null;
+      const reply: FastifyReplyLike = {
+        status(c) {
+          statusCode = c;
+          return reply;
+        },
+        header() {
+          return reply;
+        },
+        send(p) {
+          payload = p;
+          return p;
+        },
+      };
+      return { reply, getStatus: () => statusCode, getPayload: () => payload };
+    };
+
+    await postRoutes.get('/api/v1/auth/register')!(
+      { body: { email: 'refund@b.com', password: 'StrongPassword2026!' }, headers: {} },
+      makeReply().reply,
+    );
+    mock.seedActiveEntitlements('usr_103');
+
+    const refundBody = {
+      gatewayName: 'ZARINPAL',
+      gatewayTxId: 'TX-REFUND-FAIL-1',
+      userId: 'usr_103',
+      planTier: 'PRO_MONTHLY' as const,
+      amountMinorUnits: 1000,
+      currency: 'IRR',
+      status: 'REFUNDED' as const,
+    };
+    const sigHex = crypto
+      .createHmac('sha256', hmacSecret)
+      .update(JSON.stringify(refundBody), 'utf8')
+      .digest('hex');
+
+    const failRep = makeReply();
+    await postRoutes.get('/api/v1/payments/webhook')!(
+      { body: refundBody, headers: { 'x-gateway-signature': sigHex } },
+      failRep.reply,
+    );
+    assert.equal(failRep.getStatus(), 500);
+    assert.equal(mock.payments.size, 0, 'refund payment row must roll back');
+    assert.equal(mock.subscriptions[0]?.status, 'ACTIVE');
+    assert.equal(mock.leases[0]?.revoked, false);
+
+    const okRep = makeReply();
+    await postRoutes.get('/api/v1/payments/webhook')!(
+      { body: refundBody, headers: { 'x-gateway-signature': sigHex } },
+      okRep.reply,
+    );
+    assert.equal(okRep.getStatus(), 200);
+    assert.equal(okRep.getPayload()?.processed, true);
+    assert.equal(mock.subscriptions[0]?.status, 'CANCELLED');
+    assert.equal(mock.leases[0]?.revoked, true);
+    assert.equal([...mock.payments.values()][0]?.status, 'REFUNDED');
+
+    const dupRep = makeReply();
+    await postRoutes.get('/api/v1/payments/webhook')!(
+      { body: refundBody, headers: { 'x-gateway-signature': sigHex } },
+      dupRep.reply,
+    );
+    assert.equal(mock.subscriptions.filter((s) => s.status === 'CANCELLED').length, 1);
+    assert.equal(mock.leases.filter((l) => l.revoked).length, 1);
   });
 });
