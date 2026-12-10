@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+import { DEFAULT_APP_PORT, resolveAppPort } from './src/runtime/AppPortContract';
 
 function resolveChromiumExecutable(): string | undefined {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
@@ -19,7 +20,15 @@ function resolveChromiumExecutable(): string | undefined {
 }
 
 const resolvedExecutable = resolveChromiumExecutable();
-const testPort = Number(process.env.PLAYWRIGHT_PORT ?? 3000);
+const testPort = (() => {
+  try {
+    return resolveAppPort({
+      APP_PORT: process.env.PLAYWRIGHT_PORT ?? process.env.APP_PORT ?? String(DEFAULT_APP_PORT),
+    });
+  } catch {
+    return DEFAULT_APP_PORT;
+  }
+})();
 
 export default defineConfig({
   testDir: './e2e',
@@ -51,6 +60,21 @@ export default defineConfig({
       name: 'chromium-desktop',
       use: {
         ...devices['Desktop Chrome'],
+        viewport: { width: 1440, height: 900 },
+      },
+    },
+    // AC-08-008: Firefox/WebKit projects — run when browsers installed; otherwise gate = NOT RUN in matrix.
+    {
+      name: 'firefox-desktop',
+      use: {
+        ...devices['Desktop Firefox'],
+        viewport: { width: 1440, height: 900 },
+      },
+    },
+    {
+      name: 'webkit-desktop',
+      use: {
+        ...devices['Desktop Safari'],
         viewport: { width: 1440, height: 900 },
       },
     },

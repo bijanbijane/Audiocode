@@ -2923,20 +2923,75 @@ export default function App() {
     const asset = project.assets[primaryAssetId];
     if (!asset) return null;
 
+    // AC-08-003: never materialize exactSampleCount full Float32Array for long-form.
+    const { openStudioAudioSourceForAsr, SHORT_CLIP_MAX_SAMPLES } = await import(
+      './audio/StudioAudioSource'
+    );
     let pcm = project.pcmSources[primaryAssetId];
-    if (!pcm && brokerRef.current && asset.exactSampleCount > 0) {
-      const blockSize = asset.blockSizeSamples ?? Math.max(1, asset.nativeSampleRate * 4);
+    const totalSamples =
+      asset.exactSampleCount > 0 ? asset.exactSampleCount : pcm?.length ?? 0;
+    const blockSize = asset.blockSizeSamples ?? Math.max(1, asset.nativeSampleRate * 4);
+
+    // Resident full PCM only under the explicit short-clip ceiling.
+    if (
+      !pcm &&
+      brokerRef.current &&
+      totalSamples > 0 &&
+      totalSamples <= SHORT_CLIP_MAX_SAMPLES
+    ) {
       pcm = await brokerRef.current.streamReadRange(
         primaryAssetId,
         0,
-        asset.exactSampleCount,
+        totalSamples,
         blockSize,
         undefined,
         'io-broker',
       );
     }
-    if (!pcm || pcm.length === 0) return null;
-    return { targetTrack, primaryAssetId, asset, pcm };
+
+    const readRemoteRange =
+      brokerRef.current != null
+        ? (startSample: number, count: number) =>
+            brokerRef.current!.streamReadRange(
+              primaryAssetId,
+              startSample,
+              count,
+              blockSize,
+              undefined,
+              'io-broker',
+            )
+        : pcm
+          ? async (startSample: number, count: number) => {
+              const safeStart = Math.max(0, Math.min(pcm!.length, Math.floor(startSample)));
+              const safeEnd = Math.max(
+                safeStart,
+                Math.min(pcm!.length, safeStart + Math.floor(count)),
+              );
+              return pcm!.subarray(safeStart, safeEnd);
+            }
+          : undefined;
+
+    if (totalSamples <= 0 && (!pcm || pcm.length === 0)) return null;
+
+    const audioSource = await openStudioAudioSourceForAsr({
+      totalSamples: totalSamples > 0 ? totalSamples : pcm!.length,
+      sampleRateHz: project.sampleRate,
+      maybeResidentPcm:
+        pcm && pcm.length > 0 && pcm.length <= SHORT_CLIP_MAX_SAMPLES ? pcm : null,
+      readRemoteRange,
+    });
+
+    const resident = audioSource.tryGetResidentPcm();
+    // Backward-compatible pcm field: short-clip resident only; long-form callers must use audioSource.
+    const resolvedPcm = resident ?? (pcm && pcm.length <= SHORT_CLIP_MAX_SAMPLES ? pcm : null);
+    if (!resolvedPcm && !readRemoteRange) return null;
+    return {
+      targetTrack,
+      primaryAssetId,
+      asset,
+      pcm: resolvedPcm ?? new Float32Array(0),
+      audioSource,
+    };
   };
 
   const applyHamtaToAsrTokens = async (params: {
@@ -3628,7 +3683,14 @@ export default function App() {
 
     const jobId = `studio_asr_${Date.now()}`;
     const speakerLabel = primaryTrack.speakerLabel || primaryTrack.name || 'گوینده ۱';
-    const pcmData = resolved.pcm;
+    // AC-08-003: ASR long-form reads only windowed ranges via StudioAudioSource.
+    const studioSource =
+      resolved.audioSource ??
+      (await (await import('./audio/StudioAudioSource')).openStudioAudioSourceForAsr({
+        totalSamples: resolved.pcm.length,
+        sampleRateHz: project.sampleRate,
+        maybeResidentPcm: resolved.pcm,
+      }));
 
     setIsTranscribingAsr(true);
     setActiveFailure(null);
@@ -3646,12 +3708,8 @@ export default function App() {
         sourceAssetSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.id,
         fileName: resolved.asset.name || 'studio-track.wav',
         sampleRate: project.sampleRate,
-        totalSamples: pcmData.length,
-        readSourceRange: async (startSample, count) => {
-          const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
-          const safeEnd = Math.max(safeStart, Math.min(pcmData.length, safeStart + Math.floor(count)));
-          return pcmData.subarray(safeStart, safeEnd);
-        },
+        totalSamples: studioSource.totalSamples,
+        readSourceRange: (startSample, count) => studioSource.readRange(startSample, count),
         preference: 'AUTO_LOCAL',
         preferNativeCompanionWhenReady: true,
         requestedCloudMode: false,
@@ -3664,9 +3722,13 @@ export default function App() {
         },
       });
 
-      if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) return;
+      if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) {
+        studioSource.dispose();
+        return;
+      }
 
       if (!outcome.ok || !outcome.result) {
+        studioSource.dispose();
         const isNotInstalled = outcome.errorCode === 'MODEL_NOT_INSTALLED';
         const isRuntimeUnavailable = outcome.errorCode === 'RUNTIME_UNAVAILABLE';
         workflowRef.current?.setAsrState({
@@ -3704,6 +3766,7 @@ export default function App() {
       const nextTokens = outcome.tokens;
 
       if (nextTokens.length === 0) {
+        studioSource.dispose();
         workflowRef.current?.setAsrState({
           state: 'NO_SPEECH_DETECTED',
           modelId: result.modelId,
@@ -3721,14 +3784,19 @@ export default function App() {
         return;
       }
 
-      const alignedAsrTokens = await applyHamtaToAsrTokens({
-        audioId: resolved.asset.id,
-        pcm: pcmData,
-        sampleRateHz: project.sampleRate,
-        originalSampleRateHz: resolved.asset.nativeSampleRate,
-        shahabTokens: nextTokens,
-        transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
-      });
+      const pcmForHamta = studioSource.tryGetResidentPcm() ?? resolved.pcm;
+      const alignedAsrTokens =
+        pcmForHamta.length > 0
+          ? await applyHamtaToAsrTokens({
+              audioId: resolved.asset.id,
+              pcm: pcmForHamta,
+              sampleRateHz: project.sampleRate,
+              originalSampleRateHz: resolved.asset.nativeSampleRate,
+              shahabTokens: nextTokens,
+              transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
+            })
+          : nextTokens;
+      studioSource.dispose();
       if (!isCurrentAsrRequest()) return;
 
       const beforeTokensSnapshot = cloneTokens(tokens);

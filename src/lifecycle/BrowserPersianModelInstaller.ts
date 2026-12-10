@@ -15,6 +15,11 @@ import {
   LocalModelLifecycleSnapshot,
 } from './LocalModelLifecycleManager';
 import { saveModelCtcVocabulary } from '../workflow/UnifiedLocalAsrWorkflowService';
+import {
+  BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE,
+  isLocalModelProviderUnavailable,
+  mapPrepareFailureToPrerequisite,
+} from './BrowserModelProviderPrerequisite';
 
 export type BrowserModelInstallStage =
   | 'PREPARING'
@@ -107,6 +112,25 @@ export async function installShenavaRizehInBrowser(
       } catch {
         // ignore JSON parse error
       }
+      // AC-08-005 Path B: missing local Express/Companion provider → typed prerequisite.
+      const prerequisite = mapPrepareFailureToPrerequisite({
+        networkOrHttpFailure: true,
+        httpStatus: prepRes.status,
+        message: detail,
+      });
+      // Path B: treat missing/gateway provider statuses as typed prerequisite (not generic HTTP fail).
+      if (
+        prerequisite &&
+        (prepRes.status === 404 || prepRes.status === 502 || prepRes.status === 503 || prepRes.status === 0)
+      ) {
+        return {
+          ok: false,
+          snapshot: options.modelManager.getSnapshot(),
+          errorCode: BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE,
+          errorMessageFa: prerequisite.detailFa,
+          errorMessageEn: prerequisite.message,
+        };
+      }
       return {
         ok: false,
         snapshot: options.modelManager.getSnapshot(),
@@ -118,13 +142,34 @@ export async function installShenavaRizehInBrowser(
     prepared = (await prepRes.json()) as PreparedShenavaModelResponse;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    if (options.abortSignal?.aborted) {
+      return {
+        ok: false,
+        snapshot: options.modelManager.getSnapshot(),
+        errorCode: 'INSTALL_ABORTED',
+        errorMessageFa: 'نصب مدل فارسی توسط کاربر متوقف شد.',
+        errorMessageEn: msg,
+      };
+    }
+    // AC-08-005 Path B: Express/Native absent → typed prerequisite (not vague network failure).
+    if (isLocalModelProviderUnavailable(err)) {
+      const prerequisite = mapPrepareFailureToPrerequisite({
+        networkOrHttpFailure: true,
+        message: msg,
+      })!;
+      return {
+        ok: false,
+        snapshot: options.modelManager.getSnapshot(),
+        errorCode: BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE,
+        errorMessageFa: prerequisite.detailFa,
+        errorMessageEn: prerequisite.message,
+      };
+    }
     return {
       ok: false,
       snapshot: options.modelManager.getSnapshot(),
-      errorCode: options.abortSignal?.aborted ? 'INSTALL_ABORTED' : 'MODEL_PREPARE_NETWORK_FAILED',
-      errorMessageFa: options.abortSignal?.aborted
-        ? 'نصب مدل فارسی توسط کاربر متوقف شد.'
-        : `خطا در ارتباط با سرویس محلی آماده‌سازی مدل: ${msg}`,
+      errorCode: 'MODEL_PREPARE_NETWORK_FAILED',
+      errorMessageFa: `خطا در ارتباط با سرویس محلی آماده‌سازی مدل: ${msg}`,
       errorMessageEn: msg,
     };
   }

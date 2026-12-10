@@ -112,6 +112,12 @@ import {
   forwardPlatformApiCompatibilityRequest,
   normalizeLegacyPlatformLeaseRequestBody,
 } from './src/platform/PlatformApiCompatibilityProxy.ts';
+import {
+  DEFAULT_APP_PORT,
+  listenHttpServer,
+  preflightPortAvailable,
+  resolveAppPort,
+} from './src/runtime/AppPortContract.ts';
 
 interface SandboxStudioScope {
   readonly tenantId: string;
@@ -179,12 +185,16 @@ const requireSandboxStudioAccess: express.RequestHandler = (req, res, next) => {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IS_PROD = process.env.NODE_ENV === 'production';
-const RAW_PORT = process.env.PORT;
-const COLLIDES_WITH_NGINX = Boolean(RAW_PORT && process.env.NGINX_PORT && RAW_PORT === process.env.NGINX_PORT);
-const PORT =
-  !IS_PROD || COLLIDES_WITH_NGINX
-    ? Number(process.env.APP_PORT || process.env.DEFAULT_APP_PORT || 3000)
-    : Number(process.env.APP_PORT || RAW_PORT || 3000);
+// AC-08-001: APP_PORT is the single source of truth (shared with Vite proxy + Playwright).
+const PORT = (() => {
+  try {
+    if (process.env.APP_PORT) return resolveAppPort(process.env);
+    if (IS_PROD && process.env.PORT) return resolveAppPort({ ...process.env, APP_PORT: process.env.PORT });
+    return resolveAppPort({ APP_PORT: process.env.DEFAULT_APP_PORT || String(DEFAULT_APP_PORT) });
+  } catch {
+    return DEFAULT_APP_PORT;
+  }
+})();
 
 async function startServer() {
   const app = express();
@@ -2077,11 +2087,14 @@ async function startServer() {
   const webServingEnabled = IS_PROD
     ? process.env.DISABLE_WEB_HOST !== 'true'
     : process.env.DISABLE_EMBEDDED_VITE !== 'true';
-  httpServer.listen(PORT, bindHost, () => {
-    console.log(
-      `Avapardaz Express API listening on http://${bindHost}:${PORT} (mode=${audioApiSecurityGuard.config.mode}, webServing=${webServingEnabled})`,
-    );
-  });
+
+  // AC-08-001: non-destructive occupancy preflight before listen.
+  await preflightPortAvailable({ host: bindHost, port: PORT });
+  // AC-08-009: typed listen error normalization (EADDRINUSE/EACCES).
+  await listenHttpServer({ server: httpServer, port: PORT, host: bindHost });
+  console.log(
+    `Avapardaz Express API listening on http://${bindHost}:${PORT} (mode=${audioApiSecurityGuard.config.mode}, webServing=${webServingEnabled})`,
+  );
 
   let shutdownStarted = false;
   const shutdown = async (signal: string) => {
@@ -2089,17 +2102,33 @@ async function startServer() {
     shutdownStarted = true;
     console.log(`[AVAPARDAZ] Graceful shutdown requested (${signal}).`);
     let shutdownError: unknown = null;
+    // AC-08-004: Embedded path must drain Companion jobs/transfers like standalone daemon.
+    try {
+      localCompanionService.beginGracefulShutdown(`embedded-express:${signal}`);
+      const drainDeadlineMs = Date.now() + 8_000;
+      while (Date.now() < drainDeadlineMs) {
+        const health = localCompanionService.getHealth();
+        if ((health.activeJobs ?? 0) === 0) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    } catch (error) {
+      shutdownError = error;
+    }
     try {
       await shahabZipformerRuntime.dispose();
     } catch (error) {
-      shutdownError = error;
+      shutdownError ??= error;
     }
     try {
       await viteDevServer?.close();
     } catch (error) {
       shutdownError ??= error;
     }
-    localCompanionService.neuralEngine.unloadActiveModel();
+    try {
+      localCompanionService.neuralEngine.unloadActiveModel();
+    } catch (error) {
+      shutdownError ??= error;
+    }
     await new Promise<void>((resolve) => {
       httpServer.close(() => resolve());
     });
