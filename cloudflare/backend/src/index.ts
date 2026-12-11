@@ -1091,7 +1091,7 @@ export default {
           country: (request.headers.get('CF-IPCountry') ?? '').slice(0, 8) || null,
           refererHeader: request.headers.get('Referer'),
         });
-        return json({ ...result, accepted: true }, 202);
+        return json({ ok: true, ...result }, 202);
       } catch {
         return json({ error: 'ANALYTICS_INGEST_UNAVAILABLE', accepted: false }, 503);
       }
