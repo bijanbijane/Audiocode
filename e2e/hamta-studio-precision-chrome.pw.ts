@@ -1,30 +1,54 @@
 /**
  * Studio chrome smoke for HAMTA precision surfaces.
- * Does not claim word-level accuracy without CTC; verifies wiring/testids exist
- * and transcript word chrome attributes remain honest when tokens are present.
+ * Opens/creates a real project (with audio fixture), then verifies honesty wiring.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { createTempAudioFixtures, type GeneratedAudioFixtureSet } from './fixtures/audioFixtures';
 
-async function waitForAuditionStudioReady(page: Page): Promise<void> {
-  await page.goto('/?view=studio', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('audition-transport-deck')).toBeVisible();
+let fixtures: GeneratedAudioFixtureSet;
+
+test.beforeAll(() => {
+  fixtures = createTempAudioFixtures();
+});
+
+test.afterAll(() => {
+  fixtures?.cleanup();
+});
+
+async function openStudioWithProject(page: Page): Promise<void> {
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('projects-hub-view')).toBeVisible({ timeout: 20_000 });
+
+  if (await page.getByTestId('projects-empty-state').isVisible().catch(() => false)) {
+    await page.getByTestId('btn-empty-create-project').click();
+  } else {
+    const createBtn = page.getByTestId('btn-create-project');
+    if (await createBtn.isVisible().catch(() => false)) {
+      await createBtn.click();
+    } else {
+      await page.getByTestId('btn-empty-create-project').click();
+    }
+  }
+
+  await expect(page.getByTestId('new-project-modal')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
+  await page.getByTestId('new-project-name-input').fill(`HAMTA Precision ${Date.now()}`);
+  await expect(page.getByTestId('btn-confirm-create-project')).toBeEnabled();
+  await page.getByTestId('btn-confirm-create-project').click();
+
+  await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('audition-transport-deck')).toBeVisible({ timeout: 15_000 });
 }
 
 test.describe('HAMTA Studio precision chrome', () => {
-  test('Studio mounts transcript stream and primary next-step CTA without claiming word timestamps', async ({
+  test('Studio opens with transcript chrome and keeps word-timestamp claim false', async ({
     page,
   }) => {
-    await waitForAuditionStudioReady(page);
-
+    await openStudioWithProject(page);
     await expect(page.getByTestId('transcript-word-stream')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('btn-run-persian-asr')).toBeVisible();
-
-    // Honesty banner appears only after a HAMTA session notice is set.
     await expect(page.getByTestId('hamta-session-honesty-banner')).toHaveCount(0);
 
-    // Inject a timed token into the live React tree is not supported; verify
-    // capability copy remains available via module import for product honesty.
     const capability = await page.evaluate(async () => {
       const url = new URL('/src/product/WordAlignmentCapability.ts', window.location.origin).href;
       const mod = await import(url);
@@ -40,7 +64,7 @@ test.describe('HAMTA Studio precision chrome', () => {
   test('Session honesty helper distinguishes WORD_LEVEL vs SEGMENT_LEVEL in browser', async ({
     page,
   }) => {
-    await waitForAuditionStudioReady(page);
+    await openStudioWithProject(page);
     const notices = await page.evaluate(async () => {
       const url = new URL('/src/studio/hamtaSessionHonesty.ts', window.location.origin).href;
       const mod = await import(url);

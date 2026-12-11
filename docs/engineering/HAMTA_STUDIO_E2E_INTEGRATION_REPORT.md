@@ -1,9 +1,9 @@
 # HAMTA Studio End-to-End Integration Report
 
 **Date:** 2026-12-11  
-**Branch:** `cursor/hamta-precision-e70d`  
+**Branch:** `cursor/hamta-browser-stub-e70d` (Studio wiring previously on `main` @ `1f45533`)  
 **Base tip at start of this work:** `ad2fc87` (`origin/main`)  
-**Status:** **PARTIALLY COMPLETED**
+**Status:** **PARTIALLY COMPLETED** (browser SPA mount + chrome E2E now green; human-gold still BLOCKED)
 
 ---
 
@@ -63,7 +63,9 @@ Earliest broken product links: (1) missing CTC handoff on primary path, (2) UI/i
 | Acoustic pauses from VAD | **PASSED** | `deriveStudioAcousticPauses` test |
 | 44.1 kHz / long sequence / invalid | **PASSED** | Prior PrecisionWordCutPlanner tests |
 | Capability flag not falsely flipped | **PASSED** | Still `supportsWordTimestamps: false` |
-| Playwright Studio click→play→delete | **UNAVAILABLE** | Not executed in this cloud run (no headed Studio fixture CTC session) |
+| Playwright Studio click→play→delete | **UNAVAILABLE** | No headed Studio fixture CTC session for cut/play proof |
+| Playwright Studio chrome + honesty (`hamta-studio-precision-chrome.pw.ts`) | **PASSED** | Chromium-desktop: hub→create project→transcript chrome; capability claim stays false |
+| Vite client whitescreen (`node:child_process`) | **PASSED** (fix) | Browser stubs for `CoreAudioIngestion` + `LocalSherpaNeuralEngine` via `vite.config.ts` |
 | Human-gold ±10/20/50 ms 99% | **BLOCKED** | No annotated Persian gold corpus |
 | Synthetic CTC F1 as product accuracy | **SKIPPED** as claim | Must not be cited as 99% |
 
@@ -73,13 +75,13 @@ Earliest broken product links: (1) missing CTC handoff on primary path, (2) UI/i
 
 - Without redistributable Persian CTC weights, everyday ASR→HAMTA remains **segment-level**; honesty banner explains this.
 - Word-level UX is fully wired when verified CTC evidence is loaded (ONNX/JSON) or WORD_LEVEL results arrive.
-- Browser play/seek E2E against a live Studio session was not run here.
+- Full browser play/seek/delete E2E with live CTC still unavailable.
 - Human-gold 99% remains **BLOCKED**.
 
 ## 6. Deploy
 
-**No Production deploy** (mandate). Staging not required for this Studio-integration slice.
+**No Production deploy** (mandate). Staging tracks `main` via `audiocode-staging-deploy.yml`. Tip `1f45533` already healthy on Staging; browser-stub fix ships with this branch merge to `main`.
 
 ---
 
-**Final status: PARTIALLY COMPLETED** — product-visible Studio wiring implemented and integration-tested; live browser E2E and human-gold accuracy remain unavailable/blocked.
+**Final status: PARTIALLY COMPLETED** — Studio wiring + browser mount/chrome E2E green; human-gold accuracy remains BLOCKED.

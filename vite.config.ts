@@ -82,16 +82,20 @@ export default defineConfig(({mode}) => {
     plugins: [
       react(),
       tailwindcss(),
-      // Browser SPA (local Vite + Cloudflare): force stub for Node-only SafeModelSupplyChain.
+      // Browser SPA (local Vite + Cloudflare): force stubs for Node-only ASR modules.
       // Without this, Vite externalizes node:child_process and client evaluation whitescreens.
       {
-        name: 'audiocode-browser-safe-model-supply-chain',
+        name: 'audiocode-browser-node-asr-stubs',
         enforce: 'pre' as const,
         resolveId(source: string) {
           const normalized = source.replace(/\\/g, '/');
           if (
             normalized.includes('SafeModelSupplyChain.browser') ||
-            normalized.endsWith('SafeModelSupplyChain.browser.ts')
+            normalized.endsWith('SafeModelSupplyChain.browser.ts') ||
+            normalized.includes('CoreAudioIngestion.browser') ||
+            normalized.endsWith('CoreAudioIngestion.browser.ts') ||
+            normalized.includes('LocalSherpaNeuralEngine.browser') ||
+            normalized.endsWith('LocalSherpaNeuralEngine.browser.ts')
           ) {
             return null;
           }
@@ -103,6 +107,24 @@ export default defineConfig(({mode}) => {
             normalized.endsWith('asr-core/SafeModelSupplyChain.ts')
           ) {
             return path.resolve(__dirname, 'src/asr-core/SafeModelSupplyChain.browser.ts');
+          }
+          if (
+            normalized === './CoreAudioIngestion' ||
+            normalized.endsWith('/CoreAudioIngestion') ||
+            normalized.endsWith('/CoreAudioIngestion.ts') ||
+            normalized.endsWith('asr-core/CoreAudioIngestion') ||
+            normalized.endsWith('asr-core/CoreAudioIngestion.ts')
+          ) {
+            return path.resolve(__dirname, 'src/asr-core/CoreAudioIngestion.browser.ts');
+          }
+          if (
+            normalized === './LocalSherpaNeuralEngine' ||
+            normalized.endsWith('/LocalSherpaNeuralEngine') ||
+            normalized.endsWith('/LocalSherpaNeuralEngine.ts') ||
+            normalized.endsWith('asr-core/LocalSherpaNeuralEngine') ||
+            normalized.endsWith('asr-core/LocalSherpaNeuralEngine.ts')
+          ) {
+            return path.resolve(__dirname, 'src/asr-core/LocalSherpaNeuralEngine.browser.ts');
           }
           return null;
         },

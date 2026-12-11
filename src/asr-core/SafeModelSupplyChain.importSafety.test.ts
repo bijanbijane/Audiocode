@@ -41,11 +41,41 @@ describe('SafeModelSupplyChain browser white-screen regression', () => {
     );
   });
 
-  it('vite Cloudflare build resolves browser stub for SafeModelSupplyChain', () => {
+  it('vite Cloudflare build resolves browser stubs for Node-only ASR modules', () => {
     const viteConfig = fs.readFileSync(path.join(repoRoot, 'vite.config.ts'), 'utf8');
     assert.match(viteConfig, /SafeModelSupplyChain\.browser\.ts/);
+    assert.match(viteConfig, /CoreAudioIngestion\.browser\.ts/);
+    assert.match(viteConfig, /LocalSherpaNeuralEngine\.browser\.ts/);
     assert.match(viteConfig, /cloudflareStaticAssetsBuild/);
-    assert.match(viteConfig, /audiocode-browser-safe-model-supply-chain/);
+    assert.match(viteConfig, /audiocode-browser-node-asr-stubs/);
+  });
+
+  it('ships a CoreAudioIngestion browser stub without Node child_process imports', async () => {
+    const ingestionStubPath = path.join(repoRoot, 'src/asr-core/CoreAudioIngestion.browser.ts');
+    const source = fs.readFileSync(ingestionStubPath, 'utf8');
+    assert.equal(/from\s+['"]node:child_process['"]/.test(source), false);
+    assert.equal(/from\s+['"]node:fs['"]/.test(source), false);
+    assert.equal(/execFileSync/.test(source), false);
+    assert.match(source, /BROWSER_RUNTIME_UNSUPPORTED/);
+
+    const mod = await import(pathToFileURL(ingestionStubPath).href);
+    assert.equal(mod.isFfmpegAvailable(), false);
+    assert.throws(
+      () => mod.ingestAudioBufferToCanonical16kMono({ bytes: Buffer.alloc(0) }),
+      /BROWSER_RUNTIME_UNSUPPORTED/,
+    );
+  });
+
+  it('ships a LocalSherpaNeuralEngine browser stub that cuts Node child_process graph', () => {
+    const sherpaStubPath = path.join(repoRoot, 'src/asr-core/LocalSherpaNeuralEngine.browser.ts');
+    const source = fs.readFileSync(sherpaStubPath, 'utf8');
+    assert.equal(/from\s+['"]node:child_process['"]/.test(source), false);
+    assert.equal(/from\s+['"]node:fs['"]/.test(source), false);
+    assert.equal(/Aud13AsyncChildProcess/.test(source), false);
+    assert.equal(/StreamingCanonicalAudioIngestion/.test(source), false);
+    assert.match(source, /materializeLocalNeuralTranscriptionContractFields/);
+    assert.match(source, /BROWSER_RUNTIME_UNSUPPORTED/);
+    assert.match(source, /export class LocalSherpaNeuralEngine/);
   });
 
   it('defers Node os.tmpdir/homedir path defaults out of module scope', () => {
