@@ -44,6 +44,23 @@ test('API-only Hosted Express boot does not load Vite or its legacy Local Ed2551
   assert.ok(server.includes('forwardPlatformApiCompatibilityRequest'));
   assert.ok(server.includes("path: '/api/v1/crypto/public-key'"));
   assert.ok(server.includes("path: '/api/v1/license/lease'"));
+  // Local model-catalog must be explicit Express routes (not SPA HTML fallback).
+  assert.ok(server.includes("app.get('/api/v1/model-catalog/manifest.json'"));
+  assert.ok(server.includes("app.get('/api/v1/model-catalog/manifest.sig'"));
+  assert.ok(server.includes('LOCAL_ARTIFACT_PATH_RE'));
+  assert.ok(server.includes('upstream-allowlist.json'));
+  assert.ok(
+    fs.existsSync(path.resolve(repoRoot, 'cloudflare/backend/model-catalog/v1/manifest.json')),
+    'signed catalog body must exist for local serve',
+  );
+  assert.ok(
+    fs.existsSync(path.resolve(repoRoot, 'cloudflare/backend/model-catalog/v1/manifest.sig')),
+    'catalog signature must exist for local serve',
+  );
+  assert.ok(
+    fs.existsSync(path.resolve(repoRoot, 'cloudflare/backend/model-catalog/v1/upstream-allowlist.json')),
+    'artifact upstream allowlist must exist for local proxy',
+  );
 
   const startServer = server.indexOf('async function startServer()');
   const securityGuard = server.indexOf('const audioApiSecurityGuard = new AudioApiSecurityGuard();', startServer);

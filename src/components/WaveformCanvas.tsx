@@ -146,6 +146,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   const [containerWidth, setContainerWidth] = useState(820);
   const [viewMode, setViewMode] = useState<'waveform' | 'spectral'>('waveform');
   const [showSyncPopover, setShowSyncPopover] = useState(false);
+  const [showSecondaryTools, setShowSecondaryTools] = useState(false);
   const [internalSelection, setInternalSelection] = useState<WaveformSelectionState | null>(null);
   const [selectionScope, setSelectionScope] = useState<'track' | 'all'>('all');
   const [manualViewStartSec, setManualViewStartSec] = useState(0);
@@ -1421,18 +1422,50 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   return (
     <section
       data-testid="waveform-timeline-panel"
-      aria-label={isFa ? 'تایملاین و شکل‌موج صوتی' : 'Audio Waveform & Timeline'}
+      aria-label={isFa ? 'خط زمان گفتار و شکل‌موج' : 'Speech timeline & waveform'}
       className="border-b border-[var(--avp-border)] bg-[var(--avp-surface)] shrink-0 overflow-hidden"
     >
+      {/* UX-007: alignment strip legend */}
+      <div
+        data-testid="waveform-alignment-legend"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 sm:px-3 py-1 border-b border-[var(--avp-border-subtle)] bg-[var(--avp-surface-secondary)]/40 text-[10px] text-[var(--avp-text-secondary)]"
+        aria-label={isFa ? 'راهنمای رنگ هم‌ترازی' : 'Alignment color legend'}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-2 rounded-sm bg-[var(--avp-accent)]/40 border border-[var(--avp-accent)]/60" aria-hidden="true" />
+          {isFa ? 'واژه آکوستیک' : 'Acoustic word'}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            className="w-3 h-0 border-t-2 border-dashed border-[var(--avp-warning)]"
+            aria-hidden="true"
+          />
+          {isFa ? 'بخش / بدون CTC' : 'Segment / no CTC'}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-2 rounded-sm bg-[var(--avp-warning)]/80" aria-hidden="true" />
+          {isFa ? 'نیازمند هم‌ترازی مجدد' : 'Needs realign'}
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2 h-2 rounded-sm bg-[var(--avp-danger)]" aria-hidden="true" />
+          {isFa ? 'خطای هم‌ترازی' : 'Alignment error'}
+        </span>
+      </div>
       {/* Responsive Single-Line / Tablet-Safe Timeline Toolbar — 3 Segmented Studio Clusters */}
       <div className="min-h-[36px] flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 2xl:py-0 border-b border-[var(--avp-border)] bg-[var(--avp-surface)]">
         {/* Cluster 1 (Right/Start): Timeline Identity + Mobile Compact Toggle + Unified Sync & Drift Capsule */}
         <div className="flex items-center gap-1.5 sm:gap-2 text-xs min-w-0 shrink-0">
           <span className="font-bold text-[12px] sm:text-[12.5px] text-[var(--avp-text)] whitespace-nowrap">
-            {isFa ? 'تایملاین' : 'Timeline'}
+            {isFa ? 'خط زمان گفتار' : 'Speech timeline'}
+          </span>
+          <span
+            className="hidden sm:inline text-[10px] text-[var(--avp-text-muted)] whitespace-nowrap"
+            data-testid="waveform-speech-timeline-hint"
+          >
+            {isFa ? 'هم‌تراز با رونویسی · نه DAW چندترکی کامل' : 'Transcript-synced · not a full DAW'}
           </span>
           <span data-testid="waveform-clips-count" className="sr-only">
-            ({totalClipsCount} {isFa ? 'کلیپ' : 'clips'})
+            ({totalClipsCount} {isFa ? 'کلیپ داده' : 'data clips'})
           </span>
 
           <button
@@ -1489,9 +1522,36 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           )}
         </div>
 
-        {/* Cluster 2 & 3 (Left/End): Framed Editing Tools + View & Zoom Deck */}
+        {/* Cluster 2 & 3 (Left/End): primary range + collapsible secondary (UX-012) */}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 sm:gap-1.5 text-xs shrink-0">
-          {/* Cluster 2: Framed Action Tool Group [Marker | Split | Range] */}
+          <button
+            type="button"
+            data-testid="btn-select-playhead-window"
+            onClick={handleSelectWindowAroundPlayhead}
+            aria-label={isFa ? 'انتخاب بازه اطراف مکان‌نما' : 'Select range around playhead'}
+            title={isFa ? 'انتخاب بازه ۰.۷ ثانیه‌ای اطراف مکان‌نما' : 'Select 0.7s range around playhead'}
+            className="inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[26px] sm:min-h-[26px] px-2 rounded-[5px] text-[11px] font-medium text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] border border-[var(--avp-border)] cursor-pointer transition-colors"
+          >
+            <Scissors className="w-3.5 h-3.5 text-[var(--avp-warning)]" strokeWidth={1.75} aria-hidden="true" />
+            <span className="hidden sm:inline">{isFa ? 'بازه' : 'Range'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-toggle-waveform-secondary-tools"
+            aria-expanded={showSecondaryTools}
+            onClick={() => setShowSecondaryTools((v) => !v)}
+            className="inline-flex items-center gap-1 min-h-[36px] sm:min-h-[26px] px-2 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] text-[11px] font-medium text-[var(--avp-text-secondary)] cursor-pointer"
+          >
+            {showSecondaryTools ? (
+              <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>{isFa ? 'ابزار بیشتر' : 'More tools'}</span>
+          </button>
+
+          {showSecondaryTools && (
           <div className="inline-flex items-center rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/60 p-0.5">
             {onAddMarkerAtPlayhead && (
               <button
@@ -1524,22 +1584,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                 <span className="hidden xl:inline">{isFa ? 'برش' : 'Split'}</span>
               </button>
             )}
-
-            <span className="w-px h-3 bg-[var(--avp-border)]" aria-hidden="true" />
-
-            <button
-              type="button"
-              data-testid="btn-select-playhead-window"
-              onClick={handleSelectWindowAroundPlayhead}
-              aria-label={isFa ? 'انتخاب بازه اطراف مکان‌نما' : 'Select range around playhead'}
-              title={isFa ? 'انتخاب بازه ۰.۷ ثانیه‌ای اطراف مکان‌نما' : 'Select 0.7s range around playhead'}
-              className="inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[26px] sm:min-h-[26px] px-2 rounded-[5px] text-[11px] font-medium text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface)] cursor-pointer transition-colors"
-            >
-              <Scissors className="w-3.5 h-3.5 text-[var(--avp-warning)]" strokeWidth={1.75} aria-hidden="true" />
-              <span className="hidden xl:inline">{isFa ? 'بازه' : 'Range'}</span>
-            </button>
           </div>
+          )}
 
+          {showSecondaryTools && (
           <button
             type="button"
             data-testid="btn-toggle-selection-scope"
@@ -1550,7 +1598,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                 setSelectedRangeSec({ ...selectedRangeSec, scope: nextScope });
               }
             }}
-            className="hidden 2xl:inline-flex avp-btn avp-btn-sm avp-btn-ghost min-h-[26px] px-2"
+            className="inline-flex avp-btn avp-btn-sm avp-btn-ghost min-h-[26px] px-2"
           >
             {effectiveSelectionScope === 'all'
               ? isFa
@@ -1560,9 +1608,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                 ? 'ترک فعال'
                 : 'Active Track'}
           </button>
+          )}
 
-          {/* Desktop Split Ratio Quick Presets [Mini | 30/70 | 50/50] */}
-          {onTrackHeightChange && (
+          {/* Desktop Split Ratio Quick Presets [Mini | 30/70 | 50/50] — secondary chrome */}
+          {showSecondaryTools && onTrackHeightChange && (
             <div
               role="group"
               aria-label={isFa ? 'نسبت ارتفاع تایم‌لاین و متن' : 'Timeline split ratio'}
@@ -1868,33 +1917,17 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
                   </div>
                 </div>
 
-                {/* Row 2: Role + Channel Telemetry & Segmented Gain Strip (hidden in Mini compact mode) */}
+                {/* UX-007: role label only — remove decorative fake gain meter */}
                 {!isCompactTrack && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
-                      <span className="text-[var(--avp-text-muted)] font-medium truncate min-w-0">
-                        {roleLabel} · <bdi dir="ltr" className="font-mono text-[11px]">{`CH${idx + 1}`}</bdi>
+                  <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
+                    <span className="text-[var(--avp-text-muted)] font-medium truncate min-w-0">
+                      {roleLabel} · <bdi dir="ltr" className="font-mono text-[11px]">{`CH${idx + 1}`}</bdi>
+                    </span>
+                    {track.muted ? (
+                      <span className="font-mono text-[11px] text-[var(--avp-danger)] font-semibold shrink-0">
+                        MUTE
                       </span>
-                      <bdi dir="ltr" className="font-mono text-[11px] text-[var(--avp-text-secondary)] font-semibold shrink-0">
-                        {track.muted ? 'MUTE' : '0.0 dB'}
-                      </bdi>
-                    </div>
-                    <div className="h-[3px] w-full rounded-full bg-[var(--avp-border)] overflow-hidden" dir="ltr">
-                      <div
-                        style={
-                          track.muted
-                            ? undefined
-                            : {
-                                backgroundColor: isHost
-                                  ? 'var(--avp-track-host)'
-                                  : 'var(--avp-track-guest)',
-                              }
-                        }
-                        className={`h-full rounded-full transition-all ${
-                          track.muted ? 'w-0' : isHost ? 'w-[78%] opacity-85' : 'w-[72%] opacity-85'
-                        }`}
-                      />
-                    </div>
+                    ) : null}
                   </div>
                 )}
               </div>

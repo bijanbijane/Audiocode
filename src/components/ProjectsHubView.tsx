@@ -440,11 +440,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
         }
         endSlot={
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <div className="hidden md:inline-flex items-center gap-1.5">
-              <OfflineIndicator inline locale={locale} />
-              <PWAInstallButton compact locale={locale} />
-            </div>
-
+            {/* UX-008: primary create CTA before secondary utilities in tab order */}
             {projects.length > 0 && (
               <button
                 type="button"
@@ -456,6 +452,11 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                 <span>{isFa ? 'پروژه جدید' : 'New Project'}</span>
               </button>
             )}
+
+            <div className="hidden md:inline-flex items-center gap-1.5">
+              <OfflineIndicator inline locale={locale} />
+              <PWAInstallButton compact locale={locale} />
+            </div>
 
             <HeaderAccountControl locale={locale} />
 
@@ -610,6 +611,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {/* UX-008: first interactive in empty main after skip link (no autofocus — preserve skip-link first Tab) */}
               <button
                 type="button"
                 data-testid="btn-empty-create-project"
