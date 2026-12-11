@@ -83,6 +83,7 @@ import { WordDeletionService } from './engine/word-deletion/WordDeletionService'
 import type { WordDeletionDecision } from './engine/word-deletion/WordDeletionTypes';
 import type { WordDeletionSnapshot } from './engine/word-deletion/WordDeletionSnapshot';
 import { InteractionModeController } from './engine/word-deletion/InteractionModeController';
+import { buildSoftDeletePlaybackTracks } from './engine/word-deletion/SoftDeletePlaybackTracks';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -1892,6 +1893,16 @@ export default function App() {
   const totalDurationFlicks = useMemo(() => computeTimelineDurationFlicks(tracks), [tracks]);
   const totalDurationSec = flicksToSeconds(totalDurationFlicks);
 
+  /** Ephemeral EDL for transport only: ACTIVE soft-deletes → in-place silence. Persisted tracks unchanged. */
+  const softDeletePlaybackTracks = useMemo(
+    () =>
+      buildSoftDeletePlaybackTracks({
+        tracks,
+        decisions: wordDeletionDecisions,
+      }),
+    [tracks, wordDeletionDecisions],
+  );
+
   const handleStopAndReset = () => {
     playbackGenerationRef.current++;
     transportRef.current?.stop();
@@ -1904,6 +1915,7 @@ export default function App() {
 
   const resyncActivePlayback = (overrides?: {
     tracks?: Track[];
+    wordDeletionDecisions?: readonly WordDeletionDecision[];
     dspParams?: EphemeralDspParams;
     dspBypassFlags?: DspBypassFlags;
     startSec?: number;
@@ -1913,7 +1925,12 @@ export default function App() {
     if (!isPlaying || !transportRef.current) return;
     const playbackGeneration = playbackGenerationRef.current;
     const playbackSessionNonce = projectSessionNonce;
-    const activeTracks = overrides?.tracks ?? tracks;
+    const baseTracks = overrides?.tracks ?? tracks;
+    const activeDecisions = overrides?.wordDeletionDecisions ?? wordDeletionDecisions;
+    const activeTracks = buildSoftDeletePlaybackTracks({
+      tracks: baseTracks,
+      decisions: activeDecisions,
+    });
     const activeDurationSec = flicksToSeconds(computeTimelineDurationFlicks(activeTracks));
     const activeLoop = overrides?.loop ?? loopSelection;
     const inSelectionScope =
@@ -2011,7 +2028,7 @@ export default function App() {
     setIsPlaying(true);
     setPreviewingId(null);
     transportRef.current.playTimelineWindowed({
-      tracks,
+      tracks: softDeletePlaybackTracks,
       assets: project.assets,
       pcmSources: project.pcmSources,
       readAssetRange: (assetId, startSample, length) => {
@@ -2075,7 +2092,7 @@ export default function App() {
       setPreviewingId(null);
     }
     transportRef.current.playTimelineWindowed({
-      tracks,
+      tracks: softDeletePlaybackTracks,
       assets: project.assets,
       pcmSources: project.pcmSources,
       readAssetRange: (assetId, startSample, length) => {
@@ -2493,8 +2510,9 @@ export default function App() {
     });
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
+    resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
     setStatusNotice(
-      'واژه در رونویسی علامت حذف شد؛ صوت و بازهٔ مبدأ بدون تغییر ماند. برای حذف صوت از برش Ripple یا Room Tone استفاده کنید.',
+      'واژه در رونویسی علامت حذف شد؛ منبع صوت بدون تغییر ماند و در پخش به‌صورت سکوت شنیده می‌شود. برای حذف از تایم‌لاین از برش Ripple یا Room Tone استفاده کنید.',
     );
     return true;
   };
@@ -2584,6 +2602,7 @@ export default function App() {
     });
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
+    resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
     setStatusNotice('علامت حذف واژه برداشته شد؛ صوت بدون تغییر ماند.');
     return true;
   };
@@ -2663,6 +2682,7 @@ export default function App() {
     });
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
+    resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
     setStatusNotice(
       `${tokenIds.length} واژه در رونویسی علامت حذف شدند؛ صوت بدون تغییر ماند.`,
     );

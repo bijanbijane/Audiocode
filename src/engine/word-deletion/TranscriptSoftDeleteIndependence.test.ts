@@ -223,4 +223,9 @@ test('App soft-delete handlers no longer couple to applySyncSafeCut', () => {
   // Audio cut path remains available and separate.
   const cutBody = appSrc.slice(cutSelectedStart, cutSelectedStart + 800);
   assert.equal(cutBody.includes('executeSynchronizedCut'), true);
+
+  // Playback uses ephemeral soft-delete tracks, not persisted tracks alone.
+  assert.equal(appSrc.includes('buildSoftDeletePlaybackTracks'), true);
+  assert.equal(appSrc.includes('softDeletePlaybackTracks'), true);
+  assert.equal(appSrc.includes('tracks: softDeletePlaybackTracks'), true);
 });
