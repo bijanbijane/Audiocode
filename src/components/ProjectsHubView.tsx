@@ -611,11 +611,10 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-              {/* UX-008: first interactive in empty main after skip link */}
+              {/* UX-008: first interactive in empty main after skip link (no autofocus — preserve skip-link first Tab) */}
               <button
                 type="button"
                 data-testid="btn-empty-create-project"
-                autoFocus
                 onClick={onOpenNewProjectModal}
                 className="avp-btn avp-btn-lg avp-btn-primary min-h-[44px] px-6 shadow-[var(--avp-shadow-xs)]"
               >
