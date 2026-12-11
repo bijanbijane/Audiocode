@@ -32,7 +32,10 @@ test.describe('Admin panel remediation routes', () => {
   test('users route exposes search affordance when panel mounts', async ({ page }) => {
     await page.goto('/admin/users');
     // Unauthenticated panel shows sign-in gate or users search once hydrated.
-    const gateOrSearch = page.locator('[data-panel-state], #admin-users-q, text=/Sign in|ورود|Users|کاربران/i').first();
+    const gateOrSearch = page
+      .locator('[data-panel-state], #admin-users-q')
+      .or(page.getByText(/Sign in|ورود|Users|کاربران/i))
+      .first();
     await expect(gateOrSearch).toBeVisible({ timeout: 15_000 });
   });
 });

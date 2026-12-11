@@ -60,7 +60,8 @@ test.describe('AUD-14 SEO crawler contracts (Path B)', () => {
       expect(body).not.toContain('id="root"');
     } else {
       await page.goto(path);
-      await expect(page.locator('[data-app-view="not-found"], h1')).toContainText(/یافت نشد|not found/i);
+      await expect(page.locator('html')).toHaveAttribute('data-app-view', 'not-found');
+      await expect(page.getByRole('heading', { level: 1 })).toContainText(/یافت نشد|not found/i);
     }
   });
 
