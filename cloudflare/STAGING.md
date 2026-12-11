@@ -45,7 +45,14 @@ deterministic gunzip + magic validation path.
 
 ### Deploy provenance
 
-- Branch: `cursor/wasm-runtime-remediation-9baa` → merge to `main` (see completion report)
+- Exact `origin/main` SHA: `9173050ab548a10568eca4ae93745b2f15bd904f`
+- Build ID: `avp-20261211T171441Z-web`
+- GitHub Actions run (push to `main`): `48833904124` — success
+- Frontend release-manifest `gitSha`: `9173050ab548a10568eca4ae93745b2f15bd904f`
+- Branch: `cursor/wasm-runtime-remediation-9baa` merged to `main`
+- Live `/ort/*.wasm`: magic `0061736d`, `Content-Type: application/wasm`, no Content-Encoding (curl)
+- Chromium: `WebAssembly.compile` PASSED for threaded + jsep; disposable OPFS PASSED
+- InferenceSession / local Persian ASR: UNAVAILABLE (model install not executed this run)
 - Production Workers / Production D1 / DNS / R2: not modified
 
 ## Previous verified live Staging state — 2026-12-11 (admin remediation)
