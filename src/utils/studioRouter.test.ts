@@ -75,6 +75,16 @@ test('parseStudioRoute returns not-found for unknown paths (AC-14-008)', () => {
   assert.equal(unknownLab.isNotFound, true);
 });
 
+test('parseStudioRoute resolves /account and /admin panel shells', () => {
+  const account = parseStudioRoute({ pathname: '/account/devices', search: '' });
+  assert.equal(account.appView, 'account');
+  assert.equal(account.isNotFound, false);
+
+  const admin = parseStudioRoute({ pathname: '/admin/users', search: '' });
+  assert.equal(admin.appView, 'admin');
+  assert.equal(admin.isNotFound, false);
+});
+
 test('buildStudioRouteUrl produces clean canonical URLs for projects, studio, and all lab views', () => {
   assert.equal(
     buildStudioRouteUrl({ appView: 'projects' }, 'http://localhost:3000/studio/abc?view=studio'),

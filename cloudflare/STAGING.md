@@ -14,6 +14,15 @@ dated snapshots below are historical unless explicitly superseded.
   current-main or an approved release-candidate SHA.
 - Layers must be reported separately: source audited ≠ artifact deployed ≠ Production deployed.
 
+## Account + Admin panels (Cloudflare-only)
+
+- SPA routes: `/account/*`, `/admin/*` (Frontend Worker HTML allowlist)
+- Platform APIs: `/api/v1/account/*`, `/api/v1/admin/*` on Backend Worker + D1
+- Authority: ADR-AUTH-001 Worker+D1 only (no Fastify/Postgres dual-write)
+- D1 migration: `0005_panels_admin_account`
+- Super Admin bootstrap: Worker secret/var `SYSTEM_ADMIN_BOOTSTRAP_EMAILS`
+- Production Workers / Production D1: not modified by panel Staging deploys
+
 ## Latest verified live Staging state — 2026-12-11
 
 ### Deploy provenance

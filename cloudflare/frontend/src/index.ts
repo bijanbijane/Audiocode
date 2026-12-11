@@ -82,6 +82,8 @@ export function isKnownAppHtmlPath(pathname: string): boolean {
   const path = normalizePath(pathname);
   if (path === '/' || path === '/projects' || path === '/studio' || path === '/index.html') return true;
   if (path.startsWith('/studio/')) return true;
+  if (path === '/account' || path.startsWith('/account/')) return true;
+  if (path === '/admin' || path.startsWith('/admin/')) return true;
   if (KNOWN_LAB.has(path)) return true;
   return false;
 }
