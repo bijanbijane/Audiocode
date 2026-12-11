@@ -105,8 +105,8 @@ test('ServiceWorker install/activate lifecycle caches critical shell assets and 
   assert.equal(claimed, true);
 });
 
-test('shouldBypassShellInterception bypasses /ort/, /platform-api/, and Vite dev asset paths', () => {
-  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/ort/ort-wasm.wasm')), true);
+test('AC-08-006: /ort/ is NOT shell-bypassed (dedicated ORT offline cache); other API paths still bypass', () => {
+  assert.equal(shouldBypassShellInterception(new URL('https://studio.local/ort/ort-wasm.wasm')), false);
   assert.equal(shouldBypassShellInterception(new URL('https://studio.local/platform-api/health')), true);
   assert.equal(shouldBypassShellInterception(new URL('https://studio.local/@vite/client')), true);
   assert.equal(shouldBypassShellInterception(new URL('https://studio.local/src/App.tsx')), true);

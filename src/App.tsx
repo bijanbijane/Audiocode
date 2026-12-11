@@ -43,7 +43,6 @@ import {
 import { isLabModeEnabled } from './utils/labMode';
 import { buildStudioRouteUrl, parseStudioRoute } from './utils/studioRouter';
 import { matchesShortcutBinding } from './utils/shortcuts';
-import { shouldIgnoreGlobalStudioShortcut } from './utils/isShortcutExcludedTarget';
 import { usePWAInstall } from './ui/pwa/PWAInstallControls';
 import {
   GlobalSettingsV1,
@@ -162,11 +161,6 @@ import {
   splitTrackClipsAtPlayhead,
   TimelineHistoryManager,
 } from './engine/timeline';
-import { shouldRestoreHistoryForOpen } from './project/historyRestoreOrchestration';
-import {
-  ProjectLifecycleCoordinator,
-  digestJson,
-} from './project/ProjectLifecycleCoordinator';
 import {
   alignPersianScriptToAudio,
   analyzeDeepPersianDisfluenciesAndRetakes,
@@ -218,7 +212,6 @@ const DEFAULT_DSP_PARAMS: EphemeralDspParams = {
 
 export default function App() {
   const initialRoute = useMemo(() => parseStudioRoute(), []);
-  const [routeNotFound, setRouteNotFound] = useState<boolean>(() => Boolean(initialRoute.notFound));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialRoute.isLabMode ? initialRoute.activeTab : 'studio',
   );
@@ -521,11 +514,7 @@ export default function App() {
   const isMountedRef = useRef<boolean>(true);
   const activePlaybackScopeRef = useRef<'timeline' | 'selection'>('timeline');
   const playbackGenerationRef = useRef(0);
-  /** AC-05-001/002: canonical owner for open/history/journal + session digests. */
-  const projectLifecycleRef = useRef(new ProjectLifecycleCoordinator());
-  const historyRef = useRef<TimelineHistoryManager>(projectLifecycleRef.current.getHistoryManager());
-  const activePersistedProjectIdRef = useRef<string | null>(activePersistedProjectId);
-  activePersistedProjectIdRef.current = activePersistedProjectId;
+  const historyRef = useRef<TimelineHistoryManager>(new TimelineHistoryManager());
   const autosaveCoordinatorRef = useRef<AutosaveCoordinator<{
     readonly name: string;
     readonly tracks: Track[];
@@ -1243,9 +1232,7 @@ export default function App() {
 
   const handleOpenHubProject = useCallback(
     async (projectId: string, options?: { skipHistoryPush?: boolean; replaceHistory?: boolean }) => {
-      // Keep App sequence + coordinator sequence aligned (AC-05-001/004).
-      const requestSequence = projectLifecycleRef.current.nextOpenSequence();
-      projectOpenSequenceRef.current = requestSequence;
+      const requestSequence = ++projectOpenSequenceRef.current;
       try {
         setStatusNotice('در حال بارگذاری پروژه از حافظه محلی...');
         const recovery = await projectLibraryStore.executeProjectRecovery(projectId);
@@ -1258,11 +1245,15 @@ export default function App() {
         const loadedRec = await projectLibraryStore.getProjectWithAudio(projectId);
         if (requestSequence !== projectOpenSequenceRef.current) return;
 
-        // AC-05-003: load persisted stacks for THIS open target (never gate on stale active id).
-        const persistedHistory = shouldRestoreHistoryForOpen(activePersistedProjectIdRef.current)
-          ? await projectLibraryStore.getProjectHistory(projectId)
-          : null;
-        if (requestSequence !== projectOpenSequenceRef.current) return;
+        if (activePersistedProjectId) {
+          const persistedHistory = await projectLibraryStore.getProjectHistory(projectId);
+          if (persistedHistory) {
+            historyRef.current.restoreHistory(
+              persistedHistory.undo,
+              persistedHistory.redo,
+            );
+          }
+        }
 
         const imported = await importAudioProject(loadedRec.audioFile, {
           broker: brokerRef.current,
@@ -1279,6 +1270,7 @@ export default function App() {
         transportRef.current?.stop();
         setIsPlaying(false);
         projectResourceLeaseRef.current.replaceWith(imported.runtimeResourceLease ?? null);
+        historyRef.current = new TimelineHistoryManager();
 
         const hydratedProject: LoadedStudioProject = {
           ...imported,
@@ -1290,21 +1282,6 @@ export default function App() {
             : cloneTracks(imported.tracks);
         const hydratedTokens = cloneTokens(loadedRec.record.tokens);
         const hydratedRecs = cloneRecommendations(loadedRec.record.recommendations);
-
-        const openedProjectId = loadedRec.record.id;
-        const baseEditRevision = loadedRec.record.editRevision ?? 0;
-        // AC-05-001/002/003: coordinator owns history install + identity switch transaction.
-        projectLifecycleRef.current.commitProjectSwitch({
-          projectId: openedProjectId,
-          editRevision: baseEditRevision,
-          tracksDigest: digestJson(hydratedTracks.map((t) => t.id)),
-          tokensDigest: digestJson(hydratedTokens.map((t) => t.id)),
-          recommendationsDigest: digestJson(hydratedRecs.map((r) => r.id)),
-          history: persistedHistory
-            ? { undo: persistedHistory.undo, redo: persistedHistory.redo }
-            : null,
-        });
-        historyRef.current = projectLifecycleRef.current.getHistoryManager();
 
         setProject(hydratedProject);
         advanceProjectSession();
@@ -1320,29 +1297,32 @@ export default function App() {
         setWordDeletionSnapshotId(null);
         setWordDeletionSnapshotDigest(null);
         setWordDeletionSnapshot(null);
-        activeEditRevisionRef.current = baseEditRevision;
-        projectRevisionRef.current = Math.max(1, baseEditRevision || 1);
-        // Bind session identity before journal so stale A cannot win over B.
-        activePersistedProjectIdRef.current = openedProjectId;
-        setActivePersistedProjectId(openedProjectId);
-        // AC-05-001/004: guarded journal via coordinator (not unguarded App .then).
-        projectLifecycleRef.current.scheduleGuardedJournalLoad({
-          identity: { projectId: openedProjectId, requestSequence },
-          baseEditRevision,
-          loadJournal: () => projectLibraryStore.getDurableEditJournal(openedProjectId),
-          getCurrentSequence: () => projectOpenSequenceRef.current,
-          getActiveProjectId: () => activePersistedProjectIdRef.current,
-          onApplied: (revision) => {
-            projectRevisionRef.current = revision;
-            activeEditRevisionRef.current = revision;
-          },
-          onInvalidChain: () => {
-            setStatusNotice('بازیابی تاریخچه ویرایش ناقص بود؛ تغییرات پایدار پیشین حفظ شدند.');
-          },
-          onLoadError: () => {
+        activeEditRevisionRef.current = loadedRec.record.editRevision ?? 0;
+        projectRevisionRef.current = Math.max(1, loadedRec.record.editRevision ?? 1);
+        void projectLibraryStore
+          .getDurableEditJournal(loadedRec.record.id)
+          .then((journalEntries) => {
+            let expectedRevision = 0;
+            for (const entry of journalEntries) {
+              if (
+                entry.projectId !== loadedRec.record.id ||
+                entry.previousRevision !== expectedRevision ||
+                entry.newRevision !== expectedRevision + 1
+              ) {
+                setStatusNotice('بازیابی تاریخچه ویرایش ناقص بود؛ تغییرات پایدار پیشین حفظ شدند.');
+                return;
+              }
+              expectedRevision = entry.newRevision;
+            }
+            projectRevisionRef.current = Math.max(
+              loadedRec.record.editRevision ?? 0,
+              expectedRevision,
+            );
+            activeEditRevisionRef.current = expectedRevision;
+          })
+          .catch(() => {
             setStatusNotice('خواندن تاریخچه ویرایش پایدار ناموفق بود؛ پروژه به صورت ایمن باز شد.');
-          },
-        });
+          });
         setWordDeletionMode(
           interactionModeControllerRef.current.reset({
             projectId: loadedRec.record.id,
@@ -1366,6 +1346,7 @@ export default function App() {
         );
         pendingRestoreHamtaMetadataRef.current =
           loadedRec.record.projectPreferences?.hamtaMetadata ?? null;
+        setActivePersistedProjectId(loadedRec.record.id);
         setProjectSaveStatus('saved');
         setAppView('studio');
         setActiveTab('studio');
@@ -1391,11 +1372,13 @@ export default function App() {
   );
 
   // Sync browser Back/Forward history navigation cleanly with Studio & Lab routes
+  const activePersistedProjectIdRef = useRef<string | null>(activePersistedProjectId);
+  activePersistedProjectIdRef.current = activePersistedProjectId;
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
       const parsed = parseStudioRoute();
-      setRouteNotFound(Boolean(parsed.notFound));
       if (parsed.appView !== 'studio' || !parsed.projectId) {
         projectOpenSequenceRef.current += 1;
       }
@@ -2940,20 +2923,75 @@ export default function App() {
     const asset = project.assets[primaryAssetId];
     if (!asset) return null;
 
+    // AC-08-003: never materialize exactSampleCount full Float32Array for long-form.
+    const { openStudioAudioSourceForAsr, SHORT_CLIP_MAX_SAMPLES } = await import(
+      './audio/StudioAudioSource'
+    );
     let pcm = project.pcmSources[primaryAssetId];
-    if (!pcm && brokerRef.current && asset.exactSampleCount > 0) {
-      const blockSize = asset.blockSizeSamples ?? Math.max(1, asset.nativeSampleRate * 4);
+    const totalSamples =
+      asset.exactSampleCount > 0 ? asset.exactSampleCount : pcm?.length ?? 0;
+    const blockSize = asset.blockSizeSamples ?? Math.max(1, asset.nativeSampleRate * 4);
+
+    // Resident full PCM only under the explicit short-clip ceiling.
+    if (
+      !pcm &&
+      brokerRef.current &&
+      totalSamples > 0 &&
+      totalSamples <= SHORT_CLIP_MAX_SAMPLES
+    ) {
       pcm = await brokerRef.current.streamReadRange(
         primaryAssetId,
         0,
-        asset.exactSampleCount,
+        totalSamples,
         blockSize,
         undefined,
         'io-broker',
       );
     }
-    if (!pcm || pcm.length === 0) return null;
-    return { targetTrack, primaryAssetId, asset, pcm };
+
+    const readRemoteRange =
+      brokerRef.current != null
+        ? (startSample: number, count: number) =>
+            brokerRef.current!.streamReadRange(
+              primaryAssetId,
+              startSample,
+              count,
+              blockSize,
+              undefined,
+              'io-broker',
+            )
+        : pcm
+          ? async (startSample: number, count: number) => {
+              const safeStart = Math.max(0, Math.min(pcm!.length, Math.floor(startSample)));
+              const safeEnd = Math.max(
+                safeStart,
+                Math.min(pcm!.length, safeStart + Math.floor(count)),
+              );
+              return pcm!.subarray(safeStart, safeEnd);
+            }
+          : undefined;
+
+    if (totalSamples <= 0 && (!pcm || pcm.length === 0)) return null;
+
+    const audioSource = await openStudioAudioSourceForAsr({
+      totalSamples: totalSamples > 0 ? totalSamples : pcm!.length,
+      sampleRateHz: project.sampleRate,
+      maybeResidentPcm:
+        pcm && pcm.length > 0 && pcm.length <= SHORT_CLIP_MAX_SAMPLES ? pcm : null,
+      readRemoteRange,
+    });
+
+    const resident = audioSource.tryGetResidentPcm();
+    // Backward-compatible pcm field: short-clip resident only; long-form callers must use audioSource.
+    const resolvedPcm = resident ?? (pcm && pcm.length <= SHORT_CLIP_MAX_SAMPLES ? pcm : null);
+    if (!resolvedPcm && !readRemoteRange) return null;
+    return {
+      targetTrack,
+      primaryAssetId,
+      asset,
+      pcm: resolvedPcm ?? new Float32Array(0),
+      audioSource,
+    };
   };
 
   const applyHamtaToAsrTokens = async (params: {
@@ -3645,33 +3683,14 @@ export default function App() {
 
     const jobId = `studio_asr_${Date.now()}`;
     const speakerLabel = primaryTrack.speakerLabel || primaryTrack.name || 'گوینده ۱';
-    // AC-07-003: prefer windowed broker reads for long-form; resident PCM only under short-clip ceiling.
-    const { openStudioAudioSourceForAsr, SHORT_CLIP_MAX_SAMPLES } = await import('./audio/StudioAudioSource');
-    const assetId = resolved.primaryAssetId;
-    const totalSamples =
-      resolved.asset.exactSampleCount > 0 ? resolved.asset.exactSampleCount : resolved.pcm.length;
-    const studioSource = await openStudioAudioSourceForAsr({
-      totalSamples,
-      sampleRateHz: project.sampleRate,
-      maybeResidentPcm: totalSamples <= SHORT_CLIP_MAX_SAMPLES ? resolved.pcm : null,
-      readRemoteRange: async (startSample, count) => {
-        if (brokerRef.current) {
-          const blockSize = resolved.asset.blockSizeSamples ?? Math.max(1, resolved.asset.nativeSampleRate * 4);
-          return brokerRef.current.streamReadRange(
-            assetId,
-            startSample,
-            count,
-            blockSize,
-            localWorkflowAbort.signal,
-            'io-broker',
-          );
-        }
-        const pcmData = resolved.pcm;
-        const safeStart = Math.max(0, Math.min(pcmData.length, Math.floor(startSample)));
-        const safeEnd = Math.max(safeStart, Math.min(pcmData.length, safeStart + Math.floor(count)));
-        return pcmData.subarray(safeStart, safeEnd);
-      },
-    });
+    // AC-08-003: ASR long-form reads only windowed ranges via StudioAudioSource.
+    const studioSource =
+      resolved.audioSource ??
+      (await (await import('./audio/StudioAudioSource')).openStudioAudioSourceForAsr({
+        totalSamples: resolved.pcm.length,
+        sampleRateHz: project.sampleRate,
+        maybeResidentPcm: resolved.pcm,
+      }));
 
     setIsTranscribingAsr(true);
     setActiveFailure(null);
@@ -3747,6 +3766,7 @@ export default function App() {
       const nextTokens = outcome.tokens;
 
       if (nextTokens.length === 0) {
+        studioSource.dispose();
         workflowRef.current?.setAsrState({
           state: 'NO_SPEECH_DETECTED',
           modelId: result.modelId,
@@ -3764,17 +3784,19 @@ export default function App() {
         return;
       }
 
-      const residentForHamta = studioSource.tryGetResidentPcm();
-      const alignedAsrTokens = residentForHamta
-        ? await applyHamtaToAsrTokens({
-            audioId: resolved.asset.id,
-            pcm: residentForHamta,
-            sampleRateHz: project.sampleRate,
-            originalSampleRateHz: resolved.asset.nativeSampleRate,
-            shahabTokens: nextTokens,
-            transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
-          })
-        : nextTokens;
+      const pcmForHamta = studioSource.tryGetResidentPcm() ?? resolved.pcm;
+      const alignedAsrTokens =
+        pcmForHamta.length > 0
+          ? await applyHamtaToAsrTokens({
+              audioId: resolved.asset.id,
+              pcm: pcmForHamta,
+              sampleRateHz: project.sampleRate,
+              originalSampleRateHz: resolved.asset.nativeSampleRate,
+              shahabTokens: nextTokens,
+              transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
+            })
+          : nextTokens;
+      studioSource.dispose();
       if (!isCurrentAsrRequest()) return;
 
       const beforeTokensSnapshot = cloneTokens(tokens);
@@ -3804,7 +3826,6 @@ export default function App() {
         `رونویسی ۱۰۰٪ محلی کامل شد (${alignedAsrTokens.length} واژه | ${result.modelId} | ${result.runtimeTarget} | RTF=${result.realTimeFactor})`,
       );
     } finally {
-      studioSource.dispose();
       await browserAdapter.dispose().catch(() => {});
       const ownsActiveLocalRequest = activeLocalWorkflowAbortRef.current === localWorkflowAbort;
       if (ownsActiveLocalRequest) {
@@ -5849,8 +5870,13 @@ export default function App() {
 
   // Audition DAW Keyboard Shortcuts — single stable window listener wired dynamically to GlobalSettings.shortcuts
   keydownHandlerRef.current = (e: KeyboardEvent) => {
-    // AC-04-001: honor preventDefault from Canvas/widgets and skip interactive targets.
-    if (shouldIgnoreGlobalStudioShortcut(e)) {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      (e.target as HTMLElement | null)?.isContentEditable
+    ) {
       return;
     }
 
@@ -6046,36 +6072,6 @@ export default function App() {
     }
   };
 
-  if (routeNotFound) {
-    return (
-      <div
-        dir={isFa ? 'rtl' : 'ltr'}
-        data-testid="studio-route-not-found"
-        role="alert"
-        className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[var(--avp-bg)] text-[var(--avp-text)] p-6 text-center"
-      >
-        <h1 className="text-xl font-bold">{isFa ? 'صفحه پیدا نشد' : 'Page not found'}</h1>
-        <p className="text-sm text-[var(--avp-text-secondary)] max-w-md">
-          {isFa
-            ? 'مسیر واردشده معتبر نیست. می‌توانید به فهرست پروژه‌ها بازگردید.'
-            : 'That path is not a valid Studio route. You can return to the projects hub.'}
-        </p>
-        <button
-          type="button"
-          data-testid="studio-route-not-found-home"
-          className="avp-btn avp-btn-primary"
-          onClick={() => {
-            setRouteNotFound(false);
-            setAppView('projects');
-            navigateRoute({ appView: 'projects' }, { replace: true });
-          }}
-        >
-          {isFa ? 'بازگشت به پروژه‌ها' : 'Back to projects'}
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div
       dir={isFa ? 'rtl' : 'ltr'}
@@ -6231,8 +6227,6 @@ export default function App() {
                 sideDockTab={sideDockTab}
                 onStartSplitSashDrag={handleStartSplitSashDrag}
                 onResetTrackHeight={() => setTrackHeightPx(82)}
-                trackHeightPx={trackHeightPx}
-                onTrackHeightChange={setTrackHeightPx}
                 inspectorProps={{
                   recommendations,
                   selectedRecId,

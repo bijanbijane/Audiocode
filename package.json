@@ -1,1 +1,81 @@
-{"name":"@avapardaz/audiocode","private":true,"workspaces":["backend"],"version":"0.1.0","description":"Local-first Persian speech recognition and intelligent audio editing","type":"module","engines":{"node":">=22"},"overrides":{"sharp":"0.35.6","undici":"7.30.1","ws":"8.23.0"},"scripts":{"dev":"tsx server.ts","build":"vite build","build:cloudflare":"node scripts/build-cloudflare-assets.mjs","start":"node server.ts","preview":"vite preview","clean":"rm -rf dist server.js","typecheck":"tsc --noEmit","lint":"npm run typecheck","test:vitest":"vitest run","test:quality-gates":"vitest run src/quality-gate/__tests__/full-pipeline.spec.ts","test:unit":"NODE_OPTIONS='--require=./scripts/test-env.cjs' bash -c 'tsx --test --test-concurrency=2 $(find src packages backend -type d \\( -name node_modules -o -name dist -o -name coverage \\) -prune -o -type f -name \"*.test.ts\" ! -path \"src/engine/longFileStress.test.ts\" ! -path \"src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts\" ! -path \"src/intelligence/SandboxHttpAccessGuard.test.ts\" ! -path \"src/platform/SpeechIntelligenceSandboxHttp.integration.test.ts\" ! -path \"src/platform/__tests__/PlatformControlPlaneGateway.test.ts\" ! -path \"src/platform/__tests__/PlatformControlPlaneHttpRouter.test.ts\" ! -path \"src/platform/__tests__/PlatformWebhookSecurity.test.ts\" -print | sort)'","test":"npm run test:vitest && npm run test:unit","test:stress":"tsx --test --test-concurrency=1 src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts src/engine/longFileStress.test.ts","test:e2e":"playwright test","test:e2e:report":"playwright show-report test-results/playwright-report","test:inventory":"node scripts/generate-test-inventory.mjs","verify:foundation":"npm run lint && npx vitest run && npm run test:unit && npm run build","dev:api":"tsx scripts/start-api.ts","dev:web":"vite --mode separate --host 0.0.0.0 --port 5173 --strictPort","preview:web":"vite preview --mode separate --host 0.0.0.0 --port 4173 --strictPort","test:separation":"tsx --test src/platform/PlatformApiClient.test.ts src/platform/PlatformAuthSession.test.ts src/platform/PlatformApiCompatibilityProxy.test.ts src/platform/LocalExpressLoopbackContract.test.ts backend/src/SeparatedRuntimeRoutingContract.test.ts backend/src/PlatformBackendServices.test.ts","dev:platform-api":"npm run --prefix backend dev","audit:runtime-deps":"node scripts/audit-runtime-dependencies.mjs","audit:legacy-updater-reachability":"node scripts/audit-legacy-updater-reachability.mjs","test:audit:legacy-updater-reachability":"node --test scripts/audit-legacy-updater-reachability.spec.mjs","audit:express-routes":"node scripts/audit-express-route-ownership.mjs","benchmark:shahab:fleurs":"tsx scripts/benchmark-shahab-fleurs.ts","test:aud12":"tsx --test src/infra/__tests__/Aud12Remediation.test.ts src/hamta/HamtaAuthMatrix.test.ts","test:hamta-auth-matrix":"tsx --test src/hamta/HamtaAuthMatrix.test.ts","test:hamta-ci":"tsx --test src/hamta/HamtaAuthMatrix.test.ts src/hamta/HamtaWorkspaceRegistry.test.ts","ci:observability":"node scripts/ci-observability-gate.mjs","ci:inventory":"node scripts/enforce-test-inventory.mjs","ci:alignment-gate":"node scripts/alignment-release-gate.mjs","ci:vertical-slice-gate":"node scripts/vertical-slice-gate.mjs","ci:release-sign-dry-run":"AUDIOCODE_RELEASE_DRY_RUN=1 node scripts/release-sign-gate.mjs dry-run","test:coverage":"node scripts/run-coverage-gate.mjs"},"dependencies":{"@fontsource/jetbrains-mono":"^5.3.0","@fontsource/vazirmatn":"^5.3.0","@google/genai":"^2.4.0","@tailwindcss/vite":"^4.3.3","@vitejs/plugin-react":"^6.1.1","dotenv":"^17.2.3","express":"^4.21.2","lucide-react":"^0.546.0","motion":"^12.23.24","onnxruntime-web":"^1.31.1","react":"^19.0.1","react-dom":"^19.0.1","vite":"^8.3.0"},"devDependencies":{"@playwright/test":"^1.65.1","@types/express":"^4.17.21","@types/node":"^22.14.0","@types/react":"^19.3.0","@types/react-dom":"^19.3.0","@vitest/coverage-v8":"^5.1.2","autoprefixer":"^10.4.21","esbuild":"^0.28.2","ffmpeg-static":"5.3.0","ffprobe-static":"3.1.0","sharp":"0.35.6","tailwindcss":"^4.3.3","tsx":"^4.21.0","typescript":"6.0.3","undici":"7.30.1","vitest":"^5.1.0"}}
+{
+  "name": "@avapardaz/audiocode",
+  "private": true,
+  "workspaces": [
+    "backend"
+  ],
+  "version": "0.1.0",
+  "description": "Local-first Persian speech recognition and intelligent audio editing",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "overrides": {
+    "sharp": "0.35.6",
+    "undici": "7.30.1",
+    "ws": "8.23.0"
+  },
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "vite build",
+    "build:cloudflare": "node scripts/build-cloudflare-assets.mjs",
+    "start": "node server.ts",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "npm run typecheck",
+    "test:vitest": "vitest run",
+    "test:quality-gates": "vitest run src/quality-gate/__tests__/full-pipeline.spec.ts",
+    "test:unit": "NODE_OPTIONS='--require=./scripts/test-env.cjs' bash -c 'tsx --test --test-concurrency=2 $(find src packages backend -type d \\( -name node_modules -o -name dist -o -name coverage \\) -prune -o -type f -name \"*.test.ts\" ! -path \"src/engine/longFileStress.test.ts\" ! -path \"src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts\" ! -path \"src/intelligence/SandboxHttpAccessGuard.test.ts\" ! -path \"src/platform/SpeechIntelligenceSandboxHttp.integration.test.ts\" ! -path \"src/platform/__tests__/PlatformControlPlaneGateway.test.ts\" ! -path \"src/platform/__tests__/PlatformControlPlaneHttpRouter.test.ts\" ! -path \"src/platform/__tests__/PlatformWebhookSecurity.test.ts\" -print | sort)'",
+    "test": "npm run test:vitest && npm run test:unit",
+    "test:stress": "tsx --test --test-concurrency=1 src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts src/engine/longFileStress.test.ts",
+    "test:e2e": "playwright test",
+    "test:e2e:report": "playwright show-report test-results/playwright-report",
+    "test:inventory": "node scripts/generate-test-inventory.mjs",
+    "verify:foundation": "npm run lint && npx vitest run && npm run test:unit && npm run build",
+    "dev:api": "tsx scripts/start-api.ts",
+    "dev:web": "vite --mode separate --host 127.0.0.1 --port 5173 --strictPort",
+    "preview:web": "vite preview --mode separate --host 127.0.0.1 --port 4173 --strictPort",
+    "test:separation": "tsx --test src/platform/PlatformApiClient.test.ts src/platform/PlatformAuthSession.test.ts src/platform/PlatformApiCompatibilityProxy.test.ts src/platform/LocalExpressLoopbackContract.test.ts backend/src/SeparatedRuntimeRoutingContract.test.ts backend/src/PlatformBackendServices.test.ts",
+    "dev:platform-api": "npm run --prefix backend dev",
+    "audit:runtime-deps": "node scripts/audit-runtime-dependencies.mjs",
+    "audit:legacy-updater-reachability": "node scripts/audit-legacy-updater-reachability.mjs",
+    "test:audit:legacy-updater-reachability": "node --test scripts/audit-legacy-updater-reachability.spec.mjs",
+    "audit:express-routes": "node scripts/audit-express-route-ownership.mjs",
+    "benchmark:shahab:fleurs": "tsx scripts/benchmark-shahab-fleurs.ts",
+    "check:capability-matrix": "node scripts/check-browser-capability-matrix.mjs",
+    "test:aud08": "tsx --test src/runtime/AppPortContract.test.ts src/runtime/OwnedServiceWorker.test.ts src/runtime/OrtOfflinePackage.test.ts src/audio/StudioAudioSource.test.ts src/App.resolveTrackAsset.aud08.test.ts src/ui/bootstrap/StudioBootstrapState.test.ts src/lifecycle/BrowserModelProviderPrerequisite.test.ts src/lifecycle/BrowserPersianModelInstaller.pathB.aud08.test.ts src/host-bridge/companion/EmbeddedShutdownDrain.aud08.test.ts src/sw/OfflineFirstServiceWorker.test.ts && node scripts/check-browser-capability-matrix.mjs"
+  },
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/vazirmatn": "^5.3.0",
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "onnxruntime-web": "^1.31.1",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.28.2",
+    "ffmpeg-static": "5.3.0",
+    "ffprobe-static": "3.1.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "6.0.3",
+    "vitest": "^5.1.0",
+    "sharp": "0.35.6",
+    "undici": "7.30.1"
+  }
+}

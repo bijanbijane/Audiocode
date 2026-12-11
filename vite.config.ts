@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import {gzipSync} from 'node:zlib';
 import {defineConfig} from 'vite';
+import {DEFAULT_APP_PORT, resolveAppPort, resolveViteBindHost} from './src/runtime/AppPortContract';
 
 function collectDistAssets(baseDir: string, currentDir: string): Array<{path: string; bytes: number; sha256: string}> {
   const results: Array<{path: string; bytes: number; sha256: string}> = [];
@@ -57,14 +58,19 @@ export default defineConfig(({mode}) => {
   // Keep this disabled in the legacy embedded-Vite mode to prevent proxy loops.
   const cloudflareStaticAssetsBuild = process.env.AUDIOCODE_CLOUDFLARE_STATIC_ASSETS === 'true';
   let resolvedBuildOutDir = path.resolve(__dirname, cloudflareStaticAssetsBuild ? 'dist-cloudflare' : 'dist');
+  // AC-08-001/002: APP_PORT + loopback-by-default bind (LAN only via AVAPARDAZ_ALLOW_LAN_BIND).
+  const appNetwork = resolveViteBindHost(process.env);
+  const appPort = resolveAppPort(process.env);
+  const apiProxyTarget =
+    process.env.API_PROXY_TARGET ?? `http://127.0.0.1:${appPort || DEFAULT_APP_PORT}`;
   const apiProxy = mode === 'separate'
     ? {
         '/api': {
-          target: process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:3000',
+          target: apiProxyTarget,
           changeOrigin: false,
         },
         '/v1': {
-          target: process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:3000',
+          target: apiProxyTarget,
           changeOrigin: false,
         },
         // The Fastify/PostgreSQL platform API gets a dedicated prefix.
@@ -246,12 +252,18 @@ export default defineConfig(({mode}) => {
       },
     },
     server: {
-      host: '0.0.0.0',
-      port: 3000,
-      allowedHosts: true as const,
+      host: appNetwork.bindHost,
+      port: appPort,
+      // AC-08-002: explicit allowlist — never allowedHosts: true.
+      allowedHosts: [...appNetwork.allowedHosts],
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
+      hmr:
+        process.env.DISABLE_HMR !== 'true'
+          ? {
+              host: appNetwork.bindMode === 'loopback' ? '127.0.0.1' : undefined,
+            }
+          : false,
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       ...(apiProxy ? {proxy: apiProxy} : {}),
@@ -261,9 +273,10 @@ export default defineConfig(({mode}) => {
       },
     },
     preview: {
-      host: '0.0.0.0',
-      port: 4173,
+      host: appNetwork.bindHost,
+      port: Number(process.env.VITE_PREVIEW_PORT || 4173),
       strictPort: true,
+      allowedHosts: [...appNetwork.allowedHosts],
       ...(apiProxy ? {proxy: apiProxy} : {}),
     },
     worker: {

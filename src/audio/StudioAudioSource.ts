@@ -1,5 +1,5 @@
 /**
- * AC-07-003: bounded AudioSource for Studio ASR — long files must not keep full PCM resident.
+ * AC-08-003: bounded AudioSource for Studio ASR — long files must not keep full PCM resident.
  */
 
 export const SHORT_CLIP_MAX_SAMPLES = 16_000 * 60; // 60s @ 16k mono float samples

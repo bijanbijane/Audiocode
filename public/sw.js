@@ -1,5 +1,6 @@
 // Avapardaz Offline-First Service Worker (classic script — no ES module export syntax)
 var APP_SHELL_CACHE_VERSION = "paudio-shell-v1.3.2";
+var ORT_OFFLINE_CACHE_VERSION = "avapardaz-ort-v1.31.1";
 var APP_SHELL_CRITICAL_ASSETS = [
   "/",
   "/index.html",
@@ -20,9 +21,16 @@ var APP_SHELL_CRITICAL_ASSETS = [
   "/fonts/jetbrains-mono-latin-700-normal.woff2"
 ];
 
+function isOrtOfflineAssetPath(pathname) {
+  return pathname === "/ort" || pathname.indexOf("/ort/") === 0;
+}
+
 function shouldBypassShellInterception(url, origin, requestHeaders) {
+  // AC-08-006: /ort/ is handled by dedicated offline package cache — do not bypass.
+  if (isOrtOfflineAssetPath(url.pathname)) {
+    return false;
+  }
   if (
-    url.pathname.startsWith("/ort/") ||
     url.pathname.startsWith("/models/") ||
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/v1/") ||
@@ -114,6 +122,35 @@ function registerOfflineFirstServiceWorkerListeners(scope) {
     var request = event.request;
     if (request.method !== "GET") return;
     var url = new URL(request.url);
+    if (isOrtOfflineAssetPath(url.pathname)) {
+      event.respondWith(
+        (async function () {
+          var ortCache = await scope.caches.open(ORT_OFFLINE_CACHE_VERSION);
+          var cachedOrt = await ortCache.match(request);
+          if (cachedOrt) {
+            return enforceCrossOriginIsolationHeaders(cachedOrt);
+          }
+          try {
+            var ortNetwork = await fetch(request);
+            if (ortNetwork.ok && ortNetwork.status !== 206) {
+              try {
+                await ortCache.put(request, ortNetwork.clone());
+              } catch (_q) {}
+            }
+            return enforceCrossOriginIsolationHeaders(ortNetwork);
+          } catch (_offlineOrt) {
+            return enforceCrossOriginIsolationHeaders(
+              new Response("ORT_ASSET_MISSING: offline ORT package incomplete.", {
+                status: 503,
+                statusText: "Service Unavailable",
+                headers: { "X-Avapardaz-Error": "ORT_ASSET_MISSING" }
+              })
+            );
+          }
+        })()
+      );
+      return;
+    }
     if (shouldBypassShellInterception(url, scope.location.origin, request.headers)) {
       return;
     }

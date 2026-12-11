@@ -6,7 +6,7 @@ import {
   openStudioAudioSourceForAsr,
 } from './StudioAudioSource';
 
-test('AC-07-003: long-form peak retained buffer tracks window not full duration', async () => {
+test('AC-08-003: long-form peak retained buffer tracks window not full duration', async () => {
   const totalSamples = SHORT_CLIP_MAX_SAMPLES * 3;
   const windowSize = 16_000; // 1s
   let fetches = 0;
@@ -29,7 +29,7 @@ test('AC-07-003: long-form peak retained buffer tracks window not full duration'
   source.dispose();
 });
 
-test('AC-07-003: short clip may stay resident under ceiling', async () => {
+test('AC-08-003: short clip may stay resident under ceiling', async () => {
   const pcm = new Float32Array(1000);
   const source = await openStudioAudioSourceForAsr({
     totalSamples: pcm.length,
@@ -40,7 +40,7 @@ test('AC-07-003: short clip may stay resident under ceiling', async () => {
   assert.equal(source.tryGetResidentPcm()?.length, 1000);
 });
 
-test('AC-07-003: over-ceiling without remote reader fails closed', async () => {
+test('AC-08-003: over-ceiling without remote reader fails closed', async () => {
   await assert.rejects(
     openStudioAudioSourceForAsr({
       totalSamples: SHORT_CLIP_MAX_SAMPLES + 1,

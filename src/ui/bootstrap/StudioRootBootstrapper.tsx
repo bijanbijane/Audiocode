@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useReducer, useState } from 'react';
 import {
   DeviceTier,
   ResilientAiRuntimeManager,
@@ -8,8 +8,13 @@ import {
   HardwareBenchmarkProfiler,
 } from '../../runtime/HardwareBenchmarkProfiler';
 import { CrashRecoveryAndSessionLock } from '../../runtime/CrashRecoveryAndSessionLock';
-
-export type BootstrapPhase = 'booting' | 'ready' | 'degraded' | 'failed';
+import { unregisterOwnedServiceWorkers } from '../../runtime/OwnedServiceWorker';
+import {
+  areProtectedActionsEnabled,
+  createInitialBootstrapSnapshot,
+  reduceBootstrapState,
+  StudioBootstrapSnapshot,
+} from './StudioBootstrapState';
 
 export interface BootstrapDiagnosticSummary {
   readonly crossOriginIsolated: boolean;
@@ -34,215 +39,147 @@ export function resolveEffectiveDeviceTier(
   return detectedTier;
 }
 
-export interface BootstrapEnvironmentResult {
-  readonly phase: Exclude<BootstrapPhase, 'booting'>;
-  readonly message?: string;
-  readonly opfsPersisted: boolean;
-  readonly recoveryInspected: boolean;
-  readonly calibrated: boolean;
-}
-
-/**
- * AC-05-005: cancellable bootstrap with explicit ready/degraded/failed outcomes.
- */
-export async function runStudioBootstrapEnvironment(params: {
-  readonly signal: AbortSignal;
-  readonly storagePersist?: () => Promise<boolean>;
-  readonly inspectRecovery?: () => Promise<unknown>;
-  readonly detectCapability?: () => Promise<{ tier: DeviceTier; recommendedBackend: string }>;
-  readonly calibrate?: (tier: DeviceTier, backend: string) => Promise<unknown>;
-}): Promise<BootstrapEnvironmentResult> {
-  if (params.signal.aborted) {
-    return {
-      phase: 'failed',
-      message: 'BOOTSTRAP_ABORTED',
-      opfsPersisted: false,
-      recoveryInspected: false,
-      calibrated: false,
-    };
-  }
-
-  let opfsPersisted = false;
-  let recoveryInspected = false;
-  let calibrated = false;
-  const warnings: string[] = [];
-
-  try {
-    if (params.storagePersist) {
-      try {
-        opfsPersisted = await params.storagePersist();
-      } catch {
-        warnings.push('STORAGE_PERSIST_DENIED');
-      }
-    } else if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
-      try {
-        opfsPersisted = await navigator.storage.persist();
-      } catch {
-        warnings.push('STORAGE_PERSIST_DENIED');
-      }
-    }
-    if (params.signal.aborted) throw new Error('BOOTSTRAP_ABORTED');
-
-    if (params.inspectRecovery) {
-      await params.inspectRecovery();
-      recoveryInspected = true;
-    } else {
-      const crashLock = new CrashRecoveryAndSessionLock();
-      await crashLock.inspectCrashRecovery('proj_persian_studio_default');
-      recoveryInspected = true;
-    }
-    if (params.signal.aborted) throw new Error('BOOTSTRAP_ABORTED');
-
-    try {
-      if (params.detectCapability && params.calibrate) {
-        const cap = await params.detectCapability();
-        if (params.signal.aborted) throw new Error('BOOTSTRAP_ABORTED');
-        await params.calibrate(cap.tier, cap.recommendedBackend);
-        calibrated = true;
-      } else {
-        const runtimeMgr = new ResilientAiRuntimeManager();
-        const cap = await runtimeMgr.detectCapabilityTier();
-        if (params.signal.aborted) throw new Error('BOOTSTRAP_ABORTED');
-        await HardwareBenchmarkProfiler.runEmpiricalCalibration(
-          cap.tier,
-          cap.recommendedBackend,
-        );
-        calibrated = true;
-      }
-    } catch (err) {
-      if (params.signal.aborted || String(err).includes('BOOTSTRAP_ABORTED')) throw err;
-      warnings.push('CALIBRATION_REJECTED');
-    }
-
-    if (params.signal.aborted) throw new Error('BOOTSTRAP_ABORTED');
-
-    if (warnings.length > 0) {
-      return {
-        phase: 'degraded',
-        message: warnings.join(','),
-        opfsPersisted,
-        recoveryInspected,
-        calibrated,
-      };
-    }
-    return {
-      phase: 'ready',
-      opfsPersisted,
-      recoveryInspected,
-      calibrated,
-    };
-  } catch (err) {
-    if (params.signal.aborted || String(err).includes('BOOTSTRAP_ABORTED')) {
-      return {
-        phase: 'failed',
-        message: 'BOOTSTRAP_ABORTED',
-        opfsPersisted,
-        recoveryInspected,
-        calibrated,
-      };
-    }
-    return {
-      phase: 'failed',
-      message: err instanceof Error ? err.message : String(err),
-      opfsPersisted,
-      recoveryInspected,
-      calibrated,
-    };
-  }
-}
-
 interface StudioRootBootstrapperProps {
+  /** Primary full-featured desktop/responsive studio view (defaults to root App workspace). */
   desktopStudioElement?: React.ReactElement;
+  /** Optional hook for tests / parent gates on readiness. */
+  onBootstrapChange?: (snapshot: StudioBootstrapSnapshot) => void;
 }
 
 /**
- * Adaptive Studio Root Bootstrapper (AC-05-005 state machine).
+ * Adaptive Studio Root Bootstrapper
+ * AC-08-007: state machine BOOTING|READY|DEGRADED|FAILED; protected actions gated.
+ * AC-08-011: DEV unregisters only AudioCode-owned Service Workers.
  */
 export const StudioRootBootstrapper: React.FC<StudioRootBootstrapperProps> = ({
   desktopStudioElement,
+  onBootstrapChange,
 }) => {
-  const [phase, setPhase] = useState<BootstrapPhase>('booting');
-  const [message, setMessage] = useState<string | null>(null);
-  const [studioUnlocked, setStudioUnlocked] = useState(false);
+  const [snapshot, dispatch] = useReducer(
+    reduceBootstrapState,
+    undefined,
+    createInitialBootstrapSnapshot,
+  );
+  const [diagnostics, setDiagnostics] = useState<BootstrapDiagnosticSummary | null>(null);
 
   useEffect(() => {
-    const controller = new AbortController();
+    onBootstrapChange?.(snapshot);
+  }, [snapshot, onBootstrapChange]);
+
+  useEffect(() => {
     let cancelled = false;
 
-    if ('serviceWorker' in navigator) {
-      if (import.meta.env.DEV) {
-        navigator.serviceWorker
-          .getRegistrations()
-          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-          .catch(() => {});
+    async function bootstrapEnvironment() {
+      dispatch({ type: 'START' });
+
+      if ('serviceWorker' in navigator) {
+        if (import.meta.env.DEV) {
+          // AC-08-011: never origin-wide unregister-all.
+          try {
+            await unregisterOwnedServiceWorkers(() => navigator.serviceWorker.getRegistrations());
+          } catch {
+            /* ignore */
+          }
+        } else {
+          navigator.serviceWorker.register('/sw.js').catch(() => {});
+        }
+      }
+
+      let persistOk = false;
+      if (navigator.storage && navigator.storage.persist) {
+        try {
+          persistOk = await navigator.storage.persist();
+        } catch {
+          persistOk = false;
+        }
       } else {
-        navigator.serviceWorker.register('/sw.js').catch(() => {});
+        // Environments without persist API: treat as non-blocking degraded persist skip.
+        persistOk = true;
+      }
+      if (cancelled) return;
+      dispatch({ type: 'PERSIST', ok: persistOk });
+
+      try {
+        const crashLock = new CrashRecoveryAndSessionLock();
+        await crashLock.inspectCrashRecovery('proj_persian_studio_default');
+        if (cancelled) return;
+        dispatch({ type: 'RECOVERY', ok: true });
+      } catch (err) {
+        if (cancelled) return;
+        dispatch({
+          type: 'RECOVERY',
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+
+      try {
+        const runtimeMgr = new ResilientAiRuntimeManager();
+        const cap = await runtimeMgr.detectCapabilityTier();
+        const profile = await HardwareBenchmarkProfiler.runEmpiricalCalibration(
+          cap.tier,
+          cap.recommendedBackend,
+        );
+        if (cancelled) return;
+        setDiagnostics({
+          crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
+          opfsPersisted: persistOk,
+          dirtyRecoveryDetected: false,
+          hardwareProfile: profile,
+          resolvedTier: resolveEffectiveDeviceTier(
+            cap.tier,
+            typeof window !== 'undefined' ? window.location.search : '',
+          ),
+          maxSafeRamMb: profile.maxSafeFileDurationMinutes * 4,
+        });
+        dispatch({ type: 'CALIBRATION', ok: true });
+      } catch (err) {
+        if (cancelled) return;
+        dispatch({
+          type: 'CALIBRATION',
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
-    void runStudioBootstrapEnvironment({ signal: controller.signal }).then((result) => {
-      if (cancelled || controller.signal.aborted) return;
-      setPhase(result.phase);
-      setMessage(result.message ?? null);
-      if (result.phase === 'ready' || result.phase === 'degraded') {
-        setStudioUnlocked(true);
-      }
-    });
-
+    void bootstrapEnvironment();
     return () => {
       cancelled = true;
-      controller.abort();
     };
   }, []);
 
-  if (phase === 'failed') {
+  const protectedReady = areProtectedActionsEnabled(snapshot);
+
+  if (snapshot.phase === 'BOOTING') {
     return (
-      <div
-        role="alert"
-        data-testid="studio-bootstrap-failed"
-        className="min-h-screen flex items-center justify-center p-6 text-center"
-      >
-        <div className="max-w-md space-y-2">
-          <h1 className="text-lg font-bold">راه‌اندازی استودیو ناموفق بود</h1>
-          <p className="text-sm opacity-80">{message ?? 'BOOTSTRAP_FAILED'}</p>
-          <button
-            type="button"
-            className="avp-btn avp-btn-primary"
-            onClick={() => window.location.reload()}
-          >
-            تلاش دوباره
-          </button>
-        </div>
+      <div data-testid="studio-bootstrap-booting" role="status" aria-live="polite">
+        در حال آماده‌سازی محیط محلی استودیو…
       </div>
     );
   }
 
-  if (!studioUnlocked) {
+  if (snapshot.phase === 'FAILED') {
     return (
-      <div
-        role="status"
-        aria-live="polite"
-        data-testid="studio-bootstrap-booting"
-        className="min-h-screen flex items-center justify-center text-sm"
-      >
-        در حال آماده‌سازی محیط استودیو…
+      <div data-testid="studio-bootstrap-failed" role="alert">
+        راه‌اندازی استودیو ناموفق بود: {snapshot.errorMessage ?? snapshot.errorCode}
       </div>
     );
+  }
+
+  if (!desktopStudioElement) {
+    return null;
   }
 
   return (
-    <>
-      {phase === 'degraded' && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="studio-bootstrap-degraded"
-          className="sr-only"
-        >
-          {message ?? 'BOOTSTRAP_DEGRADED'}
-        </div>
-      )}
-      {desktopStudioElement ?? null}
-    </>
+    <div
+      data-testid="studio-bootstrap-ready"
+      data-bootstrap-phase={snapshot.phase}
+      data-protected-actions={protectedReady ? 'enabled' : 'disabled'}
+      data-calibration={diagnostics ? 'ok' : 'degraded'}
+    >
+      {desktopStudioElement}
+    </div>
   );
 };

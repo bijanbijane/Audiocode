@@ -74,17 +74,27 @@ export interface SwGlobalScopeLike {
   addEventListener(type: 'message', listener: (event: SwMessageEventLike) => void): void;
 }
 
+/** AC-08-006: ORT assets use a dedicated integrity-backed offline cache — not shell bypass. */
+export const ORT_OFFLINE_CACHE_VERSION = 'avapardaz-ort-v1.31.1';
+
+export function isOrtOfflineAssetPath(pathname: string): boolean {
+  return pathname === '/ort' || pathname.startsWith('/ort/');
+}
+
 /**
  * Model chunks (/models/), API endpoints (/api/, /v1/), and private audio downloads
  * must never be intercepted or served from static app shell cache.
+ * Note: /ort/ is intentionally NOT bypassed (AC-08-006) — handled by ORT offline package cache.
  */
 export function shouldBypassShellInterception(
   url: URL,
   origin?: string,
   requestHeaders?: Headers,
 ): boolean {
+  if (isOrtOfflineAssetPath(url.pathname)) {
+    return false;
+  }
   if (
-    url.pathname.startsWith('/ort/') ||
     url.pathname.startsWith('/models/') ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/v1/') ||
@@ -204,6 +214,39 @@ export function registerOfflineFirstServiceWorkerListeners(scope: SwGlobalScopeL
     if (request.method !== 'GET') return;
 
     const url = new URL(request.url);
+    // AC-08-006: dedicated ORT offline package cache (version-pinned).
+    if (isOrtOfflineAssetPath(url.pathname)) {
+      event.respondWith(
+        (async () => {
+          const ortCache = await scope.caches.open(ORT_OFFLINE_CACHE_VERSION);
+          const cached = await ortCache.match(request);
+          if (cached) {
+            return enforceCrossOriginIsolationHeaders(cached);
+          }
+          try {
+            const networkResponse = await fetch(request);
+            if (networkResponse.ok && networkResponse.status !== 206) {
+              try {
+                await ortCache.put(request, networkResponse.clone());
+              } catch {
+                /* quota */
+              }
+            }
+            return enforceCrossOriginIsolationHeaders(networkResponse);
+          } catch {
+            return enforceCrossOriginIsolationHeaders(
+              new Response('ORT_ASSET_MISSING: offline ORT package incomplete.', {
+                status: 503,
+                statusText: 'Service Unavailable',
+                headers: { 'X-Avapardaz-Error': 'ORT_ASSET_MISSING' },
+              }),
+            );
+          }
+        })(),
+      );
+      return;
+    }
+
     if (shouldBypassShellInterception(url, scope.location.origin, request.headers)) {
       return;
     }
