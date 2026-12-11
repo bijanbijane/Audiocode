@@ -26,11 +26,17 @@ describe('AccessibleAudioStudioNavigator (Sections 50 & 51)', () => {
     ]);
 
     const nav = new AccessibleAudioStudioNavigator();
+    const step0 = nav.navigateTokensByStep(tokens, 1, 48000);
+    assert.ok(step0);
+    assert.equal(step0.politeness, 'polite');
+    assert.ok(step0.messageFa.includes('سلام'));
+    assert.equal(nav.getCurrentTokenCursor(), 0);
+
     const step1 = nav.navigateTokensByStep(tokens, 1, 48000);
     assert.ok(step1);
-    assert.equal(step1.politeness, 'polite');
     assert.ok(step1.messageFa.includes('شنوندگان'));
     assert.ok(step1.messageFa.includes('۹۲') || step1.messageFa.includes('92'));
+    assert.ok(step1.messageFa.includes('از') && step1.messageFa.includes('تا'));
     assert.equal(step1.acousticScrubGrainRange.startSample, 48000);
     assert.equal(step1.acousticScrubGrainRange.frameCount, Math.floor(48000 * 0.06));
   });

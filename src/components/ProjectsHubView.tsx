@@ -35,6 +35,11 @@ import { HeaderAccountControl } from './HeaderAccountControl';
 import { OfflineIndicator, PWAInstallButton } from '../ui/pwa/PWAInstallControls';
 import { formatNumberForLocale, toPersianDigits } from '../utils/formatters';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
+import { shouldAnnounceStatusOnce } from '../ui/accessibility/announceStatusOnce';
+import {
+  buildHubTranscribeStepDesc,
+  buildHubWelcomeBody,
+} from '../product/HonestOnboardingCopy';
 
 interface ProjectsHubViewProps {
   locale: 'fa' | 'en';
@@ -151,12 +156,21 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isEmptyDropDragging, setIsEmptyDropDragging] = useState(false);
+  const [announcedHubError, setAnnouncedHubError] = useState<string | null>(null);
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
   const [previewModeNote, setPreviewModeNote] = useState<Record<string, 'audio' | 'pattern'>>({});
   const previewTimerRef = useRef<number | null>(null);
   const previewAudioCtxRef = useRef<AudioContext | null>(null);
   const previewSourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const previewRequestSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (shouldAnnounceStatusOnce(announcedHubError, errorMessage)) {
+      setAnnouncedHubError(errorMessage);
+    } else if (!errorMessage && announcedHubError) {
+      setAnnouncedHubError(null);
+    }
+  }, [errorMessage, announcedHubError]);
 
   const stopPreviewAudio = () => {
     previewRequestSeqRef.current += 1;
@@ -520,10 +534,13 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
           </div>
         )}
 
-        {/* Error state */}
+        {/* Error state — AC-04-007: announce once via alert live region */}
         {!isLoading && errorMessage && (
           <div
             data-testid="projects-error-state"
+            role="alert"
+            aria-live="assertive"
+            aria-atomic="true"
             className="p-6 rounded-2xl border border-[var(--avp-error)]/40 bg-[var(--avp-surface)] text-center space-y-3"
           >
             <AlertCircle className="w-8 h-8 text-[var(--avp-error)] mx-auto" aria-hidden="true" />
@@ -535,6 +552,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
             </p>
             <button
               type="button"
+              data-testid="projects-error-retry"
               onClick={onRetryLoad}
               className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[36px] px-4"
             >
@@ -578,9 +596,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                   : 'Welcome to Avapardaz Speech Editing Studio'}
               </h1>
               <p className="text-sm text-[var(--avp-text-secondary)] leading-relaxed">
-                {isFa
-                  ? 'فایل صوتی گفتار یا پادکست خود را به اینجا بکشید و رها کنید یا از دکمه زیر انتخاب نمایید تا متن زمان‌بندی‌شده استخراج و تپق‌ها با یک کلیک اصلاح شوند.'
-                  : 'Drag and drop your Persian speech or podcast audio file anywhere in this box, or choose a file below to extract a timed transcript.'}
+                {buildHubWelcomeBody(isFa)}
               </p>
               <p className="text-xs font-medium text-[var(--avp-accent-text)]">
                 {isEmptyDropDragging
@@ -634,16 +650,14 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                 {
                   num: isFa ? '۲' : '2',
                   title: isFa ? 'تبدیل گفتار به متن' : 'Transcribe Speech',
-                  desc: isFa
-                    ? 'استخراج کلمات زمان‌بندی‌شده فارسی'
-                    : 'Word-level timed Persian transcript',
+                  desc: buildHubTranscribeStepDesc(isFa),
                 },
                 {
                   num: isFa ? '۳' : '3',
                   title: isFa ? 'پیشنهادهای هوشمند تدوین' : 'Smart Edit Suggestions',
                   desc: isFa
-                    ? 'حذف مکث‌های طولانی، تپق‌ها و تکرارها'
-                    : 'Clean long pauses, fillers & repeats',
+                    ? 'پیشنهاد حذف مکث/تپق پس از بازبینی و تأیید شما'
+                    : 'Pause/filler suggestions after your review and approval',
                 },
                 {
                   num: isFa ? '۴' : '4',
@@ -693,10 +707,15 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               {/* Search, Status Filter, Sort & Grid/Table View Mode Switcher */}
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative flex-1 sm:flex-initial sm:w-64">
+                  <label htmlFor="projects-hub-search" className="sr-only">
+                    {isFa ? 'جستجوی پروژه‌ها' : 'Search projects'}
+                  </label>
                   <Search className="w-3.5 h-3.5 text-[var(--avp-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" aria-hidden="true" />
                   <input
+                    id="projects-hub-search"
                     type="search"
                     data-testid="projects-search-input"
+                    aria-label={isFa ? 'جستجوی پروژه‌ها' : 'Search projects'}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder={

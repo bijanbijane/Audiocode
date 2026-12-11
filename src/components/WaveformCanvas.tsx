@@ -1218,7 +1218,9 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   const handleCanvasKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     const step = e.shiftKey ? 0.5 : 0.25;
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      // AC-04-001: single source of truth — block App global seek double-dispatch.
       e.preventDefault();
+      e.stopPropagation();
       const dir = e.key === 'ArrowRight' ? 1 : -1;
       const nextSec = Math.max(0, Math.min(viewport.safeTotalSec, playheadSec + dir * step));
       if (e.shiftKey) {
@@ -1237,10 +1239,12 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
       onSeekSec(nextSec);
     } else if (e.key === 'Home') {
       e.preventDefault();
+      e.stopPropagation();
       setManualViewStartSec(0);
       seekFromCanvas(0);
     } else if (e.key === 'End') {
       e.preventDefault();
+      e.stopPropagation();
       setManualViewStartSec(viewport.maxViewStartSec);
       seekFromCanvas(viewport.safeTotalSec);
     } else if (e.key === '+' || e.key === '=') {

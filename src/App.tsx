@@ -43,6 +43,7 @@ import {
 import { isLabModeEnabled } from './utils/labMode';
 import { buildStudioRouteUrl, parseStudioRoute } from './utils/studioRouter';
 import { matchesShortcutBinding } from './utils/shortcuts';
+import { shouldIgnoreGlobalStudioShortcut } from './utils/isShortcutExcludedTarget';
 import { usePWAInstall } from './ui/pwa/PWAInstallControls';
 import {
   GlobalSettingsV1,
@@ -5832,13 +5833,8 @@ export default function App() {
 
   // Audition DAW Keyboard Shortcuts — single stable window listener wired dynamically to GlobalSettings.shortcuts
   keydownHandlerRef.current = (e: KeyboardEvent) => {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (
-      tag === 'INPUT' ||
-      tag === 'TEXTAREA' ||
-      tag === 'SELECT' ||
-      (e.target as HTMLElement | null)?.isContentEditable
-    ) {
+    // AC-04-001: honor preventDefault from Canvas/widgets and skip interactive targets.
+    if (shouldIgnoreGlobalStudioShortcut(e)) {
       return;
     }
 
@@ -6189,6 +6185,8 @@ export default function App() {
                 sideDockTab={sideDockTab}
                 onStartSplitSashDrag={handleStartSplitSashDrag}
                 onResetTrackHeight={() => setTrackHeightPx(82)}
+                trackHeightPx={trackHeightPx}
+                onTrackHeightChange={setTrackHeightPx}
                 inspectorProps={{
                   recommendations,
                   selectedRecId,
