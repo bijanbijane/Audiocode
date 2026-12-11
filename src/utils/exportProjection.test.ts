@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { FLICKS_PER_SECOND, type PersianWordToken } from '../contracts/v1_2';
 import {
   assessTranscriptTokensForExport,
+  excludeSoftDeletedTokensFromExport,
   extractApprovedCutsFromSnapshot,
   formatShahabFootprintSummary,
   mergeApprovedCutIntervals,
@@ -177,5 +178,20 @@ describe('utils/exportProjection', () => {
     });
     assert.ok(confirmedSrt.includes('سلام'));
     assert.ok(confirmedSrt.includes('موافقم'));
+  });
+
+  it('excludeSoftDeletedTokensFromExport omits marked words but keeps duration', () => {
+    const tokens = [
+      makeToken('t1', 'سلام', 0.5, 1.5),
+      makeToken('t2', 'دنیا', 2.0, 3.0),
+    ];
+    const base = projectTokensAndDurationForApprovedCuts(tokens, 5.0, []);
+    const filtered = excludeSoftDeletedTokensFromExport(base, ['t1']);
+    assert.deepEqual(
+      filtered.tokens.map((t) => t.id),
+      ['t2'],
+    );
+    assert.equal(filtered.durationSec, base.durationSec);
+    assert.equal(filtered.removedWordCount, base.removedWordCount + 1);
   });
 });

@@ -44,6 +44,7 @@ import {
 } from '../utils/formatters';
 import {
   assessTranscriptTokensForExport,
+  excludeSoftDeletedTokensFromExport,
   extractApprovedCutsFromSnapshot,
   isGenuineAcousticWordToken,
   projectTokensAndDurationForApprovedCuts,
@@ -67,6 +68,8 @@ interface RenderExportModalProps {
   tracks?: Track[];
   assets?: Record<string, AudioAsset>;
   tokens?: PersianWordToken[];
+  /** ACTIVE soft-delete token ids — omitted from text/subtitle exports; duration preserved. */
+  softDeletedTokenIds?: readonly string[];
   markers?: AuditionChapterMarker[];
   defaultFormat?: ExportDefaultFormat;
   defaultSampleRate?: SampleRate;
@@ -253,6 +256,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   tracks = [],
   assets = {},
   tokens = [],
+  softDeletedTokenIds = [],
   markers = [],
   defaultFormat = 'WAV_PCM16',
   defaultSampleRate,
@@ -379,10 +383,10 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     [workflowState.edlSnapshot],
   );
 
-  const projectedExport = useMemo(
-    () => projectTokensAndDurationForApprovedCuts(tokens, totalDurationSec, approvedCuts),
-    [tokens, totalDurationSec, approvedCuts],
-  );
+  const projectedExport = useMemo(() => {
+    const base = projectTokensAndDurationForApprovedCuts(tokens, totalDurationSec, approvedCuts);
+    return excludeSoftDeletedTokensFromExport(base, softDeletedTokenIds);
+  }, [tokens, totalDurationSec, approvedCuts, softDeletedTokenIds]);
 
   const exportAssessment = useMemo(
     () => assessTranscriptTokensForExport(projectedExport.tokens, projectedExport.durationSec),

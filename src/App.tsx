@@ -83,7 +83,10 @@ import { WordDeletionService } from './engine/word-deletion/WordDeletionService'
 import type { WordDeletionDecision } from './engine/word-deletion/WordDeletionTypes';
 import type { WordDeletionSnapshot } from './engine/word-deletion/WordDeletionSnapshot';
 import { InteractionModeController } from './engine/word-deletion/InteractionModeController';
-import { buildSoftDeletePlaybackTracks } from './engine/word-deletion/SoftDeletePlaybackTracks';
+import {
+  applySoftDeleteSilenceToPcm,
+  buildSoftDeletePlaybackTracks,
+} from './engine/word-deletion/SoftDeletePlaybackTracks';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -5922,12 +5925,19 @@ export default function App() {
     }
     const { targetTrack: primaryTrack, primaryAssetId, asset: primaryAsset, pcm } = resolved;
     const ctrl = workflowRef.current!;
+    const sampleRate = (project.sampleRate as SampleRate) || 48000;
+    // Ephemeral silenced copy for soft-delete; source PCM / IndexedDB blob stay immutable.
+    const renderPcm = applySoftDeleteSilenceToPcm({
+      pcm,
+      sampleRate,
+      decisions: wordDeletionDecisions,
+    });
 
     if (!ctrl.getState().edlSnapshot) {
       await ctrl.analyzeSpeechEventsAndBuildEdl({
         trackId: primaryTrack.id,
         pcmMono: pcm,
-        sampleRate: (project.sampleRate as SampleRate) || 48000,
+        sampleRate,
         wordTokens: tokens,
       });
     }
@@ -5937,8 +5947,8 @@ export default function App() {
       const source = createPlanarArrayPcmSource({
         sourceAudioId: primaryAssetId,
         sourceAudioHash: primaryAsset.contentHash,
-        sampleRate: (project.sampleRate as SampleRate) || 48000,
-        channels: [pcm],
+        sampleRate,
+        channels: [renderPcm],
       });
       const contract = buildCanonicalRenderContract({
         projectId: activeProjectId,
@@ -5957,7 +5967,7 @@ export default function App() {
     }
 
     await ctrl.startRender({
-      pcmChannels: [pcm],
+      pcmChannels: [renderPcm],
       config,
       resumeCheckpoint: resumeFromCheckpoint ? workflowState.recoverableCheckpoint : null,
       wordDeletionSnapshotId: wordDeletionSnapshotId ?? undefined,
@@ -6809,9 +6819,12 @@ export default function App() {
                 projectTitle: project.projectName,
                 projectSampleRate: (project.sampleRate as SampleRate) || 48000,
                 totalDurationSec,
-                tracks,
+                tracks: softDeletePlaybackTracks,
                 assets: project.assets,
                 tokens,
+                softDeletedTokenIds: wordDeletionDecisions
+                  .filter((decision) => decision.state === 'ACTIVE')
+                  .map((decision) => decision.originalTokenId),
                 markers: auditionMarkers,
                 defaultFormat: globalSettings.exportDefaults.format,
                 defaultSampleRate:

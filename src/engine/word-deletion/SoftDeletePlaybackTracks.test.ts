@@ -5,9 +5,11 @@ import { FLICKS_PER_SECOND } from '../../contracts/timebase.contract';
 import { cloneTracks, computeTimelineDurationFlicks } from '../timeline';
 import { WordDeletionService } from './WordDeletionService';
 import {
+  applySoftDeleteSilenceToPcm,
   buildSoftDeletePlaybackTracks,
   softDeletePlaybackNeedsRewrite,
 } from './SoftDeletePlaybackTracks';
+import { secondsToFlicks } from '../timebase';
 
 const FPS = FLICKS_PER_SECOND;
 
@@ -140,4 +142,46 @@ test('multiple soft-deletes remain non-destructive to persisted tracks', () => {
   assert.equal(JSON.stringify(tracks), persisted);
   const fills = playback[0].clips.filter((clip) => clip.kind === 'room-tone-fill');
   assert.ok(fills.length >= 2);
+});
+
+test('applySoftDeleteSilenceToPcm zeroes deleted ranges without mutating source', () => {
+  const sampleRate = 10;
+  const pcm = new Float32Array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]);
+  const tokens = [token('w1', 't1', 0.2, 0.5)];
+  const service = new WordDeletionService({
+    projectId: 'project-1',
+    sourceAssetId: 'asset-1',
+    sourceAudioHash: 'sha256:source',
+    transcriptRevision: 'tr-1',
+    timelineRevision: 1,
+    nowMs: () => 1_700_000_000_000,
+  });
+  // Force decision sourceRange to match the synthetic 0.2s..0.5s window at 10 Hz.
+  assert.equal(service.deleteTokens({ tokens, tokenIds: ['w1'] }).ok, true);
+  const decisions = service.getDecisions().map((decision) => ({
+    ...decision,
+    sourceRange: {
+      startFlicks: secondsToFlicks(0.2),
+      endFlicks: secondsToFlicks(0.5),
+    },
+  }));
+
+  const silenced = applySoftDeleteSilenceToPcm({ pcm, sampleRate, decisions });
+  assert.notEqual(silenced, pcm);
+  assert.ok(Math.abs(pcm[2] - 0.3) < 1e-6);
+  assert.equal(silenced[2], 0);
+  assert.equal(silenced[3], 0);
+  assert.equal(silenced[4], 0);
+  assert.ok(Math.abs(silenced[1]! - 0.2) < 1e-6);
+  assert.ok(Math.abs(silenced[5]! - 0.6) < 1e-6);
+});
+
+test('applySoftDeleteSilenceToPcm is a no-op without active decisions', () => {
+  const pcm = new Float32Array([0.1, 0.2, 0.3]);
+  const out = applySoftDeleteSilenceToPcm({
+    pcm,
+    sampleRate: 48_000,
+    decisions: [],
+  });
+  assert.equal(out, pcm);
 });

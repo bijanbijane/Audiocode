@@ -290,6 +290,30 @@ export function assessTranscriptTokensForExport(
 }
 
 /**
+ * Removes soft-deleted transcript tokens from export text deliverables.
+ * Duration is preserved (soft-delete is silence, not a timeline ripple).
+ */
+export function excludeSoftDeletedTokensFromExport(
+  projected: ProjectedExportTranscript,
+  softDeletedTokenIds: readonly string[] | null | undefined,
+): ProjectedExportTranscript {
+  if (!softDeletedTokenIds || softDeletedTokenIds.length === 0) {
+    return projected;
+  }
+  const deleted = new Set(softDeletedTokenIds);
+  const tokens = projected.tokens.filter((tok) => !deleted.has(tok.id));
+  const removedBySoftDelete = projected.tokens.length - tokens.length;
+  if (removedBySoftDelete === 0) {
+    return projected;
+  }
+  return {
+    tokens,
+    durationSec: projected.durationSec,
+    removedWordCount: projected.removedWordCount + removedBySoftDelete,
+  };
+}
+
+/**
  * Projects active transcript tokens and total duration across merged APPROVED cut intervals,
  * ensuring TXT, SRT, WebVTT, Praat TextGrid, and JSON summary deliverables remain synchronized.
  */
