@@ -25,7 +25,7 @@ export interface PlatformAccountContextValue {
   openAuthDialog: (mode?: PlatformAuthDialogMode) => void;
   closeAuthDialog: () => void;
   setAuthMode: (mode: PlatformAuthDialogMode) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   clearNotice: () => void;
 }
 
@@ -106,7 +106,7 @@ export const PlatformAccountProvider: React.FC<{ readonly children: React.ReactN
     () =>
       new PlatformApiClient({
         onUnauthorized: () => {
-          managerRef.current?.logout();
+          void managerRef.current?.logout();
           setAccount(null);
           setAccountError(
             isFa
@@ -148,7 +148,7 @@ export const PlatformAccountProvider: React.FC<{ readonly children: React.ReactN
         if (cancelled) return;
         setAccountLoading(false);
         if (result.userId !== activeSession.userId) {
-          manager.logout();
+          void manager.logout();
           setAccount(null);
           return;
         }
@@ -158,7 +158,7 @@ export const PlatformAccountProvider: React.FC<{ readonly children: React.ReactN
         if (cancelled) return;
         setAccountLoading(false);
         if (cause instanceof PlatformApiHttpError && cause.status === 401) {
-          manager.logout();
+          void manager.logout();
           setAccount(null);
           return;
         }
@@ -176,7 +176,7 @@ export const PlatformAccountProvider: React.FC<{ readonly children: React.ReactN
     if (expiryMs === null) return;
     const delayMs = Math.max(0, expiryMs - Date.now());
     const timeout = window.setTimeout(() => {
-      manager.logout();
+      void manager.logout();
       setAccount(null);
       setAccountError(
         isFa
@@ -199,10 +199,19 @@ export const PlatformAccountProvider: React.FC<{ readonly children: React.ReactN
     setAuthDialogOpen(false);
   }, [busy]);
 
-  const logout = useCallback(() => {
-    manager.logout();
+  const logout = useCallback(async () => {
+    const result = await manager.logout();
     setAccount(null);
     setPassword('');
+    if (result.errorCode && !result.revoked) {
+      setAccountError(
+        isFa
+          ? 'خروج از سرور ناموفق بود؛ نشست محلی پاک شد.'
+          : 'Server logout failed; local session was cleared.',
+      );
+      setAccountNotice('');
+      return;
+    }
     setAccountError('');
     setAccountNotice(
       isFa

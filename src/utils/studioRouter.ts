@@ -1,6 +1,7 @@
 import { isLabModeEnabled } from './labMode';
+import { parsePanelRoute } from '../panels/panelRoutes';
 
-export type StudioAppView = 'projects' | 'studio' | 'not-found';
+export type StudioAppView = 'projects' | 'studio' | 'account' | 'admin' | 'not-found';
 export type StudioWorkspaceTab =
   | 'studio'
   | 'graph'
@@ -68,6 +69,17 @@ export function parseStudioRoute(locationLike?: {
   const queryProject = params.get('project')?.trim() || null;
   const queryView = params.get('view')?.trim().toLowerCase();
   const queryTab = params.get('tab')?.trim().toLowerCase();
+
+  const panel = parsePanelRoute({ pathname: path });
+  if (panel.isPanel && panel.appView) {
+    return {
+      appView: panel.appView,
+      projectId: null,
+      activeTab: 'studio',
+      isLabMode: false,
+      isNotFound: false,
+    };
+  }
 
   // Lab sub-routes: /lab/shahab | /lab/graph | /lab/storage | /lab/research | /lab/security | /lab/portal
   if (path in LAB_ROUTE_TABS) {
@@ -186,6 +198,10 @@ export function buildStudioRouteUrl(
 
   if (target.appView === 'not-found') {
     url.pathname = '/not-found';
+  } else if (target.appView === 'account') {
+    url.pathname = '/account';
+  } else if (target.appView === 'admin') {
+    url.pathname = '/admin';
   } else if (target.appView === 'projects') {
     url.pathname = '/projects';
   } else if (

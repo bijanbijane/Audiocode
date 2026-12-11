@@ -132,6 +132,7 @@ test('BrowserPersianModelInstaller: streams verified Range chunks into OPFS and 
   const progressEvents: number[] = [];
 
   const result = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     chunkSizeBytes: 4096,
     fetchFn: buildMockFetch({ onnxBytes: fakeOnnx, tokensBytes: fakeTokens }),
@@ -168,6 +169,7 @@ test('BrowserPersianModelInstaller: rejects tokens.txt SHA-256 mismatch atomical
   let vocabCalled = false;
 
   const result = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     chunkSizeBytes: 2048,
     fetchFn: buildMockFetch({
@@ -214,6 +216,7 @@ test('BrowserPersianModelInstaller: reloaded manager reuses the verified model w
   }) as typeof fetch;
 
   const first = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     chunkSizeBytes: 4096,
     fetchFn: countingFetch,
@@ -230,6 +233,7 @@ test('BrowserPersianModelInstaller: reloaded manager reuses the verified model w
   const reloadedManager = new LocalModelLifecycleManager(storage);
   await reloadedManager.initialize();
   const second = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: reloadedManager,
     chunkSizeBytes: 4096,
     fetchFn: countingFetch,
@@ -262,6 +266,7 @@ test('BrowserPersianModelInstaller: repairs corrupt persisted tokens without dow
   }) as typeof fetch;
 
   const first = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     fetchFn: countingFetch,
     saveVocabularyFn: (_modelId, _version, tokensText) => ({
@@ -279,6 +284,7 @@ test('BrowserPersianModelInstaller: repairs corrupt persisted tokens without dow
   assert.equal((await reloadedManager.verifyInstalledActiveModelOffline()).ok, true);
 
   const repaired = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: reloadedManager,
     fetchFn: countingFetch,
   });
@@ -298,6 +304,7 @@ test('BrowserPersianModelInstaller: reports tokenizer persistence failure instea
   const fakeOnnx = new Uint8Array(2048).fill(23);
   const fakeTokens = new TextEncoder().encode('<unk> 0\n<blk> 1\n');
   const result = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     chunkSizeBytes: 1024,
     fetchFn: buildMockFetch({ onnxBytes: fakeOnnx, tokensBytes: fakeTokens }),
@@ -320,6 +327,7 @@ test('BrowserPersianModelInstaller: rejects ONNX SHA-256 mismatch without activa
   let vocabCalled = false;
 
   const result = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     chunkSizeBytes: 2048,
     fetchFn: buildMockFetch({
@@ -344,6 +352,7 @@ test('BrowserPersianModelInstaller: handles HTTP prepare errors cleanly', async 
   await manager.initialize();
 
   const result = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: manager,
     fetchFn: buildMockFetch({
       onnxBytes: new Uint8Array(1024),

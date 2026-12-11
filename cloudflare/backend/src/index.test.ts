@@ -27,6 +27,9 @@ function harness() {
           if (query.includes('INSERT INTO revoked_jtis')) {
             return { success: true, meta: { changes: 1 } };
           }
+          if (query.includes('INSERT INTO auth_lifecycle_tokens')) {
+            return { success: true, meta: { changes: 1 } };
+          }
           if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run');
           const [id, email, hash] = values as [string, string, string];
           if ([...users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('D1_ERROR: UNIQUE constraint failed: users.email');
@@ -35,16 +38,25 @@ function harness() {
         },
         async first<T>() {
           if (query.includes('SELECT 1 AS ready')) return { ready: 1 } as T;
+          if (query.includes('FROM revoked_jtis')) return null;
           if (query.includes('FROM users WHERE user_id')) {
             const [userId] = values as [string];
             return (userId === 'usr_test'
-              ? { user_id: userId, status: authenticatedUserStatus }
+              ? {
+                  user_id: userId,
+                  status: authenticatedUserStatus,
+                  token_version: 1,
+                  email_verified: 1,
+                  mfa_enabled: 0,
+                }
               : null) as T | null;
           }
           if (!query.includes('FROM users WHERE email')) throw new Error('Unexpected D1 first');
           const [email] = values as [string];
           const found = [...users.values()].find((u) => u.email.toLowerCase() === email.toLowerCase());
-          return (found ? { ...found } : null) as T | null;
+          return (found
+            ? { ...found, token_version: 1, email_verified: 0, mfa_enabled: 0 }
+            : null) as T | null;
         },
       }, { query });
     },

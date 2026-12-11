@@ -46,3 +46,11 @@ namespace_id = "20261129014"
 # - ED25519_KEY_ID
 # - ED25519_KEY_VERSION
 # - ACCESS_TOKEN_TTL_SECONDS  (provisioned as a Worker secret today; optional default 3600)
+# - SYSTEM_ADMIN_BOOTSTRAP_EMAILS (comma-separated emails for controlled SUPER_ADMIN bootstrap)
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[vars]
+ENVIRONMENT = "staging"

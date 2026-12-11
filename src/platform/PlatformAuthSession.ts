@@ -36,7 +36,9 @@ export class PlatformAuthSessionManager {
       this.client =
         options?.api ??
         new PlatformApiClient({
-          onUnauthorized: () => this.logout(),
+          onUnauthorized: () => {
+            void this.logout();
+          },
         });
     }
   }
@@ -119,8 +121,22 @@ export class PlatformAuthSessionManager {
     }
   }
 
-  public logout(): void {
+  public async logout(): Promise<{ revoked: boolean; errorCode: string | null }> {
+    const session = this.snapshot.session ?? this.store.load();
+    let revoked = false;
+    let errorCode: string | null = null;
+    if (session?.accessToken) {
+      try {
+        const result = await this.client.logout(session.accessToken);
+        revoked = Boolean(result?.revoked);
+        if (!revoked) errorCode = 'SERVER_LOGOUT_FAILED';
+      } catch (err) {
+        errorCode =
+          err instanceof PlatformApiHttpError ? err.code : 'SERVER_LOGOUT_FAILED';
+      }
+    }
     this.store.clear();
-    this.emit({ status: 'anonymous', session: null, errorCode: null });
+    this.emit({ status: 'anonymous', session: null, errorCode });
+    return { revoked, errorCode };
   }
 }

@@ -126,6 +126,23 @@ describe('Cloudflare frontend Worker routing', () => {
   it('classifies known app HTML paths', () => {
     expect(isKnownAppHtmlPath('/studio/abc')).toBe(true);
     expect(isKnownAppHtmlPath('/lab/shahab')).toBe(true);
+    expect(isKnownAppHtmlPath('/account')).toBe(true);
+    expect(isKnownAppHtmlPath('/account/devices')).toBe(true);
+    expect(isKnownAppHtmlPath('/admin')).toBe(true);
+    expect(isKnownAppHtmlPath('/admin/users')).toBe(true);
+    expect(isKnownAppHtmlPath('/admin/not-a-real-page')).toBe(false);
+    expect(isKnownAppHtmlPath('/account/unknown-segment')).toBe(false);
     expect(isKnownAppHtmlPath('/marketing')).toBe(false);
+  });
+
+  it('serves /account and /admin SPA shells', async () => {
+    const { env, assetsFetch, backendFetch } = makeEnv();
+    for (const path of ['/account', '/admin/overview']) {
+      const response = await worker.fetch(new Request(`https://staging.example${path}`), env);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('id="root"');
+    }
+    expect(assetsFetch).toHaveBeenCalled();
+    expect(backendFetch).not.toHaveBeenCalled();
   });
 });

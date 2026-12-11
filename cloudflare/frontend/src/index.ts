@@ -1,3 +1,10 @@
+import {
+  assertNoSensitiveLogPayload,
+  buildFrontendLogLine,
+  createRequestCorrelationId,
+  shouldLogFrontendEvent,
+} from './observability';
+
 interface FetchBinding {
   fetch(request: Request): Promise<Response>;
 }
@@ -26,6 +33,29 @@ function withSecurityHeaders(response: Response, extra?: HeadersInit): Response 
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+  // Model catalog/artifacts are same-origin only (/api/v1/model-*). No open CDN connect-src.
+  if (!headers.has('Content-Security-Policy')) {
+    headers.set(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "worker-src 'self' blob:",
+        "media-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+      ].join('; '),
+    );
+  }
+  // AUD-ADM-018: staged HSTS on HTTPS edge responses; no preload without domain policy.
+  if (!headers.has('Strict-Transport-Security')) {
+    headers.set('Strict-Transport-Security', 'max-age=86400; includeSubDomains');
+  }
   if (extra) {
     const more = new Headers(extra);
     more.forEach((value, key) => headers.set(key, value));
@@ -78,10 +108,56 @@ const KNOWN_LAB = new Set([
   '/lab/portal',
 ]);
 
+const ACCOUNT_SEGMENTS = new Set([
+  '',
+  'overview',
+  'profile',
+  'usage',
+  'subscription',
+  'devices',
+  'security',
+  'notifications',
+  'integrations',
+  'support',
+  'storage',
+  'workspace',
+  'shahab-local',
+]);
+
+const ADMIN_SEGMENTS = new Set([
+  '',
+  'login',
+  'overview',
+  'users',
+  'billing',
+  'analytics',
+  'shahab',
+  'infrastructure',
+  'security',
+  'access',
+  'audit',
+  'support',
+  'incidents',
+]);
+
+/** Mirror parsePanelRoute allowlist — unknown /admin/* and /account/* are real 404s (AUD-ADM-012). */
 export function isKnownAppHtmlPath(pathname: string): boolean {
   const path = normalizePath(pathname);
   if (path === '/' || path === '/projects' || path === '/studio' || path === '/index.html') return true;
   if (path.startsWith('/studio/')) return true;
+  if (path === '/account' || path.startsWith('/account/')) {
+    const rest = path === '/account' ? '' : path.slice('/account/'.length);
+    const [segment = '', maybeId] = rest.split('/');
+    if (segment === 'support' && maybeId) return true;
+    return ACCOUNT_SEGMENTS.has(segment) && !maybeId;
+  }
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    const rest = path === '/admin' ? '' : path.slice('/admin/'.length);
+    const [segment = '', maybeId] = rest.split('/');
+    if (segment === 'users' && maybeId) return true;
+    if (segment === 'incidents' && maybeId) return true;
+    return ADMIN_SEGMENTS.has(segment) && !maybeId;
+  }
   if (KNOWN_LAB.has(path)) return true;
   return false;
 }
@@ -160,89 +236,113 @@ async function serveSpaShell(request: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const path = normalizePath(url.pathname);
-
-    // AC-14-001 — discovery documents before SPA fallback (never HTML shell).
-    if (request.method === 'GET' || request.method === 'HEAD') {
-      if (path === '/robots.txt') {
-        return withSecurityHeaders(
-          new Response(request.method === 'HEAD' ? null : ROBOTS_TXT, {
-            status: 200,
-            headers: {
-              'Content-Type': 'text/plain; charset=utf-8',
-              'Cache-Control': 'public, max-age=300',
-            },
-          }),
-        );
-      }
-      if (path === '/sitemap.xml') {
-        return withSecurityHeaders(
-          new Response(request.method === 'HEAD' ? null : SITEMAP_XML, {
-            status: 200,
-            headers: {
-              'Content-Type': 'application/xml; charset=utf-8',
-              'Cache-Control': 'public, max-age=300',
-            },
-          }),
-        );
-      }
-    }
-
-    if (request.method === 'GET' && path === '/healthz') {
-      return json({
-        contractVersion: 'aud14-seo-v1',
-        topology: 'cloudflare-frontend',
-        probe: 'liveness',
-        service: 'audiocode-frontend',
-        status: 'ok',
-        readinessStatus: 'HEALTHY',
-        backendReadinessClaimed: false,
-        seoPath: 'B',
-        notes: 'Frontend liveness only; backend readiness requires cloudflare-backend /healthz.',
+    const started = Date.now();
+    const correlationId = createRequestCorrelationId(request);
+    const response = await handleFrontendRequest(request, env);
+    if (shouldLogFrontendEvent(response.status)) {
+      const line = buildFrontendLogLine({
+        correlationId,
+        method: request.method,
+        url: request.url,
+        status: response.status,
+        durationMs: Date.now() - started,
       });
+      assertNoSensitiveLogPayload(line);
+      console.log(line);
     }
-
-    const isOrtWasmPath =
-      url.pathname.startsWith('/ort/') ||
-      (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));
-    if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
-      return serveCompressedWasm(request, env);
-    }
-
-    if (isBackendApiPath(url.pathname)) {
-      try {
-        return withSecurityHeaders(await env.BACKEND.fetch(request));
-      } catch {
-        return json(
-          {
-            error: isPlatformApiPath(url.pathname)
-              ? 'PLATFORM_BACKEND_UNAVAILABLE'
-              : 'BACKEND_API_UNAVAILABLE',
-          },
-          502,
-        );
-      }
-    }
-
-    // Static assets pass through (release-manifest.json included).
-    if (isStaticAssetPath(path) || path === '/release-manifest.json') {
-      try {
-        return withSecurityHeaders(await env.ASSETS.fetch(request));
-      } catch {
-        return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
-      }
-    }
-
-    // AC-14-008 / AC-14-004 — known app routes: SPA + noindex; unknown: genuine 404.
-    if (isKnownAppHtmlPath(path)) {
-      try {
-        return await serveSpaShell(request, env);
-      } catch {
-        return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
-      }
-    }
-
-    return notFoundHtml(path);
+    const headers = new Headers(response.headers);
+    headers.set('X-Request-Id', correlationId);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
   },
 };
+
+async function handleFrontendRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const path = normalizePath(url.pathname);
+
+  // AC-14-001 — discovery documents before SPA fallback (never HTML shell).
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    if (path === '/robots.txt') {
+      return withSecurityHeaders(
+        new Response(request.method === 'HEAD' ? null : ROBOTS_TXT, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+          },
+        }),
+      );
+    }
+    if (path === '/sitemap.xml') {
+      return withSecurityHeaders(
+        new Response(request.method === 'HEAD' ? null : SITEMAP_XML, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/xml; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+          },
+        }),
+      );
+    }
+  }
+
+  if (request.method === 'GET' && path === '/healthz') {
+    return json({
+      contractVersion: 'aud14-seo-v1',
+      topology: 'cloudflare-frontend',
+      probe: 'liveness',
+      service: 'audiocode-frontend',
+      status: 'ok',
+      readinessStatus: 'HEALTHY',
+      backendReadinessClaimed: false,
+      seoPath: 'B',
+      notes: 'Frontend liveness only; backend readiness requires cloudflare-backend /healthz.',
+    });
+  }
+
+  const isOrtWasmPath =
+    url.pathname.startsWith('/ort/') ||
+    (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));
+  if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
+    return serveCompressedWasm(request, env);
+  }
+
+  if (isBackendApiPath(url.pathname)) {
+    try {
+      return withSecurityHeaders(await env.BACKEND.fetch(request));
+    } catch {
+      return json(
+        {
+          error: isPlatformApiPath(url.pathname)
+            ? 'PLATFORM_BACKEND_UNAVAILABLE'
+            : 'BACKEND_API_UNAVAILABLE',
+        },
+        502,
+      );
+    }
+  }
+
+  // Static assets pass through (release-manifest.json included).
+  if (isStaticAssetPath(path) || path === '/release-manifest.json') {
+    try {
+      return withSecurityHeaders(await env.ASSETS.fetch(request));
+    } catch {
+      return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
+    }
+  }
+
+  // AC-14-008 / AC-14-004 — known app routes: SPA + noindex; unknown: genuine 404.
+  if (isKnownAppHtmlPath(path)) {
+    try {
+      return await serveSpaShell(request, env);
+    } catch {
+      return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
+    }
+  }
+
+  return notFoundHtml(path);
+}

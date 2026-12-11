@@ -1,10 +1,16 @@
 import crypto from 'node:crypto';
+import { handlePanelsApi } from './panelsApi';
+import { bootstrapEmails } from './systemAuthz';
+import { appendAdminAudit } from './adminAudit';
+import { generateTotpSecret, otpauthUrl, verifyTotpCode } from './totp';
+import { handleModelArtifactGet, handleModelCatalogGet } from './modelCatalog';
 
 interface D1Result { readonly success: boolean; readonly meta?: { readonly changes?: number }; readonly results?: unknown[] }
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
   run<T = unknown>(): Promise<D1Result & { readonly results?: T[] }>;
   first<T = unknown>(): Promise<T | null>;
+  all?<T = unknown>(): Promise<{ results: T[] }>;
 }
 interface D1Database {
   prepare(query: string): D1Statement;
@@ -24,6 +30,10 @@ export interface Env {
   readonly ACCESS_TOKEN_TTL_SECONDS?: string;
   readonly JWT_ISSUER?: string;
   readonly JWT_AUDIENCE?: string;
+  /** Comma-separated emails allowed to bootstrap SUPER_ADMIN on Staging. */
+  readonly SYSTEM_ADMIN_BOOTSTRAP_EMAILS?: string;
+  /** Worker environment: staging | production */
+  readonly ENVIRONMENT?: string;
 }
 interface UserRow { readonly user_id: string; readonly email: string; readonly password_hash: string; readonly status: string }
 interface JwtClaims {
@@ -213,32 +223,61 @@ function rateLimitResponse(decision: RateLimitDecision): Response | null {
   if (decision === 'unavailable') return json({ error: 'RATE_LIMIT_UNAVAILABLE' }, 503);
   return null;
 }
-type AuthResult = {
-  readonly principal: { readonly sub: string; readonly email: string; readonly jti: string };
-} | { readonly response: Response };
+type AuthPrincipal = {
+  readonly sub: string;
+  readonly email: string;
+  readonly jti: string;
+  readonly tokenVersion: number;
+  readonly emailVerified: boolean;
+  readonly mfaEnabled: boolean;
+};
+type AuthResult = { readonly principal: AuthPrincipal } | { readonly response: Response };
 async function authenticateBearer(request: Request, env: Env): Promise<AuthResult> {
   const authorization = request.headers.get('authorization') ?? '';
   if (!authorization.startsWith('Bearer ')) return { response: json({ error: 'MISSING_BEARER_TOKEN' }, 401) };
   if (!env.ED25519_PUBLIC_KEY_PEM) return { response: json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503) };
-  let principal: { sub: string; email: string; jti: string };
+  let claims: { sub: string; email: string; jti: string; tokenVersion: number };
   try {
     const { iss, aud } = resolveJwtIssAud(env);
-    principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM, Math.floor(Date.now() / 1000), { iss, aud });
+    claims = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM, Math.floor(Date.now() / 1000), { iss, aud });
   } catch {
     return { response: json({ error: 'INVALID_BEARER_TOKEN' }, 401) };
   }
-  // JWTs remain short-lived, but account suspension/deactivation takes effect immediately.
   try {
     const account = await env.DB.prepare(
-      "SELECT user_id, status FROM users WHERE user_id = ? LIMIT 1",
-    ).bind(principal.sub).first<{ user_id: string; status: string }>();
+      `SELECT user_id, status, token_version, email_verified, mfa_enabled
+       FROM users WHERE user_id = ? LIMIT 1`,
+    ).bind(claims.sub).first<{
+      user_id: string;
+      status: string;
+      token_version: number;
+      email_verified: number;
+      mfa_enabled: number;
+    }>();
     if (!account || account.status !== 'ACTIVE') {
       return { response: json({ error: 'ACCOUNT_INACTIVE' }, 401) };
     }
+    if (Number(account.token_version ?? 1) !== claims.tokenVersion) {
+      return { response: json({ error: 'TOKEN_VERSION_MISMATCH' }, 401) };
+    }
+    const nowIso = new Date().toISOString();
+    const revoked = await env.DB.prepare(
+      `SELECT jti FROM revoked_jtis WHERE jti = ? AND expires_at > ? LIMIT 1`,
+    ).bind(claims.jti, nowIso).first<{ jti: string }>();
+    if (revoked) return { response: json({ error: 'JWT_REVOKED' }, 401) };
+    return {
+      principal: {
+        sub: claims.sub,
+        email: claims.email,
+        jti: claims.jti,
+        tokenVersion: claims.tokenVersion,
+        emailVerified: Number(account.email_verified) === 1,
+        mfaEnabled: Number(account.mfa_enabled) === 1,
+      },
+    };
   } catch {
     return { response: json({ error: 'AUTHENTICATION_UNAVAILABLE' }, 503) };
   }
-  return { principal };
 }
 function clientIpKey(request: Request): string {
   return request.headers.get('CF-Connecting-IP') ?? 'unknown';
@@ -261,14 +300,37 @@ async function register(request: Request, env: Env): Promise<Response> {
   const email = normalizedEmail.toLowerCase();
   const userId = `usr_${crypto.randomUUID()}`;
   try {
-    const result = await env.DB.prepare(`INSERT INTO users (user_id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`)
+    const result = await env.DB.prepare(
+      `INSERT INTO users (user_id, email, password_hash, status, email_verified, token_version, mfa_enabled)
+       VALUES (?, ?, ?, 'ACTIVE', 0, 1, 0)`,
+    )
       .bind(userId, email, await hashPassword(password)).run();
     if (!result.success) throw new Error('D1_USER_INSERT_FAILED');
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) return json({ error: 'EMAIL_ALREADY_EXISTS', messageFa: 'این ایمیل قبلاً ثبت شده است.' }, 409);
     return json({ error: 'REGISTRATION_FAILED', messageFa: 'خطای داخلی هنگام ثبت حساب کاربری رخ داد.' }, 500);
   }
-  return json({ userId, accessToken: issueAccessToken(env, { sub: userId, email }) }, 201);
+  const verifyToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(verifyToken).digest('hex');
+  const expiresAt = new Date(Date.now() + 24 * 3600_000).toISOString();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO auth_lifecycle_tokens (token_hash, user_id, purpose, expires_at)
+       VALUES (?, ?, 'EMAIL_VERIFY', ?)`,
+    ).bind(tokenHash, userId, expiresAt).run();
+  } catch {
+    // Account exists; verification can be re-requested.
+  }
+  const payload: Record<string, unknown> = {
+    userId,
+    accessToken: issueAccessToken(env, { sub: userId, email, tokenVersion: 1 }),
+    emailVerified: false,
+  };
+  // Staging-only: expose one-time verify token so ownership can be proven without email delivery.
+  if ((env.ENVIRONMENT ?? '').toLowerCase() === 'staging') {
+    payload.emailVerificationToken = verifyToken;
+  }
+  return json(payload, 201);
 }
 async function login(request: Request, env: Env): Promise<Response> {
   const rateError = rateLimitResponse(await checkRateLimit(env.AUTH_RATE_LIMITER, 'auth:login:' + clientIpKey(request)));
@@ -292,15 +354,228 @@ async function login(request: Request, env: Env): Promise<Response> {
   catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
   let user: UserRow | null;
   try {
-    user = await env.DB.prepare('SELECT user_id, email, password_hash, status FROM users WHERE email = ? LIMIT 1')
-      .bind(normalizedEmail).first<UserRow>();
+    user = await env.DB.prepare(
+      `SELECT user_id, email, password_hash, status, token_version FROM users WHERE email = ? LIMIT 1`,
+    )
+      .bind(normalizedEmail).first<UserRow & { token_version?: number }>();
   } catch { return json({ error: 'LOGIN_FAILED' }, 500); }
   if (!user || user.status !== 'ACTIVE') return json({ error: 'INVALID_CREDENTIALS' }, 401);
   try { if (!await verifyPassword(body.password, user.password_hash)) return json({ error: 'INVALID_CREDENTIALS' }, 401); }
   catch { return json({ error: 'LOGIN_FAILED' }, 500); }
-  return json({ userId: user.user_id, accessToken: issueAccessToken(env, { sub: user.user_id, email: user.email }) });
+  const tokenVersion = Number((user as { token_version?: number }).token_version ?? 1);
+  return json({
+    userId: user.user_id,
+    accessToken: issueAccessToken(env, { sub: user.user_id, email: user.email, tokenVersion }),
+  });
 }
 
+async function verifyEmail(request: Request, env: Env): Promise<Response> {
+  const body = await readJson(request);
+  const token = typeof body?.token === 'string' ? body.token.trim() : '';
+  if (!token) return json({ error: 'INVALID_VERIFICATION_TOKEN' }, 400);
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const nowIso = new Date().toISOString();
+  try {
+    const row = await env.DB.prepare(
+      `SELECT token_hash, user_id, purpose, expires_at, consumed_at
+       FROM auth_lifecycle_tokens WHERE token_hash = ? LIMIT 1`,
+    ).bind(tokenHash).first<{
+      token_hash: string;
+      user_id: string;
+      purpose: string;
+      expires_at: string;
+      consumed_at: string | null;
+    }>();
+    if (!row || row.purpose !== 'EMAIL_VERIFY' || row.consumed_at || row.expires_at <= nowIso) {
+      return json({ error: 'INVALID_VERIFICATION_TOKEN' }, 400);
+    }
+    const consume = await env.DB.prepare(
+      `UPDATE auth_lifecycle_tokens SET consumed_at = ? WHERE token_hash = ? AND consumed_at IS NULL`,
+    ).bind(nowIso, tokenHash).run();
+    if (!consume.success || (consume.meta?.changes ?? 0) < 1) {
+      return json({ error: 'INVALID_VERIFICATION_TOKEN' }, 400);
+    }
+    await env.DB.prepare(
+      `UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+    ).bind(row.user_id).run();
+    return json({ verified: true, userId: row.user_id });
+  } catch {
+    return json({ error: 'VERIFICATION_FAILED' }, 503);
+  }
+}
+
+async function requestEmailVerification(
+  env: Env,
+  principal: AuthPrincipal,
+): Promise<Response> {
+  if (principal.emailVerified) return json({ alreadyVerified: true });
+  const verifyToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(verifyToken).digest('hex');
+  const expiresAt = new Date(Date.now() + 24 * 3600_000).toISOString();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO auth_lifecycle_tokens (token_hash, user_id, purpose, expires_at)
+       VALUES (?, ?, 'EMAIL_VERIFY', ?)`,
+    ).bind(tokenHash, principal.sub, expiresAt).run();
+  } catch {
+    return json({ error: 'VERIFICATION_REQUEST_FAILED' }, 503);
+  }
+  const payload: Record<string, unknown> = { requested: true };
+  if ((env.ENVIRONMENT ?? '').toLowerCase() === 'staging') {
+    payload.emailVerificationToken = verifyToken;
+  }
+  return json(payload);
+}
+
+async function claimAdminBootstrap(
+  request: Request,
+  env: Env,
+  principal: AuthPrincipal,
+): Promise<Response> {
+  if ((env.ENVIRONMENT ?? '').toLowerCase() !== 'staging') {
+    return json({ error: 'BOOTSTRAP_ENVIRONMENT_FORBIDDEN' }, 403);
+  }
+  if (!principal.emailVerified) {
+    return json({ error: 'EMAIL_VERIFICATION_REQUIRED' }, 403);
+  }
+  const allow = bootstrapEmails(env.SYSTEM_ADMIN_BOOTSTRAP_EMAILS);
+  if (!allow.has(principal.email.trim().toLowerCase())) {
+    return json({ error: 'BOOTSTRAP_EMAIL_NOT_ALLOWLISTED' }, 403);
+  }
+  const body = await readJson(request);
+  const nonce = typeof body?.nonce === 'string' ? body.nonce.trim() : '';
+  if (!nonce || nonce.length < 16) return json({ error: 'INVALID_BOOTSTRAP_NONCE' }, 400);
+  const nonceHash = crypto.createHash('sha256').update(nonce).digest('hex');
+  const existing = await env.DB.prepare(
+    `SELECT membership_id FROM system_admin_memberships
+     WHERE user_id = ? AND role = 'SUPER_ADMIN' AND status = 'ACTIVE' LIMIT 1`,
+  ).bind(principal.sub).first<{ membership_id: string }>();
+  if (existing) {
+    return json({ alreadyMember: true, membershipId: existing.membership_id });
+  }
+  const priorBootstrap = await env.DB.prepare(
+    `SELECT grant_id FROM admin_bootstrap_grants WHERE user_id = ? OR nonce_hash = ? LIMIT 1`,
+  ).bind(principal.sub, nonceHash).first<{ grant_id: string }>();
+  if (priorBootstrap) return json({ error: 'BOOTSTRAP_ALREADY_CONSUMED' }, 409);
+
+  const membershipId = `sam_${crypto.randomUUID()}`;
+  const grantId = `abg_${crypto.randomUUID()}`;
+  const requestId = request.headers.get('x-request-id') ?? `req_${crypto.randomUUID()}`;
+  try {
+    const insertMembership = env.DB.prepare(
+      `INSERT INTO system_admin_memberships
+        (membership_id, user_id, role, capabilities_json, scope, status, granted_by)
+       VALUES (?, ?, 'SUPER_ADMIN', '[]', 'STAGING', 'ACTIVE', ?)`,
+    ).bind(membershipId, principal.sub, principal.sub);
+    const insertGrant = env.DB.prepare(
+      `INSERT INTO admin_bootstrap_grants (grant_id, user_id, email, nonce_hash, status)
+       VALUES (?, ?, ?, ?, 'CONSUMED')`,
+    ).bind(grantId, principal.sub, principal.email.toLowerCase(), nonceHash);
+    if (typeof env.DB.batch === 'function') {
+      await env.DB.batch([insertMembership, insertGrant]);
+    } else {
+      const m = await insertMembership.run();
+      if (!m.success) throw new Error('MEMBERSHIP_INSERT_FAILED');
+      const g = await insertGrant.run();
+      if (!g.success) throw new Error('BOOTSTRAP_GRANT_INSERT_FAILED');
+    }
+  } catch (error) {
+    if (error instanceof Error && /UNIQUE/i.test(error.message)) {
+      return json({ error: 'BOOTSTRAP_ALREADY_CONSUMED' }, 409);
+    }
+    return json({ error: 'BOOTSTRAP_FAILED' }, 503);
+  }
+  const audit = await appendAdminAudit(env.DB, {
+    actorId: principal.sub,
+    actorRole: 'SUPER_ADMIN',
+    capability: 'system_admin.grants.request',
+    targetType: 'system_admin_membership',
+    targetId: membershipId,
+    action: 'BOOTSTRAP',
+    outcome: 'SUCCESS',
+    requestId,
+    safeMetadata: { scope: 'STAGING', grantId },
+  });
+  if ('error' in audit) {
+    return json({ error: 'AUDIT_WRITE_FAILED', membershipId }, 503);
+  }
+  return json({ bootstrapped: true, membershipId, scope: 'STAGING' }, 201);
+}
+
+async function mfaEnrollStart(env: Env, principal: AuthPrincipal): Promise<Response> {
+  if (principal.mfaEnabled) return json({ error: 'MFA_ALREADY_ENABLED' }, 409);
+  const secret = generateTotpSecret();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO user_mfa_secrets (user_id, secret_base32) VALUES (?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET secret_base32 = excluded.secret_base32, enrolled_at = CURRENT_TIMESTAMP, last_used_at = NULL`,
+    ).bind(principal.sub, secret).run();
+  } catch {
+    return json({ error: 'MFA_ENROLL_FAILED' }, 503);
+  }
+  return json({
+    secret,
+    otpauthUrl: otpauthUrl(principal.email, secret),
+    pending: true,
+  });
+}
+
+async function mfaEnrollConfirm(
+  request: Request,
+  env: Env,
+  principal: AuthPrincipal,
+): Promise<Response> {
+  const body = await readJson(request);
+  const code = typeof body?.code === 'string' ? body.code.trim() : '';
+  if (!/^\d{6}$/.test(code)) return json({ error: 'INVALID_MFA_CODE' }, 400);
+  const row = await env.DB.prepare(
+    `SELECT secret_base32 FROM user_mfa_secrets WHERE user_id = ? LIMIT 1`,
+  ).bind(principal.sub).first<{ secret_base32: string }>();
+  if (!row) return json({ error: 'MFA_NOT_STARTED' }, 400);
+  if (!verifyTotpCode(row.secret_base32, code)) return json({ error: 'INVALID_MFA_CODE' }, 401);
+  try {
+    await env.DB.prepare(
+      `UPDATE users SET mfa_enabled = 1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+    ).bind(principal.sub).run();
+    await env.DB.prepare(
+      `UPDATE user_mfa_secrets SET last_used_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+    ).bind(principal.sub).run();
+  } catch {
+    return json({ error: 'MFA_ENROLL_FAILED' }, 503);
+  }
+  return json({ mfaEnabled: true });
+}
+
+async function mfaStepUp(
+  request: Request,
+  env: Env,
+  principal: AuthPrincipal,
+): Promise<Response> {
+  if (!principal.mfaEnabled) return json({ error: 'MFA_REQUIRED' }, 403);
+  const body = await readJson(request);
+  const code = typeof body?.code === 'string' ? body.code.trim() : '';
+  if (!/^\d{6}$/.test(code)) return json({ error: 'INVALID_MFA_CODE' }, 400);
+  const row = await env.DB.prepare(
+    `SELECT secret_base32 FROM user_mfa_secrets WHERE user_id = ? LIMIT 1`,
+  ).bind(principal.sub).first<{ secret_base32: string }>();
+  if (!row) return json({ error: 'MFA_NOT_CONFIGURED' }, 503);
+  if (!verifyTotpCode(row.secret_base32, code)) return json({ error: 'INVALID_MFA_CODE' }, 401);
+  const stepUpToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(stepUpToken).digest('hex');
+  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO auth_lifecycle_tokens (token_hash, user_id, purpose, expires_at)
+       VALUES (?, ?, 'MFA_STEP_UP', ?)`,
+    ).bind(tokenHash, principal.sub, expiresAt).run();
+    await env.DB.prepare(
+      `UPDATE user_mfa_secrets SET last_used_at = CURRENT_TIMESTAMP WHERE user_id = ?`,
+    ).bind(principal.sub).run();
+  } catch {
+    return json({ error: 'MFA_STEP_UP_FAILED' }, 503);
+  }
+  return json({ stepUpToken, expiresAt });
+}
 
 const USAGE_EVENT_TYPES = new Set([
   'APP_LAUNCH',
@@ -680,6 +955,15 @@ export default {
       } catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
     }
 
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const catalogResponse = handleModelCatalogGet(path);
+      if (catalogResponse) return catalogResponse;
+      if (path.startsWith('/api/v1/model-artifacts/')) {
+        const artifactResponse = await handleModelArtifactGet(request, path);
+        if (artifactResponse) return artifactResponse;
+      }
+    }
+
     if (request.method === 'POST' && path === '/api/v1/usage/events') {
       const auth = await authenticateBearer(request, env);
       if ('response' in auth) return auth.response;
@@ -710,19 +994,59 @@ export default {
       const auth = await authenticateBearer(request, env);
       if ('response' in auth) return auth.response;
       const exp = Math.floor(Date.now() / 1000) + 86_400;
-      revokedJtis.set(auth.principal.jti, exp);
+      const expiresAt = new Date(exp * 1000).toISOString();
       try {
-        await env.DB.prepare(
+        const result = await env.DB.prepare(
           `INSERT INTO revoked_jtis (jti, user_id, expires_at) VALUES (?, ?, ?)
            ON CONFLICT(jti) DO NOTHING`,
-        ).bind(auth.principal.jti, auth.principal.sub, new Date(exp * 1000).toISOString()).run();
+        ).bind(auth.principal.jti, auth.principal.sub, expiresAt).run();
+        if (!result.success) {
+          return json({ error: 'LOGOUT_REVOKE_FAILED', revoked: false }, 503);
+        }
       } catch {
-        // In-memory revoke still active for this isolate.
+        return json({ error: 'LOGOUT_REVOKE_FAILED', revoked: false }, 503);
       }
+      revokedJtis.set(auth.principal.jti, exp);
       return json({ revoked: true, jti: auth.principal.jti });
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
+    if (request.method === 'POST' && path === '/api/v1/auth/email/verify') {
+      return verifyEmail(request, env);
+    }
+    if (request.method === 'POST' && path === '/api/v1/auth/email/request-verification') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return requestEmailVerification(env, auth.principal);
+    }
+    if (request.method === 'POST' && path === '/api/v1/auth/admin/bootstrap') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return claimAdminBootstrap(request, env, auth.principal);
+    }
+    if (request.method === 'POST' && path === '/api/v1/auth/mfa/enroll/start') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return mfaEnrollStart(env, auth.principal);
+    }
+    if (request.method === 'POST' && path === '/api/v1/auth/mfa/enroll/confirm') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return mfaEnrollConfirm(request, env, auth.principal);
+    }
+    if (request.method === 'POST' && path === '/api/v1/auth/mfa/step-up') {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      return mfaStepUp(request, env, auth.principal);
+    }
+
+    if (path.startsWith('/api/v1/account') || path.startsWith('/api/v1/admin')) {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const panelsResponse = await handlePanelsApi(request, env, auth.principal, path);
+      if (panelsResponse) return panelsResponse;
+    }
+
     return json({ error: 'NOT_FOUND' }, 404);
   },
 };

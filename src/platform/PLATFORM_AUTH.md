@@ -7,6 +7,7 @@ same-origin `PlatformApiClient` contract for registration and login.
 
 - Registration: `POST /platform-api/api/v1/auth/register`.
 - Login: `POST /platform-api/api/v1/auth/login`.
+- Logout: `POST /platform-api/api/v1/auth/logout` (durable D1 `revoked_jtis`; Fail-Closed if revoke write fails). Client clears local store after the server call and surfaces `SERVER_LOGOUT_FAILED` when revoke fails.
 - Both endpoints return the API-issued `{ userId, accessToken }` session.
 - The opaque access token is stored in `sessionStorage`, scoped to the browser tab.
   It is never placed in localStorage, a URL, logs, or telemetry.

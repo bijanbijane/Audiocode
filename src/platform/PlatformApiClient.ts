@@ -108,6 +108,15 @@ export function parsePlatformApiSuccessBody<T>(
     }
   }
 
+  if (path.includes('/auth/logout') || path.endsWith('/auth/logout')) {
+    if (typeof record.revoked !== 'boolean') {
+      throw new PlatformApiValidationError(
+        'PLATFORM_API_SCHEMA_INVALID',
+        'Logout response requires revoked boolean.',
+      );
+    }
+  }
+
   if (path.includes('/auth/me') || path.endsWith('/auth/me')) {
     if (typeof record.userId !== 'string' || typeof record.email !== 'string') {
       throw new PlatformApiValidationError(
@@ -202,6 +211,16 @@ export class PlatformApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
+    });
+  }
+
+  public logout(accessToken: string): Promise<{ revoked: boolean; jti?: string }> {
+    if (typeof accessToken !== 'string' || !accessToken.trim()) {
+      throw new Error('PLATFORM_API_ACCESS_TOKEN_REQUIRED');
+    }
+    return this.request('/api/v1/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
   }
 
