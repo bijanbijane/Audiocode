@@ -195,7 +195,24 @@ export class StudioAsrWorkerRuntimeHost {
         return 'LOCAL_MODEL_INTEGRITY_FAILURE';
       }
       if (code === 'MODEL_STORAGE_UNAVAILABLE') {
-        return 'LOCAL_RUNTIME_UNAVAILABLE';
+        return 'STORAGE_UNAVAILABLE';
+      }
+      // WASM-F005: preserve specific delivery/runtime codes when already structured.
+      if (
+        code === 'WASM_FETCH_FAILED' ||
+        code === 'WASM_HTTP_ERROR' ||
+        code === 'WASM_UNEXPECTED_CONTENT_TYPE' ||
+        code === 'WASM_INVALID_MAGIC_BYTES' ||
+        code === 'WASM_DECOMPRESSION_FAILED' ||
+        code === 'WASM_INTEGRITY_FAILED' ||
+        code === 'WASM_COMPILE_FAILED' ||
+        code === 'WASM_RUNTIME_VERSION_MISMATCH' ||
+        code === 'WASM_INITIALIZATION_FAILED' ||
+        code === 'STORAGE_PERSISTENCE_NOT_GRANTED' ||
+        code === 'STORAGE_QUOTA_EXCEEDED' ||
+        code === 'STORAGE_UNAVAILABLE'
+      ) {
+        return code;
       }
     }
     if (/ABORTED|CANCELLED/i.test(rawMessage)) return 'PROCESSING_CANCELLED';
@@ -211,8 +228,30 @@ export class StudioAsrWorkerRuntimeHost {
     if (/MEMORY_BUDGET|QUOTA|OUT_OF_MEMORY/i.test(rawMessage)) {
       return 'PROCESSING_RESOURCE_LIMIT_EXCEEDED';
     }
-    if (/onnxruntime-web|WASM|RUNTIME_UNAVAILABLE|Cannot find module/i.test(rawMessage)) {
-      return 'LOCAL_RUNTIME_UNAVAILABLE';
+    // WASM-F005: do not collapse all WASM failures into a single backend-unavailable code.
+    if (/CompileError|doesn't start with ['"]?\\0asm|module doesn't start with/i.test(rawMessage)) {
+      return 'WASM_COMPILE_FAILED';
+    }
+    if (/1f\s*8b|GZIP magic|Invalid WASM magic|WASM_INVALID_MAGIC/i.test(rawMessage)) {
+      return 'WASM_INVALID_MAGIC_BYTES';
+    }
+    if (/decompression failed|nested GZIP|WASM_DECOMPRESSION/i.test(rawMessage)) {
+      return 'WASM_DECOMPRESSION_FAILED';
+    }
+    if (/ORT_HASH_MISMATCH|WASM_INTEGRITY|integrity mismatch/i.test(rawMessage)) {
+      return 'WASM_INTEGRITY_FAILED';
+    }
+    if (/Failed to fetch|WASM_FETCH|NetworkError|Load failed/i.test(rawMessage)) {
+      return 'WASM_FETCH_FAILED';
+    }
+    if (/InferenceSession|wasm backend|no available backend|WASM_INITIALIZATION/i.test(rawMessage)) {
+      return 'WASM_INITIALIZATION_FAILED';
+    }
+    if (/onnxruntime-web|Cannot find module/i.test(rawMessage)) {
+      return 'WASM_RUNTIME_VERSION_MISMATCH';
+    }
+    if (/RUNTIME_UNAVAILABLE/i.test(rawMessage)) {
+      return 'BACKEND_UNAVAILABLE';
     }
     return 'PROCESSING_FAILED';
   }

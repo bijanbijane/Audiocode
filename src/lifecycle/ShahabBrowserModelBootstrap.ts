@@ -35,7 +35,10 @@ export interface ShahabBrowserPrepSnapshot {
   readonly progressPct: number | null;
   readonly bytesReceived: number | null;
   readonly bytesTotal: number | null;
+  /** navigator.storage.persist() outcome — independent of OPFS usability (WASM-F004). */
   readonly persistGranted: boolean | null;
+  /** True when OPFS getDirectory is available; false when unsupported/unavailable. */
+  readonly opfsAvailable: boolean | null;
   readonly modelId: string | null;
   readonly modelVersion: string | null;
   readonly errorCode: string | null;
@@ -122,14 +125,15 @@ function messageForState(
           : 'SHAHAB engine ready.',
       };
     case 'DEGRADED':
+      // WASM-F004: persist denial is not OPFS failure — model remains usable this session.
       return {
         messageFa:
           extras?.persistGranted === false
-            ? 'موتور شهاب آماده است؛ ذخیره‌سازی پایدار مرورگر تأیید نشد (حالت تنزل‌یافته).'
+            ? 'موتور شهاب آماده است؛ مجوز ذخیره‌سازی پایدار مرورگر داده نشد (OPFS در این نشست قابل استفاده است).'
             : 'موتور شهاب آماده است (حالت تنزل‌یافته).',
         messageEn:
           extras?.persistGranted === false
-            ? 'SHAHAB ready; persistent storage not granted (degraded).'
+            ? 'SHAHAB ready; persistent-storage permission not granted (OPFS remains usable this session).'
             : 'SHAHAB ready (degraded).',
       };
     case 'FAILED':
@@ -164,6 +168,18 @@ function mapInstallStageToPrepState(stage: BrowserModelInstallStage): ShahabBrow
   return 'DOWNLOADING';
 }
 
+function normalizeInstallErrorCode(code: string | null | undefined): string | null {
+  if (!code) return null;
+  if (
+    code === 'MODEL_STORAGE_QUOTA_EXCEEDED' ||
+    code === 'STORAGE_QUOTA_EXCEEDED' ||
+    /quota/i.test(code)
+  ) {
+    return 'STORAGE_QUOTA_EXCEEDED';
+  }
+  return code;
+}
+
 export function createInitialShahabBrowserPrepSnapshot(): ShahabBrowserPrepSnapshot {
   const msgs = messageForState('CHECKING');
   return {
@@ -172,6 +188,7 @@ export function createInitialShahabBrowserPrepSnapshot(): ShahabBrowserPrepSnaps
     bytesReceived: null,
     bytesTotal: null,
     persistGranted: null,
+    opfsAvailable: null,
     modelId: null,
     modelVersion: null,
     errorCode: null,
@@ -248,13 +265,21 @@ export class ShahabBrowserModelBootstrap {
   }
 
   private async runPrep(): Promise<void> {
-    this.emit({ state: 'CHECKING', progressPct: null, errorCode: null, stage: null });
+    this.emit({
+      state: 'CHECKING',
+      progressPct: null,
+      errorCode: null,
+      stage: null,
+      opfsAvailable: null,
+      persistGranted: null,
+    });
 
     const storageKind = (this.options.detectStorage ?? detectBrowserStorage)();
     if (storageKind === 'UNSUPPORTED') {
       this.emit({
         state: 'UNSUPPORTED_BROWSER',
         errorCode: 'UNSUPPORTED_BROWSER',
+        opfsAvailable: false,
       });
       return;
     }
@@ -262,10 +287,12 @@ export class ShahabBrowserModelBootstrap {
       this.emit({
         state: 'STORAGE_UNAVAILABLE',
         errorCode: 'STORAGE_UNAVAILABLE',
+        opfsAvailable: false,
       });
       return;
     }
 
+    const opfsAvailable = true;
     const requestPersist = this.options.requestPersist ?? defaultRequestPersist;
     let persistGranted: boolean | null = null;
     try {
@@ -284,6 +311,7 @@ export class ShahabBrowserModelBootstrap {
       this.emit({
         state: 'STORAGE_UNAVAILABLE',
         persistGranted,
+        opfsAvailable,
         errorCode: 'STORAGE_UNAVAILABLE',
         messageFa: 'راه‌اندازی حافظه مدل محلی ناموفق بود.',
         messageEn: msg,
@@ -297,10 +325,12 @@ export class ShahabBrowserModelBootstrap {
       this.emit({
         state: readyState,
         persistGranted,
+        opfsAvailable,
         progressPct: 100,
         modelId: snap.activeModel.modelId,
         modelVersion: snap.activeModel.version,
-        errorCode: null,
+        // Diagnostic only — does not block inference (isShahabBrowserPrepRunnable includes DEGRADED).
+        errorCode: persistGranted === false ? 'STORAGE_PERSISTENCE_NOT_GRANTED' : null,
         bytesTotal: snap.activeModel.fileSizeBytes,
         bytesReceived: snap.activeModel.fileSizeBytes,
       });
@@ -312,6 +342,7 @@ export class ShahabBrowserModelBootstrap {
       this.emit({
         state: 'NOT_INSTALLED',
         persistGranted,
+        opfsAvailable,
         errorCode: snap.lastErrorCode ?? 'INTEGRITY_FAILURE',
         modelId: null,
         modelVersion: null,
@@ -320,6 +351,7 @@ export class ShahabBrowserModelBootstrap {
       this.emit({
         state: 'NOT_INSTALLED',
         persistGranted,
+        opfsAvailable,
         modelId: null,
         modelVersion: null,
       });
@@ -332,6 +364,7 @@ export class ShahabBrowserModelBootstrap {
     this.emit({
       state: 'DOWNLOADING',
       persistGranted,
+      opfsAvailable,
       progressPct: 0,
       bytesReceived: 0,
       bytesTotal: DEFAULT_TOTAL_BYTES,
@@ -354,6 +387,7 @@ export class ShahabBrowserModelBootstrap {
           this.emit({
             state: prepState === 'READY' ? 'VERIFYING' : prepState,
             persistGranted,
+            opfsAvailable,
             progressPct: pct,
             bytesReceived: Math.round((pct / 100) * total),
             bytesTotal: total,
@@ -367,6 +401,7 @@ export class ShahabBrowserModelBootstrap {
         this.emit({
           state: 'NOT_INSTALLED',
           persistGranted,
+          opfsAvailable,
           progressPct: null,
           errorCode: 'ABORTED',
           stage: null,
@@ -374,16 +409,18 @@ export class ShahabBrowserModelBootstrap {
         return;
       }
       const provider = isLocalModelProviderUnavailable(err);
+      const rawCode = provider
+        ? BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE
+        : err instanceof Error
+          ? err.name || 'INSTALL_FAILED'
+          : 'INSTALL_FAILED';
       this.emit({
         state: 'FAILED',
         persistGranted,
+        opfsAvailable,
         progressPct: null,
         stage: null,
-        errorCode: provider
-          ? BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE
-          : err instanceof Error
-            ? err.name || 'INSTALL_FAILED'
-            : 'INSTALL_FAILED',
+        errorCode: normalizeInstallErrorCode(rawCode) ?? rawCode,
         messageEn: err instanceof Error ? err.message : String(err),
       });
       return;
@@ -393,14 +430,16 @@ export class ShahabBrowserModelBootstrap {
       const provider =
         result.errorCode === BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE ||
         isLocalModelProviderUnavailable({ code: result.errorCode });
+      const rawCode = provider
+        ? BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE
+        : result.errorCode ?? 'INSTALL_FAILED';
       this.emit({
         state: 'FAILED',
         persistGranted,
+        opfsAvailable,
         progressPct: null,
         stage: null,
-        errorCode: provider
-          ? BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE
-          : result.errorCode ?? 'INSTALL_FAILED',
+        errorCode: normalizeInstallErrorCode(rawCode) ?? rawCode,
         messageFa: result.errorMessageFa ?? messageForState('FAILED').messageFa,
         messageEn: result.errorMessageEn ?? result.errorMessageFa ?? 'Install failed.',
         modelId: result.modelId ?? null,
@@ -414,6 +453,7 @@ export class ShahabBrowserModelBootstrap {
       this.emit({
         state: 'FAILED',
         persistGranted,
+        opfsAvailable,
         errorCode: 'INSTALL_NO_ACTIVE_MODEL',
         stage: null,
         progressPct: null,
@@ -425,12 +465,13 @@ export class ShahabBrowserModelBootstrap {
     this.emit({
       state: readyState,
       persistGranted,
+      opfsAvailable,
       progressPct: 100,
       bytesReceived: post.activeModel.fileSizeBytes,
       bytesTotal: post.activeModel.fileSizeBytes,
       modelId: result.modelId ?? post.activeModel.modelId,
       modelVersion: result.modelVersion ?? post.activeModel.version,
-      errorCode: null,
+      errorCode: persistGranted === false ? 'STORAGE_PERSISTENCE_NOT_GRANTED' : null,
       stage: 'COMPLETED',
     });
   }

@@ -3748,9 +3748,33 @@ export default function App() {
 
       if (localWorkflowAbort.signal.aborted || !isCurrentAsrRequest()) return;
 
+      // WASM-F008: sanitized branch selection diagnostics (no audio/transcript/tokens).
+      getSharedDiagnosticLogger().log({
+        severity: 'INFO',
+        subsystem: 'ASR_RUNTIME',
+        code: 'SHAHAB_RUNTIME_BRANCH',
+        message: JSON.stringify({
+          preference: 'AUTO_LOCAL',
+          preferNativeCompanionWhenReady: false,
+          experimentalZipformerFlag: String(
+            (import.meta as { env?: { VITE_ENABLE_EXPERIMENTAL_ZIPFORMER_STUDIO?: string } }).env
+              ?.VITE_ENABLE_EXPERIMENTAL_ZIPFORMER_STUDIO ?? 'unset',
+          ),
+          ok: outcome.ok,
+          runtimeTarget: outcome.result?.runtimeTarget ?? null,
+          modelId: outcome.result?.modelId ?? null,
+          errorCode: outcome.errorCode ?? null,
+          shahabPrepState: shahabBrowserBootstrapRef.current?.getSnapshot().state ?? null,
+          persistGranted: shahabBrowserBootstrapRef.current?.getSnapshot().persistGranted ?? null,
+        }),
+      });
+
       if (!outcome.ok || !outcome.result) {
         const isNotInstalled = outcome.errorCode === 'MODEL_NOT_INSTALLED';
         const isRuntimeUnavailable = outcome.errorCode === 'RUNTIME_UNAVAILABLE';
+        const isWasmInit =
+          outcome.errorCode === 'RUNTIME_INITIALIZATION_FAILED' ||
+          /WASM_|COMPILE|magic/i.test(String(outcome.errorCode ?? outcome.errorMessageEn ?? ''));
         workflowRef.current?.setAsrState({
           state: isNotInstalled
             ? 'MODEL_NOT_INSTALLED'
@@ -3769,7 +3793,7 @@ export default function App() {
         getSharedDiagnosticLogger().log({
           severity: isNotInstalled ? 'INFO' : 'ERROR',
           subsystem: isNotInstalled ? 'ASR_MODEL' : 'ASR_RUNTIME',
-          code: outcome.errorCode ?? 'LOCAL_ASR_FAILED',
+          code: outcome.errorCode ?? (isWasmInit ? 'WASM_INITIALIZATION_FAILED' : 'LOCAL_ASR_FAILED'),
           message: outcome.errorMessageEn ?? 'Local ASR execution could not proceed.',
         });
         setActiveFailure(buildUserFacingFailure(err, workflowState.locale));
