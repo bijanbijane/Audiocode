@@ -63,6 +63,11 @@ import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters
 import type { AlignmentResult } from '../hamta/HamtaAlignmentEngine';
 import type { HamtaWorkflowState } from '../workflow/StudioWorkflowController';
 import { AlignmentDiagnosticsPanel } from './shahab/AlignmentDiagnosticsPanel';
+import {
+  isStudioNextStepCtaVisible,
+  labelsForStudioNextStepPhase,
+  type StudioNextStepPhase,
+} from '../studio/studioNextStepProgression';
 
 type TranscriptLayer = 'display' | 'normalized' | 'original';
 
@@ -107,6 +112,12 @@ interface TranscriptPanelProps {
   onSelectedTokenIdsChange?: (ids: string[]) => void;
   onRequestEditSingleWord?: (tokenId: string) => void;
   isTranscribingAsr?: boolean;
+  /** True while primary CTA Hamta alignment is running. */
+  isAligningHamta?: boolean;
+  /** True while primary CTA Smart Edit / EDL analysis is running. */
+  isAnalyzingSmartEdit?: boolean;
+  /** Primary «مرحله بعدی» progression phase (SHAHAB → HAMTA → Smart Edit → confirm). */
+  studioNextStepPhase?: StudioNextStepPhase;
   executionMode?: 'LOCAL' | 'CLOUD';
   cloudAsrConfigured?: boolean;
   companionHealth?: CompanionHealthResponse | null;
@@ -135,7 +146,10 @@ interface TranscriptPanelProps {
   onSplitToken?: (tokenId: string, splitParts?: readonly [string, string]) => void;
   onMergeSelectedTokens?: (tokenIds: readonly string[], useZwnjJoin?: boolean) => void;
   onInsertTokenAfter?: (afterTokenId: string | null, text: string) => void;
+  /** @deprecated Prefer onPrimaryNextStep — kept for Advanced / legacy wiring. */
   onRunPersianAsr: () => void;
+  /** Dispatches the current studio next-step phase (ASR / Hamta / Smart Edit). */
+  onPrimaryNextStep?: () => void;
   onRunForcedAlignment: (customPersianScript: string, targetTrackId: string) => void;
   onRestoreProsodicPunctuation?: () => void;
   onConvertColloquialToFormal?: () => void;
@@ -521,6 +535,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onSelectedTokenIdsChange,
   onRequestEditSingleWord,
   isTranscribingAsr = false,
+  isAligningHamta = false,
+  isAnalyzingSmartEdit = false,
+  studioNextStepPhase = 'SHAHAB_ASR',
   executionMode = 'LOCAL',
   cloudAsrConfigured = false,
   companionHealth = null,
@@ -541,6 +558,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onSwitchToLocalExecutionMode,
   onSeekSec,
   onRunPersianAsr,
+  onPrimaryNextStep,
   onRunForcedAlignment,
   prosodyAndChaptersReport,
   onApplyCustomLexicon,
@@ -618,7 +636,33 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     shahabBrowserPrep?.state === 'CHECKING' ||
     shahabBrowserPrep?.state === 'DOWNLOADING' ||
     shahabBrowserPrep?.state === 'VERIFYING';
-  const primaryNextStepDisabled = isTranscribingAsr || (browserPrepBusy && !hasLocalAsrReady);
+  const nextStepLabels = labelsForStudioNextStepPhase(studioNextStepPhase);
+  const showPrimaryNextStepCta = isStudioNextStepCtaVisible(studioNextStepPhase);
+  const primaryNextStepBusy =
+    isTranscribingAsr ||
+    isAligningHamta ||
+    isAnalyzingSmartEdit ||
+    (studioNextStepPhase === 'SHAHAB_ASR' && browserPrepBusy && !hasLocalAsrReady);
+  const primaryNextStepDisabled = primaryNextStepBusy;
+  const handlePrimaryNextStepClick = onPrimaryNextStep ?? onRunPersianAsr;
+  const primaryBusyLabelFa = isAligningHamta
+    ? 'در حال هم‌ترازی همتا...'
+    : isAnalyzingSmartEdit
+      ? 'در حال تحلیل تدوین هوشمند...'
+      : isTranscribingAsr
+        ? 'در حال رونویسی...'
+        : browserPrepBusy && !hasLocalAsrReady
+          ? 'آماده‌سازی...'
+          : nextStepLabels.buttonFa;
+  const primaryBusyLabelEn = isAligningHamta
+    ? 'Aligning with HAMTA...'
+    : isAnalyzingSmartEdit
+      ? 'Analyzing Smart Edit...'
+      : isTranscribingAsr
+        ? 'Transcribing...'
+        : browserPrepBusy && !hasLocalAsrReady
+          ? 'Preparing...'
+          : nextStepLabels.buttonEn;
 
   useEffect(() => {
     if (!focusPulseNonce) return;
@@ -1408,64 +1452,59 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               )}
             </button>
 
-            <button
-              type="button"
-              data-testid="btn-run-persian-asr"
-              data-primary-cta="marhale-baadi"
-              disabled={primaryNextStepDisabled}
-              onClick={onRunPersianAsr}
-              title={
-                isFa
-                  ? 'موتور شهاب گفتار فارسی شما را به متن تبدیل می‌کند.'
-                  : 'SHAHAB converts your Persian speech to text.'
-              }
-              aria-label={
-                isTranscribingAsr
-                  ? isFa
-                    ? 'در حال رونویسی با موتور شهاب'
-                    : 'Transcribing with SHAHAB'
-                  : browserPrepBusy && !hasLocalAsrReady
+            {showPrimaryNextStepCta ? (
+              <button
+                type="button"
+                data-testid="btn-run-persian-asr"
+                data-primary-cta="marhale-baadi"
+                data-studio-next-phase={studioNextStepPhase}
+                disabled={primaryNextStepDisabled}
+                onClick={handlePrimaryNextStepClick}
+                title={isFa ? nextStepLabels.titleFa : nextStepLabels.titleEn}
+                aria-label={
+                  primaryNextStepBusy
                     ? isFa
-                      ? 'در حال آماده‌سازی موتور شهاب'
-                      : 'Preparing SHAHAB engine'
+                      ? primaryBusyLabelFa
+                      : primaryBusyLabelEn
                     : isFa
-                      ? 'مرحله بعدی: رونویسی با موتور شهاب'
-                      : 'Next step: transcribe with SHAHAB'
-              }
-              className={`avp-btn avp-btn-sm min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[26px] sm:h-[26px] shrink-0 ${
-                tokens.length === 0 ? 'avp-btn-primary' : 'avp-btn-tonal'
-              }`}
-            >
-              {isTranscribingAsr || (browserPrepBusy && !hasLocalAsrReady) ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-              )}
-              <span className="hidden sm:inline">
-                {isTranscribingAsr
-                  ? isFa
-                    ? 'در حال رونویسی...'
-                    : 'Transcribing...'
-                  : browserPrepBusy && !hasLocalAsrReady
-                    ? isFa
-                      ? 'آماده‌سازی...'
-                      : 'Preparing...'
-                    : isFa
-                      ? 'مرحله بعدی'
-                      : 'Next step'}
+                      ? nextStepLabels.ariaFa
+                      : nextStepLabels.ariaEn
+                }
+                className={`avp-btn avp-btn-sm min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[26px] sm:h-[26px] shrink-0 ${
+                  studioNextStepPhase === 'SHAHAB_ASR' ? 'avp-btn-primary' : 'avp-btn-tonal'
+                }`}
+              >
+                {primaryNextStepBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : studioNextStepPhase === 'HAMTA_ALIGN' ? (
+                  <Languages className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                ) : studioNextStepPhase === 'SMART_EDIT' ? (
+                  <Wand2 className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">
+                  {isFa ? primaryBusyLabelFa : primaryBusyLabelEn}
+                </span>
+              </button>
+            ) : (
+              <span
+                data-testid="studio-final-confirm-hint"
+                data-studio-next-phase={studioNextStepPhase}
+                className="hidden sm:inline text-[11px] text-[var(--avp-text-secondary)] px-2"
+              >
+                {isFa ? nextStepLabels.helperFa : nextStepLabels.helperEn}
               </span>
-            </button>
+            )}
           </div>
         </div>
 
-        {tokens.length === 0 ? (
+        {showPrimaryNextStepCta ? (
           <p
             data-testid="shahab-primary-cta-copy"
             className="px-3 sm:px-4 pb-2 text-[11px] text-[var(--avp-text-secondary)]"
           >
-            {isFa
-              ? 'موتور شهاب گفتار فارسی شما را به متن تبدیل می‌کند.'
-              : 'SHAHAB converts your Persian speech into text.'}
+            {isFa ? nextStepLabels.helperFa : nextStepLabels.helperEn}
           </p>
         ) : null}
 
@@ -2224,38 +2263,27 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 : 'No transcript has been generated for this audio yet'}
             </p>
             <p className="text-xs text-[var(--avp-text-muted)] max-w-md mx-auto">
-              {isFa
-                ? 'موتور شهاب گفتار فارسی شما را به متن تبدیل می‌کند.'
-                : 'SHAHAB converts your Persian speech into text.'}
+              {isFa ? nextStepLabels.helperFa : nextStepLabels.helperEn}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                data-testid="btn-empty-next-step"
-                data-primary-cta="marhale-baadi"
-                disabled={primaryNextStepDisabled}
-                onClick={onRunPersianAsr}
-                className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[32px]"
-              >
-                {isTranscribingAsr || (browserPrepBusy && !hasLocalAsrReady) ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-                )}
-                <span>
-                  {isTranscribingAsr
-                    ? isFa
-                      ? 'در حال رونویسی...'
-                      : 'Transcribing...'
-                    : browserPrepBusy && !hasLocalAsrReady
-                      ? isFa
-                        ? 'آماده‌سازی موتور شهاب...'
-                        : 'Preparing SHAHAB...'
-                      : isFa
-                        ? 'مرحله بعدی'
-                        : 'Next step'}
-                </span>
-              </button>
+              {showPrimaryNextStepCta ? (
+                <button
+                  type="button"
+                  data-testid="btn-empty-next-step"
+                  data-primary-cta="marhale-baadi"
+                  data-studio-next-phase={studioNextStepPhase}
+                  disabled={primaryNextStepDisabled}
+                  onClick={handlePrimaryNextStepClick}
+                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[32px]"
+                >
+                  {primaryNextStepBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                  <span>{isFa ? primaryBusyLabelFa : primaryBusyLabelEn}</span>
+                </button>
+              ) : null}
 
               <button
                 type="button"
