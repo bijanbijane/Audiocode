@@ -1097,6 +1097,60 @@ export class StudioWorkflowController {
     return { ok: true, failure: null };
   }
 
+  /** Engine III Phase B — bulk approve (atomic batch when possible). */
+  public applyHumanDecisionBatch(params: {
+    readonly action: 'APPROVE' | 'REJECT';
+    readonly proposalIds: readonly string[];
+    readonly reason?: string;
+    readonly nowMs?: number;
+  }): { readonly ok: boolean; readonly appliedCount: number; readonly failure: EditValidationFailure | null } {
+    const edl = this.state.edlSnapshot;
+    const src = this.state.sourceAudio;
+    if (!edl || !src) return { ok: false, appliedCount: 0, failure: null };
+    if (params.proposalIds.length === 0) {
+      return { ok: true, appliedCount: 0, failure: null };
+    }
+
+    if (params.action === 'APPROVE') {
+      const result = EditDecisionEngine.approveProposalBatch(edl, params.proposalIds, {
+        reason: params.reason ?? 'Engine III bulk approval',
+        nowMs: params.nowMs,
+        expectedEdlRevision: edl.edlVersion,
+        expectedSourceRevision: edl.sourceRevision ?? edl.sourceAudioHash,
+        expectedTranscriptRevision: edl.transcriptVersion,
+      });
+      if (!result.ok) {
+        return { ok: false, appliedCount: 0, failure: result.failure };
+      }
+      this.setState({
+        edlSnapshot: result.snapshot,
+        edlUndoStack: [...this.state.edlUndoStack, edl].slice(-50),
+        edlRedoStack: [],
+      });
+      return { ok: true, appliedCount: params.proposalIds.length, failure: null };
+    }
+
+    let next = edl;
+    let appliedCount = 0;
+    for (const proposalId of params.proposalIds) {
+      const result = EditDecisionEngine.rejectProposal(next, proposalId, {
+        reason: params.reason ?? 'Engine III bulk rejection',
+        nowMs: params.nowMs,
+      });
+      if (!result.ok) {
+        return { ok: false, appliedCount, failure: result.failure };
+      }
+      next = result.snapshot;
+      appliedCount += 1;
+    }
+    this.setState({
+      edlSnapshot: next,
+      edlUndoStack: [...this.state.edlUndoStack, edl].slice(-50),
+      edlRedoStack: [],
+    });
+    return { ok: true, appliedCount, failure: null };
+  }
+
   public reviseProposalBoundaries(params: {
     readonly proposalId: string;
     readonly newStartSample: number;

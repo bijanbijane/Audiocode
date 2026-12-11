@@ -7,3 +7,4 @@ export * from './EditConflictResolver';
 export * from './EditDecisionValidator';
 export * from './EditDecisionEngine';
 export * from './ShahabToEngine02Adapter';
+export * from './EngineIiiTranscriptApply';

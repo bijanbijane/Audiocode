@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookOpenCheck,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -21,7 +22,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { EditDecisionListSnapshot, EditProposal } from '../ai-engine/edit-decision';
+import {
+  buildEngineIiiCleanedPreview,
+  confidenceBucketLabel,
+  collectApprovedTextDeletionTokenIds,
+  EditDecisionListSnapshot,
+  EditProposal,
+  isEngineIiiTextDeletionOperation,
+} from '../ai-engine/edit-decision';
 import { SpeechEventAnalysisResult } from '../ai-engine/speech-events';
 import { PersianWordToken } from '../contracts/v1_2';
 import { flicksToSamples, flicksToSeconds } from '../engine/timebase';
@@ -40,6 +48,15 @@ import {
 import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters';
 import { hasRtlCharacters } from '../utils/bidi';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
+import { AccessibleModal } from './AccessibleModal';
+
+type EdlCategoryFilter =
+  | 'all'
+  | 'FILLER'
+  | 'REPETITION'
+  | 'SILENCE'
+  | 'FALSE_START'
+  | 'OTHER';
 
 interface EdlReviewPanelProps {
   locale: 'fa' | 'en';
@@ -56,6 +73,9 @@ interface EdlReviewPanelProps {
   onRunAnalysis: () => void;
   onApproveProposal: (proposalId: string) => void;
   onRejectProposal: (proposalId: string) => void;
+  onApproveProposalBatch?: (proposalIds: readonly string[]) => void;
+  onRejectProposalBatch?: (proposalIds: readonly string[]) => void;
+  onConfirmApplyTextDeletions?: (tokenIds: readonly string[], proposalIds: readonly string[]) => void;
   onRequestReviewProposal: (proposalId: string) => void;
   onReviseBoundaryMs: (proposalId: string, deltaStartMs: number, deltaEndMs: number) => void;
   onPreviewProposal: (proposal: EditProposal, mode: 'before' | 'after') => void;
@@ -151,6 +171,9 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
   onRunAnalysis,
   onApproveProposal,
   onRejectProposal,
+  onApproveProposalBatch,
+  onRejectProposalBatch,
+  onConfirmApplyTextDeletions,
   onRequestReviewProposal,
   onReviseBoundaryMs,
   onPreviewProposal,
@@ -171,6 +194,9 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
   const [activeTab, setActiveTab] = useState<PanelTab>('edl');
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(forceExpanded);
   const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<EdlCategoryFilter>('all');
+  const [selectedProposalIds, setSelectedProposalIds] = useState<Set<string>>(() => new Set());
+  const [showConfirmApply, setShowConfirmApply] = useState(false);
 
   useEffect(() => {
     if (forceExpanded) {
@@ -418,6 +444,83 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
   const approvedCount = proposals.filter((p) => p.status === 'APPROVED').length;
   const events = speechEventResult?.events ?? [];
 
+  const proposalCategory = (prop: EditProposal): EdlCategoryFilter => {
+    if (prop.eventCategory === 'FILLER') return 'FILLER';
+    if (
+      prop.eventCategory === 'WORD_REPETITION' ||
+      prop.eventCategory === 'SYLLABLE_REPETITION' ||
+      prop.eventCategory === 'STUTTER' ||
+      prop.operation === 'REMOVE_ACCIDENTAL_REPETITION'
+    ) {
+      return 'REPETITION';
+    }
+    if (prop.eventCategory === 'SILENCE' || prop.operation === 'SHORTEN_SILENCE') return 'SILENCE';
+    if (
+      prop.eventCategory === 'FALSE_START' ||
+      prop.eventCategory === 'SELF_CORRECTION' ||
+      prop.eventSubtype === 'ABANDONED_PHRASE' ||
+      prop.operation === 'REVIEW_FALSE_START'
+    ) {
+      return 'FALSE_START';
+    }
+    return 'OTHER';
+  };
+
+  const filteredProposals = useMemo(() => {
+    if (categoryFilter === 'all') return proposals;
+    return proposals.filter((p) => proposalCategory(p) === categoryFilter);
+  }, [proposals, categoryFilter]);
+
+  const applyPlan = useMemo(() => {
+    const ids =
+      selectedProposalIds.size > 0
+        ? selectedProposalIds
+        : new Set(
+            proposals.filter((p) => p.status === 'APPROVED').map((p) => p.proposalId),
+          );
+    return collectApprovedTextDeletionTokenIds(proposals, ids);
+  }, [proposals, selectedProposalIds]);
+
+  const toggleProposalSelected = (proposalId: string) => {
+    setSelectedProposalIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(proposalId)) next.delete(proposalId);
+      else next.add(proposalId);
+      return next;
+    });
+  };
+
+  const selectAllFiltered = () => {
+    setSelectedProposalIds(new Set(filteredProposals.map((p) => p.proposalId)));
+  };
+
+  const deselectAllProposals = () => setSelectedProposalIds(new Set());
+
+  const handleBulkApprove = () => {
+    const ids =
+      selectedProposalIds.size > 0
+        ? Array.from(selectedProposalIds)
+        : filteredProposals
+            .filter((p) => p.status === 'PROPOSED' || p.status === 'NEEDS_REVIEW')
+            .map((p) => p.proposalId);
+    if (ids.length === 0) return;
+    if (onApproveProposalBatch) onApproveProposalBatch(ids);
+    else for (const id of ids) onApproveProposal(id);
+  };
+
+  const handleBulkReject = () => {
+    const ids =
+      selectedProposalIds.size > 0
+        ? Array.from(selectedProposalIds)
+        : filteredProposals
+            .filter((p) => p.status !== 'REJECTED')
+            .map((p) => p.proposalId);
+    if (ids.length === 0) return;
+    if (onRejectProposalBatch) onRejectProposalBatch(ids);
+    else for (const id of ids) onRejectProposal(id);
+    setSelectedProposalIds(new Set());
+  };
+
   const drawerVisible = forceExpanded || isDrawerOpen;
 
   return (
@@ -657,7 +760,89 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {proposals.map((prop) => {
+                  <div
+                    data-testid="edl-phase-b-toolbar"
+                    className="flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--avp-border-subtle)] bg-[var(--avp-surface)]/80 p-1.5"
+                  >
+                    <label className="inline-flex items-center gap-1 text-[11px] text-[var(--avp-text-secondary)]">
+                      <span>{isFa ? 'فیلتر' : 'Filter'}</span>
+                      <select
+                        data-testid="edl-category-filter"
+                        value={categoryFilter}
+                        onChange={(e) => setCategoryFilter(e.target.value as EdlCategoryFilter)}
+                        className="min-h-[32px] sm:min-h-[24px] rounded border border-[var(--avp-border)] bg-[var(--avp-surface)] px-1.5 text-[11px]"
+                      >
+                        <option value="all">{isFa ? 'همه' : 'All'}</option>
+                        <option value="FILLER">{isFa ? 'تپق/پرکننده' : 'Filler'}</option>
+                        <option value="REPETITION">{isFa ? 'تکرار' : 'Repetition'}</option>
+                        <option value="SILENCE">{isFa ? 'سکوت' : 'Silence'}</option>
+                        <option value="FALSE_START">{isFa ? 'شروع ناتمام' : 'False start'}</option>
+                        <option value="OTHER">{isFa ? 'سایر' : 'Other'}</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="btn-edl-select-all"
+                      onClick={selectAllFiltered}
+                      className="avp-btn avp-btn-sm avp-btn-ghost min-h-[32px] sm:min-h-[24px] px-1.5 text-[11px]"
+                    >
+                      <CheckCheck className="w-3 h-3" aria-hidden="true" />
+                      <span>{isFa ? 'انتخاب همه' : 'Select all'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-edl-deselect-all"
+                      onClick={deselectAllProposals}
+                      className="avp-btn avp-btn-sm avp-btn-ghost min-h-[32px] sm:min-h-[24px] px-1.5 text-[11px]"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                      <span>{isFa ? 'لغو انتخاب' : 'Deselect'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-edl-bulk-approve"
+                      onClick={handleBulkApprove}
+                      className="avp-btn avp-btn-sm avp-btn-secondary min-h-[32px] sm:min-h-[24px] px-1.5 text-[11px]"
+                    >
+                      <Check className="w-3 h-3" aria-hidden="true" />
+                      <span>{isFa ? 'تأیید انتخاب' : 'Approve selected'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-edl-bulk-reject"
+                      onClick={handleBulkReject}
+                      className="avp-btn avp-btn-sm avp-btn-ghost min-h-[32px] sm:min-h-[24px] px-1.5 text-[11px]"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                      <span>{isFa ? 'رد انتخاب' : 'Reject selected'}</span>
+                    </button>
+                    {onConfirmApplyTextDeletions && (
+                      <button
+                        type="button"
+                        data-testid="btn-edl-open-confirm-apply"
+                        disabled={applyPlan.tokenIds.length === 0}
+                        onClick={() => setShowConfirmApply(true)}
+                        className="avp-btn avp-btn-sm avp-btn-tonal min-h-[32px] sm:min-h-[24px] px-1.5 text-[11px] ms-auto"
+                      >
+                        <Scissors className="w-3 h-3" aria-hidden="true" />
+                        <span>
+                          {isFa
+                            ? `تأیید و اعمال حذف‌ها (${formatNumberForLocale(applyPlan.tokenIds.length, { persianDigits })})`
+                            : `Confirm and Apply Deletions (${applyPlan.tokenIds.length})`}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredProposals.length === 0 ? (
+                    <p className="text-[11.5px] text-[var(--avp-text-muted)] py-2 text-center">
+                      {isFa
+                        ? 'با فیلتر فعلی پیشنهادی باقی نمانده است.'
+                        : 'No proposals match the current filter.'}
+                    </p>
+                  ) : null}
+
+                  {filteredProposals.map((prop) => {
                     const activeRange = prop.proposedRange ?? prop.originalRange;
                     const startSample = activeRange?.startSample ?? 0;
                     const endSample = activeRange?.endSample ?? 0;
@@ -667,6 +852,12 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                     const durationMs = Math.round((endSec - startSec) * 1000);
                     const isExpanded = expandedProposalId === prop.proposalId;
                     const operationLabel = formatEdlOperationLabel(prop.operation, isFa);
+                    const preview = buildEngineIiiCleanedPreview({
+                      tokens,
+                      relatedTokenIds: prop.relatedTokenIds,
+                      relatedText: prop.relatedText,
+                    });
+                    const isSelected = selectedProposalIds.has(prop.proposalId);
 
                     return (
                       <div
@@ -676,6 +867,14 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              data-testid={`edl-select-${prop.proposalId}`}
+                              checked={isSelected}
+                              onChange={() => toggleProposalSelected(prop.proposalId)}
+                              aria-label={isFa ? 'انتخاب پیشنهاد' : 'Select proposal'}
+                              className="accent-[var(--avp-accent)]"
+                            />
                             {riskIcon(prop.risk.overallLevel)}
                             <span className="font-semibold text-[var(--avp-text)]">
                               {operationLabel}
@@ -683,6 +882,9 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                             <span className="text-[var(--avp-text-muted)]">·</span>
                             <span className="text-[var(--avp-text-secondary)]">
                               {statusLabel(prop.status, isFa)}
+                            </span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--avp-surface)] text-[var(--avp-text-muted)]">
+                              {confidenceBucketLabel(prop.confidenceClassification, isFa)}
                             </span>
                           </div>
 
@@ -703,6 +905,30 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                             ? prop.explanationFa
                             : `${operationLabel} (${prop.risk.overallLevel} risk · ${durationMs}ms)`}
                         </p>
+
+                        {isEngineIiiTextDeletionOperation(prop.operation) && (
+                          <div
+                            data-testid={`edl-side-by-side-${prop.proposalId}`}
+                            className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 rounded-md border border-[var(--avp-border-subtle)] bg-[var(--avp-surface)]/70 p-1.5"
+                          >
+                            <div>
+                              <div className="text-[10px] font-semibold text-[var(--avp-text-muted)] mb-0.5">
+                                {isFa ? 'متن اصلی' : 'Original'}
+                              </div>
+                              <p className="text-[var(--avp-text)] leading-relaxed break-words">
+                                {preview.original || '—'}
+                              </p>
+                            </div>
+                            <div>
+                              <div className="text-[10px] font-semibold text-[var(--avp-text-muted)] mb-0.5">
+                                {isFa ? 'پیشنهاد پاک‌شده' : 'Proposed cleaned'}
+                              </div>
+                              <p className="text-[var(--avp-accent-text)] leading-relaxed break-words">
+                                {preview.cleaned || (isFa ? '(حذف کامل بازه)' : '(range removed)')}
+                              </p>
+                            </div>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-1 pt-0.5">
                           <button
@@ -1034,6 +1260,56 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
           )}
         </div>
       )}
+
+      <AccessibleModal
+        isOpen={showConfirmApply}
+        onClose={() => setShowConfirmApply(false)}
+        labelledBy="edl-confirm-apply-title"
+        dir={isFa ? 'rtl' : 'ltr'}
+        dataTestId="edl-confirm-apply-modal"
+      >
+        <div className="bg-[var(--avp-surface)] rounded-xl border border-[var(--avp-border)] shadow-xl max-w-lg w-[min(94vw,32rem)] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--avp-border)] space-y-1.5">
+            <h3 id="edl-confirm-apply-title" className="text-sm font-bold text-[var(--avp-text)]">
+              {isFa ? 'تأیید و اعمال حذف‌ها' : 'Confirm and Apply Deletions'}
+            </h3>
+            <p className="text-[12px] text-[var(--avp-text-secondary)] leading-relaxed">
+              {isFa
+                ? `${formatNumberForLocale(applyPlan.tokenIds.length, { persianDigits })} واژه از ${formatNumberForLocale(applyPlan.proposalIds.length, { persianDigits })} پیشنهاد تأییدشده به‌صورت علامت‌حذف غیرمخرب روی رونویسی اعمال می‌شوند. صوت منبع فقط در صورت برش جداگانه تغییر می‌کند.`
+                : `${applyPlan.tokenIds.length} word(s) from ${applyPlan.proposalIds.length} approved proposal(s) will be soft-deleted in the transcript. Source audio changes only via a separate cut.`}
+            </p>
+            {applyPlan.skippedSilenceOrNonText > 0 && (
+              <p className="text-[11px] text-[var(--avp-warning-text)]">
+                {isFa
+                  ? `${formatNumberForLocale(applyPlan.skippedSilenceOrNonText, { persianDigits })} پیشنهاد سکوت/غیرمتنی در این مرحله به حذف متن تبدیل نمی‌شود.`
+                  : `${applyPlan.skippedSilenceOrNonText} silence/non-text proposal(s) are not converted to transcript deletions.`}
+              </p>
+            )}
+          </div>
+          <div className="px-5 py-3 flex justify-end gap-2">
+            <button
+              type="button"
+              className="avp-btn avp-btn-outline"
+              onClick={() => setShowConfirmApply(false)}
+            >
+              {isFa ? 'انصراف' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              data-testid="btn-confirm-apply-edl-deletions"
+              className="avp-btn avp-btn-primary"
+              disabled={!onConfirmApplyTextDeletions || applyPlan.tokenIds.length === 0}
+              onClick={() => {
+                onConfirmApplyTextDeletions?.(applyPlan.tokenIds, applyPlan.proposalIds);
+                setShowConfirmApply(false);
+                setSelectedProposalIds(new Set());
+              }}
+            >
+              {isFa ? 'تأیید و اعمال حذف‌ها' : 'Confirm and Apply Deletions'}
+            </button>
+          </div>
+        </div>
+      </AccessibleModal>
     </section>
   );
 };

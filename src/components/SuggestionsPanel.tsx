@@ -978,7 +978,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
         <div className="w-full rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] text-[var(--avp-text)] shadow-[var(--avp-shadow-md)] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--avp-border)] flex items-center justify-between">
             <h3 id="edit-plan-modal-title" className="text-sm font-bold">
-              {isFa ? 'خلاصه برنامه تدوین (Edit Plan)' : 'Review Edit Plan'}
+              {isFa ? 'تأیید و اعمال حذف‌ها' : 'Confirm and Apply Deletions'}
             </h3>
             <button
               type="button"
@@ -1068,7 +1068,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
               onClick={handleConfirmExecuteEditPlan}
               className="avp-btn avp-btn-primary"
             >
-              {isFa ? 'اجرای برنامه تدوین' : 'Execute Edit Plan'}
+              {isFa ? 'تأیید و اعمال حذف‌ها' : 'Confirm and Apply Deletions'}
             </button>
           </div>
         </div>
