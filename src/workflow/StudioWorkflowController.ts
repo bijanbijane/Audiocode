@@ -266,6 +266,8 @@ export function buildTranscriptSegmentsFromTokens(
           t.confidenceAvailable !== false &&
           t.timingValid !== false &&
           t.alignmentSource !== 'Estimated' &&
+          t.alignmentSource !== 'ESTIMATED_WORD' &&
+          t.alignmentSource !== 'AcousticSnap' &&
           t.alignmentSource !== 'SegmentAnchored',
       )
       .map((t) => t.confidence)

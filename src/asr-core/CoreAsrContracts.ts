@@ -20,7 +20,13 @@ export type DetectedLanguageTag = 'fa' | 'en' | 'fa-en' | 'unknown' | 'uncertain
 
 export type ConfidenceStatus = 'CALIBRATED' | 'UNAVAILABLE_UNCALIBRATED';
 
-export type TimestampGranularity = 'RECORDING' | 'SEGMENT' | 'WORD' | 'UNAVAILABLE';
+export type TimestampGranularity =
+  | 'RECORDING'
+  | 'SEGMENT'
+  | 'WORD'
+  | 'MIXED'
+  | 'UNAVAILABLE'
+  | 'TIMING_UNAVAILABLE';
 
 export type StreamingExecutionCategory =
   | 'NATIVE_INCREMENTAL_STREAMING'

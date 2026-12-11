@@ -113,10 +113,13 @@ export interface ExportTimingAssessment {
 
 export function isGenuineAcousticWordToken(tok: PersianWordToken): boolean {
   if (tok.timingValid === false) return false;
-  // AcousticSnap / Estimated / SegmentAnchored are never genuine acoustic word timings.
   if (
     tok.alignmentSource === 'Estimated' ||
+    tok.alignmentSource === 'ESTIMATED_WORD' ||
     tok.alignmentSource === 'SegmentAnchored' ||
+    tok.alignmentSource === 'SEGMENT' ||
+    tok.alignmentSource === 'TIMING_UNAVAILABLE' ||
+    // AC-07-001: AcousticSnap must never be treated as acoustic word timing.
     tok.alignmentSource === 'AcousticSnap'
   ) {
     return false;
@@ -134,7 +137,7 @@ export function isGenuineAcousticWordToken(tok: PersianWordToken): boolean {
   ) {
     return false;
   }
-  return tok.alignmentSource === 'ForcedAlignment' || tok.alignmentSource === 'ASR';
+  return tok.alignmentSource === 'ForcedAlignment' || tok.alignmentSource === 'ASR' || tok.alignmentSource === 'ASR_WORD';
 }
 
 export function assessTranscriptTokensForExport(

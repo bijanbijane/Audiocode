@@ -28,7 +28,6 @@
  *   the `±1.5s` neighborhood (`~96 KiB`) around each nominal split point.
  */
 
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -45,6 +44,11 @@ import {
   isFfmpegAvailable,
   probeAudioStreamInfo,
 } from './CoreAudioIngestion';
+import { decodeContainerToWavAsync } from './AsyncFfmpegDecode';
+import {
+  decideMultichannelPolicy,
+  downmixWithMultichannelPolicy,
+} from './MultichannelLayoutPolicy';
 
 export const CANONICAL_TARGET_SAMPLE_RATE_HZ = 16_000;
 export const MAX_INGESTION_IO_CHUNK_BYTES = 256 * 1024; // 256 KiB per read/write buffer
@@ -371,51 +375,13 @@ export function downmixPlanarChunkWithPolicy(
   inspection: StereoChannelInspection,
   outMono: Float32Array,
 ): void {
-  const chCount = planar.length;
-  if (chCount === 1) {
-    const ch0 = planar[0];
-    for (let i = 0; i < frameCount; i++) {
-      const v = ch0[i];
-      outMono[i] = Number.isFinite(v) ? v : 0;
-    }
-    return;
-  }
-
-  const left = planar[0];
-  const right = planar[1];
-  const preferLeft = inspection.leftRmsDb >= inspection.rightRmsDb;
-
-  if (
-    inspection.policyApplied === 'LEFT_PRIMARY_PHASE_GUARD' ||
-    inspection.policyApplied === 'DOMINANT_ACTIVE_CHANNEL'
-  ) {
-    const active = preferLeft ? left : right;
-    for (let i = 0; i < frameCount; i++) {
-      const v = active[i];
-      outMono[i] = Number.isFinite(v) ? v : 0;
-    }
-    return;
-  }
-
-  if (chCount === 2) {
-    for (let i = 0; i < frameCount; i++) {
-      const l = Number.isFinite(left[i]) ? left[i] : 0;
-      const r = Number.isFinite(right[i]) ? right[i] : 0;
-      outMono[i] = (l + r) * 0.5;
-    }
-    return;
-  }
-
-  // >2 channels equal-power average
-  const invCh = 1 / chCount;
-  for (let i = 0; i < frameCount; i++) {
-    let sum = 0;
-    for (let c = 0; c < chCount; c++) {
-      const v = planar[c][i];
-      if (Number.isFinite(v)) sum += v;
-    }
-    outMono[i] = sum * invCh;
-  }
+  // AC-07-004: energy-aware multichannel selection (preserves speech beyond L/R).
+  const decision = decideMultichannelPolicy({
+    channelCount: planar.length,
+    channelWindows: planar.map((ch) => ch.subarray(0, frameCount)),
+    stereoInspection: inspection,
+  });
+  downmixWithMultichannelPolicy(planar, frameCount, decision, inspection, outMono);
 }
 
 export interface FileBackedCanonicalAudioSource {
@@ -760,34 +726,21 @@ export async function createStreamingCanonicalAudioSource(params: {
       originalSampleRateHz = streamInfo.sampleRateHz;
       originalChannels = streamInfo.channels;
       sourceEncoding = 'container';
-      const probeChannels = Math.max(1, Math.min(2, streamInfo.channels));
+      // AC-07-004: preserve up to 8 channels through decode so speech beyond L/R is selectable.
+      const probeChannels = Math.max(1, Math.min(8, streamInfo.channels));
       const decodedWavPath = path.join(jobDir, 'ffmpeg_decoded_16k.wav');
 
-      execFileSync(
-        'ffmpeg',
-        [
-          '-y',
-          '-v',
-          'error',
-          '-i',
-          sourceFilePath,
-          '-vn',
-          '-t',
-          String(MAX_DECODED_DURATION_SEC),
-          '-fs',
-          String(MAX_DECODED_PCM_BYTES),
-          '-acodec',
-          'pcm_s16le',
-          '-ar',
-          String(CANONICAL_TARGET_SAMPLE_RATE_HZ),
-          '-ac',
-          String(probeChannels),
-          '-f',
-          'wav',
-          decodedWavPath,
-        ],
-        { timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] },
-      );
+      // AC-07-005: async FFmpeg with AbortSignal (no execFileSync on event loop).
+      await decodeContainerToWavAsync({
+        sourceFilePath,
+        decodedWavPath,
+        sampleRateHz: CANONICAL_TARGET_SAMPLE_RATE_HZ,
+        channels: probeChannels,
+        maxDurationSec: MAX_DECODED_DURATION_SEC,
+        maxBytes: MAX_DECODED_PCM_BYTES,
+        signal: params.signal,
+        timeoutMs: 60_000,
+      });
 
       const decStat = fs.statSync(decodedWavPath);
       const decHeaderBuf = Buffer.allocUnsafe(Math.min(4096, decStat.size));

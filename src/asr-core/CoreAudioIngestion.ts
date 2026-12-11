@@ -7,7 +7,7 @@
  * so out-of-phase L/R cancellation or single-dead-channel stereo recordings are never destroyed.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -481,36 +481,43 @@ export function ingestAudioBufferToCanonical16kMono(params: {
     // Preserve 2 channels for stereo so L/R Stereo Phase Guard runs;
     // for >2ch surround (e.g. 5.1/7.1), let FFmpeg downmix ALL channels to mono (-ac 1)
     // instead of truncating channels 3..N (such as the center dialogue channel).
-    const probeChannels = streamInfo.channels === 2 ? 2 : 1;
+    // AC-07-004: preserve up to 8 channels so speech beyond L/R is selectable.
+    const probeChannels = Math.max(1, Math.min(8, streamInfo.channels));
 
-    // Decode via ffmpeg at 16kHz with strict duration & output size caps
-    execFileSync(
-      resolveFfmpegBinary(),
-      [
-        '-y',
-        '-v',
-        'error',
-        '-i',
-        inputPath,
-        '-vn',
-        '-t',
-        String(MAX_DECODED_DURATION_SEC),
-        '-fs',
-        String(MAX_DECODED_PCM_BYTES),
-        '-af',
-        resolveResamplerFilter(),
-        '-acodec',
-        'pcm_s16le',
-        '-ar',
-        String(TARGET_SR),
-        '-ac',
-        String(probeChannels),
-        '-f',
-        's16le',
-        outStereo16kRaw,
-      ],
-      { timeout: 25_000, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+    // AC-07-005: do not use execFileSync for decode. Prefer async helper; sync path uses spawnSync only.
+    const decodeArgs = [
+      '-y',
+      '-v',
+      'error',
+      '-i',
+      inputPath,
+      '-vn',
+      '-t',
+      String(MAX_DECODED_DURATION_SEC),
+      '-fs',
+      String(MAX_DECODED_PCM_BYTES),
+      '-af',
+      resolveResamplerFilter(),
+      '-acodec',
+      'pcm_s16le',
+      '-ar',
+      String(TARGET_SR),
+      '-ac',
+      String(probeChannels),
+      '-f',
+      's16le',
+      outStereo16kRaw,
+    ];
+    const decodeResult = spawnSync(resolveFfmpegBinary(), decodeArgs, {
+      timeout: 25_000,
+      encoding: 'utf8',
+      maxBuffer: 256 * 1024,
+    });
+    if (decodeResult.status !== 0) {
+      throw new Error(
+        `FFMPEG_DECODE_FAILED: ${(decodeResult.stderr || decodeResult.error?.message || '').slice(0, 400)}`,
+      );
+    }
 
     const decodedStat = fs.statSync(outStereo16kRaw);
     if (decodedStat.size > MAX_DECODED_PCM_BYTES) {
