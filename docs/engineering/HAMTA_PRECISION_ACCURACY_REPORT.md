@@ -60,6 +60,11 @@ These numbers prove harness + CTC decode consistency on a **synthetic** controll
 | First / last word delete (48 kHz) | Pass |
 | Consecutive deletes with projection | Pass |
 | Unsupported sample rate rejection | Pass |
+| Missing token / invalid range rejection | Pass |
+| 44.1 kHz mono READY cut | Pass |
+| Long (40-token) mid-file projection | Pass |
+| History-style undo/redo range restore | Pass |
+| WordDeletionService undo/redo | Pass |
 | CTC↔PCM duration mismatch warning | Pass |
 | Duration elongated/rapid tags | Pass |
 | Independent pause classification | Pass |

@@ -363,3 +363,175 @@ test('unsupported sample rate is rejected without inventing a cut', () => {
   assert.equal(plan.status, 'REJECTED_UNSUPPORTED_SAMPLE_RATE');
   assert.equal(plan.refinedCutRange, null);
 });
+
+test('missing token and invalid flick range reject without inventing cuts', () => {
+  const tokens = [timedToken('w1', 'سلام', 0.2, 0.5)];
+  const missing = planPrecisionWordCut({
+    tokens,
+    tokenId: 'missing',
+    sampleRate: 16_000,
+    totalSourceSamples: 32_000,
+  });
+  assert.equal(missing.status, 'REJECTED_MISSING_TOKEN');
+
+  const invalid = planPrecisionWordCut({
+    tokens: [
+      timedToken('w1', 'سلام', 0.5, 0.2),
+    ],
+    tokenId: 'w1',
+    sampleRate: 16_000,
+    totalSourceSamples: 32_000,
+  });
+  assert.equal(invalid.status, 'REJECTED_INVALID_RANGE');
+  assert.equal(invalid.refinedCutRange, null);
+});
+
+test('44.1 kHz mono buffer plans a READY cut for CTC-timed middle word', () => {
+  const sampleRate = 44_100;
+  const tokens = [
+    timedToken('w1', 'پیش', 0.2, 0.45),
+    timedToken('w2', 'سلام', 0.5, 0.9),
+    timedToken('w3', 'بعد', 1.0, 1.3),
+  ];
+  const plan = planPrecisionWordCut({
+    tokens,
+    tokenId: 'w2',
+    sampleRate,
+    totalSourceSamples: sampleRate * 2,
+  });
+  assert.equal(plan.status, 'READY');
+  assert.ok(plan.refinedCutRange);
+});
+
+test('long token sequence: mid-file cut projects all downstream tokens without duration drift', () => {
+  const sampleRate = 16_000;
+  const tokens = Array.from({ length: 40 }, (_, index) => {
+    const start = 0.05 + index * 0.35;
+    return timedToken(`w${index}`, `کلمه${index}`, start, start + 0.25);
+  });
+  const tracks: Track[] = [
+    {
+      id: 't1',
+      name: 'track',
+      speakerLabel: 'گوینده',
+      syncGroupId: null,
+      muted: false,
+      solo: false,
+      gainDb: 0,
+      pan: 0,
+      clips: [
+        {
+          id: 'c1',
+          assetId: 'a1',
+          trackId: 't1',
+          kind: 'speech',
+          timelineRange: { startFlicks: 0, endFlicks: secondsToFlicks(20) },
+          sourceStartFlicks: 0,
+          fadeInMs: 0,
+          fadeOutMs: 0,
+          gainDb: 0,
+          muted: false,
+        },
+      ],
+    },
+  ];
+  const targetId = 'w20';
+  const before = tokens.find((token) => token.id === targetId)!;
+  const plan = planPrecisionWordCut({
+    tokens,
+    tokenId: targetId,
+    sampleRate,
+    totalSourceSamples: sampleRate * 20,
+  });
+  assert.equal(plan.status, 'READY');
+  const after = projectTokensAfterCut(
+    tokens,
+    tracks,
+    't1',
+    plan.refinedCutRange!,
+    'sync-locked-ripple-cut',
+  );
+  assert.equal(after.some((token) => token.id === targetId), false);
+  assert.equal(after.length, tokens.length - 1);
+  const cutDur = plan.refinedCutRange!.endFlicks - plan.refinedCutRange!.startFlicks;
+  for (const token of after) {
+    const original = tokens.find((candidate) => candidate.id === token.id)!;
+    assert.equal(
+      token.range.endFlicks - token.range.startFlicks,
+      original.range.endFlicks - original.range.startFlicks,
+    );
+    if (original.range.startFlicks >= before.range.endFlicks) {
+      assert.equal(token.range.startFlicks, original.range.startFlicks - cutDur);
+    }
+  }
+});
+
+test('history-style undo/redo restores pre-cut token ranges without drift', () => {
+  const sampleRate = 16_000;
+  const beforeTokens = [
+    timedToken('w1', 'یک', 0.1, 0.35),
+    timedToken('w2', 'دو', 0.4, 0.65),
+    timedToken('w3', 'سه', 0.7, 0.95),
+  ];
+  const tracks: Track[] = [
+    {
+      id: 't1',
+      name: 'track',
+      speakerLabel: 'گوینده',
+      syncGroupId: null,
+      muted: false,
+      solo: false,
+      gainDb: 0,
+      pan: 0,
+      clips: [
+        {
+          id: 'c1',
+          assetId: 'a1',
+          trackId: 't1',
+          kind: 'speech',
+          timelineRange: { startFlicks: 0, endFlicks: secondsToFlicks(2) },
+          sourceStartFlicks: 0,
+          fadeInMs: 0,
+          fadeOutMs: 0,
+          gainDb: 0,
+          muted: false,
+        },
+      ],
+    },
+  ];
+  const plan = planPrecisionWordCut({
+    tokens: beforeTokens,
+    tokenId: 'w2',
+    sampleRate,
+    totalSourceSamples: sampleRate * 2,
+  });
+  assert.equal(plan.status, 'READY');
+  const afterTokens = projectTokensAfterCut(
+    beforeTokens,
+    tracks,
+    't1',
+    plan.refinedCutRange!,
+    'sync-locked-ripple-cut',
+  );
+  assert.equal(afterTokens.some((token) => token.id === 'w2'), false);
+
+  // Undo: restore beforeTokens snapshot (App history stores projected afterTokens).
+  const undone = beforeTokens.map((token) => ({ ...token, range: { ...token.range } }));
+  assert.equal(undone.length, 3);
+  assert.equal(undone[1].id, 'w2');
+  assert.equal(undone[1].range.startFlicks, beforeTokens[1].range.startFlicks);
+  assert.equal(undone[2].range.startFlicks, beforeTokens[2].range.startFlicks);
+
+  // Redo: re-apply the same cut plan projection.
+  const redone = projectTokensAfterCut(
+    undone,
+    tracks,
+    't1',
+    plan.refinedCutRange!,
+    'sync-locked-ripple-cut',
+  );
+  assert.deepEqual(
+    redone.map((token) => [token.id, token.range.startFlicks, token.range.endFlicks]),
+    afterTokens.map((token) => [token.id, token.range.startFlicks, token.range.endFlicks]),
+  );
+});

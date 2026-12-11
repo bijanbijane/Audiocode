@@ -187,3 +187,18 @@ test('multiple tracks and adjacent deletions preserve source ranges', () => {
   assert.equal(projection.segments.some((segment) => segment.trackId === 't2'), true);
   assert.equal(projection.segments.find((segment) => segment.deletedDecisionId)?.retained, false);
 });
+
+test('undo and redo restore deletion decisions without projection drift', () => {
+  const tokens = [token('w1', 't1', 1, 1.5), token('w2', 't1', 1.5, 2)];
+  const domain = service(tokens);
+  assert.equal(domain.deleteTokens({ tokens, tokenIds: ['w1'] }).ok, true);
+  assert.deepEqual(domain.buildProjection(tokens).deletedTokenIds, ['w1']);
+
+  const undone = domain.undo(tokens);
+  assert.equal(undone.ok, true);
+  assert.deepEqual(domain.buildProjection(tokens).deletedTokenIds, []);
+
+  const redone = domain.redo(tokens);
+  assert.equal(redone.ok, true);
+  assert.deepEqual(domain.buildProjection(tokens).deletedTokenIds, ['w1']);
+});
