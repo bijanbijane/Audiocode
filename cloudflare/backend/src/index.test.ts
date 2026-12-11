@@ -192,11 +192,12 @@ test('health verifies D1 readiness without requiring signing secrets', async () 
   } as unknown as Env;
   const response = await worker.fetch(new Request('https://worker.test/healthz'), withoutSigningKeys);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    service: 'audiocode-backend',
-    status: 'ok',
-    database: 'connected',
-  });
+  const healthy = await response.json() as Record<string, unknown>;
+  assert.equal(healthy.service, 'audiocode-backend');
+  assert.equal(healthy.status, 'ok');
+  assert.equal(healthy.database, 'connected');
+  assert.equal(healthy.readinessStatus, 'HEALTHY');
+  assert.equal(healthy.contractVersion, 'aud13-health-v1');
 });
 
 test('health returns degraded when the D1 binding is unavailable', async () => {
@@ -207,11 +208,12 @@ test('health returns degraded when the D1 binding is unavailable', async () => {
   } as unknown as Env;
   const response = await worker.fetch(new Request('https://worker.test/healthz'), unavailable);
   assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), {
-    service: 'audiocode-backend',
-    status: 'degraded',
-    database: 'unavailable',
-  });
+  const degraded = await response.json() as Record<string, unknown>;
+  assert.equal(degraded.service, 'audiocode-backend');
+  assert.equal(degraded.status, 'degraded');
+  assert.equal(degraded.database, 'unavailable');
+  assert.equal(degraded.readinessStatus, 'UNAVAILABLE');
+  assert.equal(degraded.contractVersion, 'aud13-health-v1');
 });
 
 test('offline lease issuance preserves the legacy signed envelope and batches seat enforcement atomically', async () => {

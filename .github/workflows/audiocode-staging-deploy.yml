@@ -1,9 +1,18 @@
 name: AudioCode Staging Deployment
 
-# Manual-only deploy of isolated Staging Workers.
-# Targets only audiocode-*-staging + audiocode-staging-db (never Production, never R2).
+# Deploys isolated Staging Workers only (never Production, never R2).
+# Triggers on merges to main and manual dispatch. Both FE and BE deploy from
+# the exact checked-out SHA after build + contract tests + dry-run gates.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
+    inputs:
+      confirm_staging_only:
+        description: 'Type staging to confirm Production is not targeted'
+        required: true
+        default: 'staging'
 
 permissions:
   contents: read
@@ -21,24 +30,68 @@ jobs:
       # Account Bijanbijane. Prefer GitHub Environment secret; fall back to the known account id.
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '5bafb2033937006704e81afcc0b18b38' }}
     steps:
-      - name: Checkout exact branch commit
+      - name: Refuse non-staging manual confirmation
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.confirm_staging_only }}" != "staging" ]; then
+            echo "::error::Manual deploy refused: confirm_staging_only must be exactly 'staging'."
+            exit 1
+          fi
+
+      - name: Checkout exact commit SHA
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Record deploy SHA provenance
+        id: sha
+        run: |
+          set -euo pipefail
+          DEPLOY_SHA="$(git rev-parse HEAD)"
+          echo "deploy_sha=${DEPLOY_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Deploy SHA: ${DEPLOY_SHA}"
+          echo "Event: ${GITHUB_EVENT_NAME} ref=${GITHUB_REF}"
+          test "${DEPLOY_SHA}" = "${GITHUB_SHA}"
+
+      - name: Assert staging-only Wrangler targets
+        run: |
+          set -euo pipefail
+          be_name="$(node -e 'const fs=require("fs"); const t=fs.readFileSync("cloudflare/backend/wrangler.staging.toml","utf8"); const m=t.match(/^name\s*=\s*"([^"]+)"/m); if(!m) process.exit(2); process.stdout.write(m[1]);')"
+          fe_name="$(node -e 'const fs=require("fs"); const t=fs.readFileSync("cloudflare/frontend/wrangler.staging.toml","utf8"); const m=t.match(/^name\s*=\s*"([^"]+)"/m); if(!m) process.exit(2); process.stdout.write(m[1]);')"
+          be_db="$(node -e 'const fs=require("fs"); const t=fs.readFileSync("cloudflare/backend/wrangler.staging.toml","utf8"); const m=t.match(/database_name\s*=\s*"([^"]+)"/); if(!m) process.exit(2); process.stdout.write(m[1]);')"
+          fe_svc="$(node -e 'const fs=require("fs"); const t=fs.readFileSync("cloudflare/frontend/wrangler.staging.toml","utf8"); const m=t.match(/service\s*=\s*"([^"]+)"/); if(!m) process.exit(2); process.stdout.write(m[1]);')"
+          test "$be_name" = "audiocode-backend-staging"
+          test "$fe_name" = "audiocode-frontend-staging"
+          test "$be_db" = "audiocode-staging-db"
+          test "$fe_svc" = "audiocode-backend-staging"
+          # Production worker names must never appear as deploy targets in staging configs.
+          ! grep -E '^name\s*=\s*"audiocode-backend"\s*$' cloudflare/backend/wrangler.staging.toml
+          ! grep -E '^name\s*=\s*"audiocode-frontend"\s*$' cloudflare/frontend/wrangler.staging.toml
+          ! grep -E 'database_name\s*=\s*"audiocode-db"' cloudflare/backend/wrangler.staging.toml
+          echo "PASS: staging configs target only staging Workers + audiocode-staging-db"
+
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+
       - name: Set up Bun
         uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
+
       - name: Type check
         run: npm run lint
+
       - name: Test Cloudflare backend route contracts
         run: npx tsx --test cloudflare/backend/src/index.test.ts
+
       - name: Test Cloudflare frontend proxy contracts
         run: npx tsx --test cloudflare/frontend/src/index.test.ts
+
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
+
       - name: Assert release provenance (AC-11-001)
         id: provenance
         run: |
@@ -49,15 +102,28 @@ jobs:
             for (const k of ["gitSha","gitBranch","gitDirty","lockfileDigest","buildId","builtAtIso","appVersion","toolchain"]) {
               if (m[k]===undefined || m[k]===null) { console.error("missing", k); process.exit(1); }
             }
+            const expected=process.env.EXPECTED_SHA;
+            if (m.gitSha !== expected && !String(m.gitSha).startsWith(String(expected).slice(0,7))) {
+              // Accept full SHA equality; builds embed exact HEAD.
+              if (m.gitSha !== expected) {
+                console.error("manifest.gitSha mismatch", m.gitSha, expected);
+                process.exit(1);
+              }
+            }
             console.log("provenance_ok", m.gitSha, m.buildId);
           '
           ANNOTATION="$(node scripts/wrangler-deploy-annotation.mjs dist-cloudflare/release-manifest.json)"
           echo "deploy_annotation=${ANNOTATION}" >> "$GITHUB_OUTPUT"
           echo "Deploy annotation: ${ANNOTATION}"
+        env:
+          EXPECTED_SHA: ${{ steps.sha.outputs.deploy_sha }}
+
       - name: Validate isolated staging backend configuration
         run: npx --yes wrangler@4.169.0 deploy --dry-run --outdir /tmp/audiocode-backend-staging-bundle --config cloudflare/backend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
+
       - name: Validate isolated staging frontend assets and service binding
         run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
+
       - name: Package isolated Staging deployment bundle
         run: |
           set -euo pipefail
@@ -66,14 +132,17 @@ jobs:
           mkdir -p /tmp/audiocode-staging-deploy-bundle
           cp -a dist-cloudflare /tmp/audiocode-staging-deploy-bundle/frontend
           cp -a /tmp/audiocode-backend-staging-bundle /tmp/audiocode-staging-deploy-bundle/backend
+          printf '%s\n' "${{ steps.sha.outputs.deploy_sha }}" > /tmp/audiocode-staging-deploy-bundle/DEPLOY_SHA.txt
+
       - name: Upload validated Staging bundle
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: audiocode-staging-deploy-bundle
+          name: audiocode-staging-deploy-bundle-${{ steps.sha.outputs.deploy_sha }}
           path: /tmp/audiocode-staging-deploy-bundle/
           if-no-files-found: error
           retention-days: 7
+
       - name: Smoke test existing Staging backend (read-only)
         run: |
           set -euo pipefail
@@ -83,6 +152,7 @@ jobs:
           me_status="$(curl --silent --show-error --output /tmp/audiocode-me.json --write-out '%{http_code}' "$base/api/v1/auth/me")"
           test "$me_status" = "401"
           echo "PASS: existing Staging backend health and unauthenticated auth guard are healthy."
+
       - name: Require dedicated Staging deployment credential
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -95,16 +165,22 @@ jobs:
             echo "::error::CLOUDFLARE_ACCOUNT_ID is missing. No Worker was deployed."
             exit 1
           fi
+
       - name: Apply Staging D1 migrations (audiocode-staging-db only)
         run: npx --yes wrangler@4.169.0 d1 migrations apply audiocode-staging-db --remote --config cloudflare/backend/wrangler.staging.toml
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Deploy staging backend only
-        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
+        run: |
+          set -euo pipefail
+          echo "Deploying audiocode-backend-staging from SHA ${{ steps.sha.outputs.deploy_sha }}"
+          npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Smoke test deployed staging backend and fail-closed authentication
         run: |
           set -euo pipefail
@@ -115,11 +191,16 @@ jobs:
           me_status="$(curl --silent --show-error --output /tmp/audiocode-me.json --write-out '%{http_code}' "$base/api/v1/auth/me")"
           test "$me_status" = "401"
           echo "PASS: deployed Staging backend health and unauthenticated auth guard are healthy."
+
       - name: Deploy staging frontend only
-        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
+        run: |
+          set -euo pipefail
+          echo "Deploying audiocode-frontend-staging from SHA ${{ steps.sha.outputs.deploy_sha }}"
+          npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Smoke test frontend Worker → backend Service Binding → D1 path
         run: |
           set -euo pipefail
@@ -132,3 +213,15 @@ jobs:
           pk_status="$(curl --silent --show-error --output /tmp/audiocode-front-pk.json --write-out '%{http_code}' "$front/platform-api/api/v1/crypto/public-key")"
           test "$pk_status" = "200" -o "$pk_status" = "503"
           echo "PASS: frontend health and /platform-api proxy path are healthy."
+
+      - name: Publish SHA provenance summary
+        if: always()
+        run: |
+          set -euo pipefail
+          echo "### Staging deploy provenance" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Deploy SHA: \`${{ steps.sha.outputs.deploy_sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Annotation: \`${{ steps.provenance.outputs.deploy_annotation }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Backend Worker: \`audiocode-backend-staging\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Frontend Worker: \`audiocode-frontend-staging\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- D1: \`audiocode-staging-db\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Production isolation: enforced by staging wrangler configs + target assertions" >> "$GITHUB_STEP_SUMMARY"

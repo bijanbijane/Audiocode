@@ -32,3 +32,5 @@ CREATE TABLE IF NOT EXISTS referral_reward_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_referral_codes_owner ON referral_codes(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_referral_rewards_status ON referral_reward_ledger(status);
+
+INSERT OR IGNORE INTO schema_migrations(version) VALUES ('0004_referral_program');

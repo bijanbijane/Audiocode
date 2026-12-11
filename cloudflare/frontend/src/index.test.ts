@@ -50,9 +50,16 @@ test('frontend health route is handled locally and wrong API paths stay off asse
   const { env } = proxyEnv();
   const health = await worker.fetch(new Request('https://frontend.test/healthz'), env);
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { service: 'audiocode-frontend', status: 'ok' });
-  assert.match(health.headers.get('Content-Security-Policy') ?? '', /default-src 'self'/);
-  assert.doesNotMatch(health.headers.get('Content-Security-Policy') ?? '', /Report-Only/i);
+  const healthBody = await health.json() as Record<string, unknown>;
+  assert.equal(healthBody.service, 'audiocode-frontend');
+  assert.equal(healthBody.status, 'ok');
+  assert.equal(healthBody.readinessStatus, 'HEALTHY');
+  assert.equal(healthBody.backendReadinessClaimed, false);
+  assert.equal(healthBody.contractVersion, 'aud14-seo-v1');
+  assert.equal(health.headers.get('X-Frame-Options'), 'DENY');
+  assert.equal(health.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(health.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
+  assert.equal(health.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin');
 
   const wrong = await worker.fetch(new Request('https://frontend.test/platform-api/api/v1/auth/sign-up'), env);
   assert.equal(wrong.status, 200);

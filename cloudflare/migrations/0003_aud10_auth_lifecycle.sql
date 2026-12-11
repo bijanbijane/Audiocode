@@ -23,3 +23,5 @@ CREATE TABLE IF NOT EXISTS auth_lifecycle_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_auth_lifecycle_user_purpose
   ON auth_lifecycle_tokens(user_id, purpose);
+
+INSERT OR IGNORE INTO schema_migrations(version) VALUES ('0003_aud10_auth_lifecycle');
