@@ -1551,19 +1551,19 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         <div data-testid="transcript-shahab-status" className="sr-only">
           {hasLocalAsrReady
             ? isFa
-              ? 'موتور شهاب آماده'
-              : 'SHAHAB engine ready'
+              ? 'مدل مرورگر شهاب (ONNX/WASM) آماده'
+              : 'SHAHAB browser model (ONNX/WASM) ready'
             : browserPrepBusy
               ? isFa
-                ? 'آماده‌سازی موتور شهاب...'
-                : 'Preparing SHAHAB...'
+                ? 'آماده‌سازی مدل مرورگر شهاب...'
+                : 'Preparing SHAHAB browser model...'
               : isCheckingCompanion
                 ? isFa
                   ? 'بررسی موتور محلی...'
                   : 'Checking local ASR...'
                 : isFa
-                  ? 'موتور شهاب آماده نیست'
-                  : 'SHAHAB not ready'}
+                  ? 'مدل مرورگر شهاب آماده نیست'
+                  : 'SHAHAB browser model not ready'}
         </div>
       </div>
 
