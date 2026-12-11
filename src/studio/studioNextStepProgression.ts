@@ -1,8 +1,9 @@
 /**
  * Studio primary CTA progression (SHAHAB → HAMTA → Smart Edit → final confirm).
  *
- * The header file/transcribe/review/export chrome is separate; this enum drives
- * only the TranscriptPanel «مرحله بعدی» button.
+ * UX-001: Header Source→Export stages stay primary. These engine phases are
+ * nested sub-steps under Transcribe/Review (shown in stage coach), not a
+ * competing top-level progress model.
  */
 
 export type StudioNextStepPhase =
@@ -57,10 +58,14 @@ export function labelsForStudioNextStepPhase(
         buttonEn: 'Next step · Hamta',
         ariaFa: 'مرحله بعدی: هم‌ترازی متن با صوت توسط موتور همتا',
         ariaEn: 'Next step: align transcript to audio with HAMTA',
-        titleFa: 'موتور دوم همتا متن را با صوت تراز می‌کند.',
-        titleEn: 'Engine 02 HAMTA aligns the transcript to the audio.',
-        helperFa: 'متن آماده است؛ مرحله بعد هم‌ترازی واژه‌ای با موتور همتا است.',
-        helperEn: 'Transcript is ready; next step is word-level alignment with HAMTA.',
+        titleFa:
+          'موتور همتا متن را با صوت تراز می‌کند. بدون شواهد CTC، زمان‌بندی در سطح بخش (segment) اعلام می‌شود نه واژه قطعی.',
+        titleEn:
+          'HAMTA aligns transcript to audio. Without CTC evidence, timing is segment-level—not guaranteed word-level.',
+        helperFa:
+          'متن آماده است؛ هم‌ترازی همتا زمان‌بندی صادقانه می‌سازد (واژه‌ای فقط با شواهد CTC).',
+        helperEn:
+          'Transcript is ready; HAMTA builds honest timing (word-level only when CTC evidence exists).',
       };
     case 'SMART_EDIT':
       return {

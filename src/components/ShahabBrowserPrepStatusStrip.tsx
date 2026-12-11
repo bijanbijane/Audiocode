@@ -91,13 +91,15 @@ export const ShahabBrowserPrepStatusStrip: React.FC<ShahabBrowserPrepStatusStrip
         {busy ? (
           <Loader2 className="w-3 h-3 animate-spin shrink-0" aria-hidden="true" />
         ) : null}
-        <span className="font-medium truncate">
-          {isFa ? 'موتور شهاب' : 'SHAHAB engine'}
+        <span className="font-medium shrink-0">
+          {isFa ? 'آماده‌سازی مدل مرورگر (ONNX)' : 'Browser ONNX model prep'}
         </span>
         <span className="text-[var(--avp-border-strong)]" aria-hidden="true">
           ·
         </span>
-        <span className="truncate">{isFa ? snapshot.messageFa : snapshot.messageEn}</span>
+        <span className="whitespace-normal break-words min-w-0">
+          {isFa ? snapshot.messageFa : snapshot.messageEn}
+        </span>
       </span>
 
       {progress != null && busy ? (
