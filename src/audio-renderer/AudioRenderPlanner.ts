@@ -33,6 +33,7 @@ const SUPPORTED_RENDER_OPERATIONS = new Set<EditOperationType>([
   'SHORTEN_SILENCE',
   'REMOVE_ACCIDENTAL_REPETITION',
   'REVIEW_FALSE_START',
+  'REVIEW_SELF_CORRECTION',
 ]);
 
 const SUPPORTED_ENCODINGS = new Set<RenderExportEncoding>(['pcm16', 'pcm24', 'float32']);

@@ -1161,3 +1161,118 @@ test('23. Human-approved REVIEW_FALSE_START enters ApplicationReady / Engine 03 
   assert.equal(planRes.ok, true, JSON.stringify(planRes.failures));
   assert.ok(planRes.plan);
 });
+
+test('24. Human-approved REVIEW_SELF_CORRECTION enters ApplicationReady / Engine 03 plan', async () => {
+  const tokens = makeTimedTokens([
+    { id: 't1', text: 'قرار', startSec: 0.2, endSec: 0.5 },
+    { id: 't2', text: 'بود', startSec: 0.52, endSec: 0.8 },
+    { id: 't3', text: 'نه', startSec: 0.85, endSec: 1.05 },
+    { id: 't4', text: 'یعنی', startSec: 1.1, endSec: 1.35 },
+    { id: 't5', text: 'فردا', startSec: 1.4, endSec: 1.8 },
+    { id: 't6', text: 'می‌ریم', startSec: 1.85, endSec: 2.25 },
+  ]);
+  const pcm = makeSineSpeechPcm(2.5, [{ startSec: 0.2, endSec: 2.25 }]);
+  const hash = sha256Float32(pcm);
+
+  const res = await SpeechEventEngine.analyzeRecording({
+    trackId: 'track-main',
+    sampleRate: SAMPLE_RATE,
+    totalSamples: pcm.length,
+    pcmMono: pcm,
+    tokens,
+    vadProvider: null,
+  });
+  const correction = res.events.find((e) => e.category === 'SELF_CORRECTION');
+  assert.ok(correction);
+
+  const edl0 = await EditDecisionEngine.generateEdl({
+    context: {
+      projectId: 'proj-24',
+      sourceAudioId: 'aud-24',
+      sourceAudioHash: hash,
+      transcriptVersion: 'tr-24',
+      sampleRate: SAMPLE_RATE,
+      totalSourceSamples: pcm.length,
+    },
+    events: res.events,
+    tokens,
+  });
+  const prop = edl0.proposals.find((p) => p.operation === 'REVIEW_SELF_CORRECTION');
+  assert.ok(prop);
+
+  const fade = TimeMath.secondsToFlicks(0.01);
+  const doc: ProjectDocument = {
+    projectId: 'proj-24',
+    name: 'Self-correction apply test',
+    canonicalSampleRate: SAMPLE_RATE,
+    versions: {
+      projectSchemaVersion: 1,
+      audioEngineVersion: '1.2.0',
+      processingNodeCatalogVersion: '1.0.0',
+      activeModelBundleVersion: '1.0.0',
+    },
+    revision: 1,
+    tracks: [
+      {
+        id: 'track-main',
+        name: 'Host',
+        syncGroupId: null,
+        speakerId: 'host',
+        muted: false,
+        solo: false,
+        clips: [
+          {
+            id: 'c1',
+            trackId: 'track-main',
+            kind: 'AUDIO_ASSET',
+            assetId: 'aud-24',
+            sourceRange: { start: 0, end: TimeMath.secondsToFlicks(2.5) },
+            timelineRange: { start: 0, end: TimeMath.secondsToFlicks(2.5) },
+            fadeInFlicks: fade,
+            fadeOutFlicks: fade,
+            gainDb: 0,
+          },
+        ],
+      },
+    ],
+    recommendations: [],
+  };
+
+  const blocked = EditDecisionEngine.prepareApplicationPlan({
+    edl: edl0,
+    projectDoc: doc,
+    expectedSourceAudioHash: hash,
+    expectedTranscriptVersion: 'tr-24',
+    proposalIds: [prop.proposalId],
+  });
+  assert.equal(blocked.readyToApply, false);
+
+  const approved = EditDecisionEngine.approveProposal(edl0, prop.proposalId, { nowMs: 3000 });
+  assert.equal(approved.ok, true, approved.failure?.message);
+
+  const ready = EditDecisionEngine.prepareApplicationPlan({
+    edl: approved.snapshot,
+    projectDoc: doc,
+    expectedSourceAudioHash: hash,
+    expectedTranscriptVersion: 'tr-24',
+    proposalIds: [prop.proposalId],
+  });
+  assert.equal(ready.readyToApply, true, JSON.stringify(ready.blockingFailures));
+  assert.equal(ready.items[0].operation, 'REVIEW_SELF_CORRECTION');
+
+  const planRes = AudioRenderPlanner.buildPlan({
+    edl: approved.snapshot,
+    sourceAudioId: 'aud-24',
+    sourceAudioHash: hash,
+    sourceSampleRate: SAMPLE_RATE,
+    channelCount: 1,
+    totalSourceSamples: pcm.length,
+    expectedSourceAudioHash: hash,
+    expectedTranscriptVersion: 'tr-24',
+    expectedEdlVersion: approved.snapshot.edlVersion,
+    proposalIds: [prop.proposalId],
+    config: { encoding: 'pcm16' } satisfies AudioRenderConfig,
+  });
+  assert.equal(planRes.ok, true, JSON.stringify(planRes.failures));
+  assert.ok(planRes.plan);
+});
