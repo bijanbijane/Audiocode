@@ -13,15 +13,14 @@
  */
 
 import express from 'express';
+import {
+  bindAnnotationActorsFromPrincipal,
+  readHamtaBenchmarkPrincipal,
+  requireHamtaBenchmarkAccess,
+} from './HamtaBenchmarkRouteSecurity.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {
-  appendJournal,
-  clearCompletedJournal,
-  recoverHamtaJournal,
-  scanHamtaOrphans,
-} from './HamtaCorpusJournal.ts';
 import type {
   CtcLogProbEvidence,
   PersianAlignmentEvalCategory,
@@ -134,38 +133,6 @@ export class HamtaWorkspaceRegistry {
     fs.mkdirSync(this.audioDir, { recursive: true });
     fs.mkdirSync(this.annotationsDir, { recursive: true });
     fs.mkdirSync(this.runsDir, { recursive: true });
-    // AC-09-005: reconcile incomplete register/delete journal after restart.
-    void this.recoverAtomicJournal();
-  }
-
-  /** AC-09-005: crash recovery for WAV↔Manifest journal. */
-  public recoverAtomicJournal(): { readonly recovered: number } {
-    const manifest = this.readManifest();
-    return recoverHamtaJournal({
-      corpusDir: this.corpusDir,
-      audioDir: this.audioDir,
-      manifestHasSample: (sampleId) => manifest.samples.some((s) => s.sampleId === sampleId),
-      removeManifestSample: (sampleId) => {
-        const m = this.readManifest();
-        const next = {
-          ...m,
-          samples: m.samples.filter((s) => s.sampleId !== sampleId),
-          updatedAtIso: new Date().toISOString(),
-        };
-        this.writeManifest(next);
-      },
-    });
-  }
-
-  public scanOrphans() {
-    const manifest = this.readManifest();
-    return scanHamtaOrphans({
-      audioDir: this.audioDir,
-      manifestSampleIds: manifest.samples.map((s) => s.sampleId),
-      manifestAudioPaths: manifest.samples.map((s) =>
-        path.resolve(this.workspaceRoot, s.audioRelativePath),
-      ),
-    });
   }
 
   private readManifest(): WorkspaceCorpusRegistryManifest {
@@ -440,13 +407,6 @@ export class HamtaWorkspaceRegistry {
     const sampleId = sanitizeSampleId(`${baseName}_${audioSha256.slice(0, 10)}`);
     const wavOutPath = path.join(this.audioDir, `${sampleId}.wav`);
     fs.writeFileSync(wavOutPath, params.wavBytes);
-    // AC-09-005: journal WAV_WRITTEN before Manifest commit (crash → orphan cleanup).
-    appendJournal(this.corpusDir, {
-      op: 'REGISTER',
-      sampleId,
-      wavPath: wavOutPath,
-      stage: 'WAV_WRITTEN',
-    });
 
     const manifest = this.readManifest();
     const nowIso = new Date().toISOString();
@@ -504,13 +464,6 @@ export class HamtaWorkspaceRegistry {
       ...manifest,
       updatedAtIso: nowIso,
     });
-    appendJournal(this.corpusDir, {
-      op: 'REGISTER',
-      sampleId,
-      wavPath: wavOutPath,
-      stage: 'MANIFEST_COMMITTED',
-    });
-    clearCompletedJournal(this.corpusDir);
     return entry;
   }
 
@@ -584,38 +537,21 @@ export class HamtaWorkspaceRegistry {
     const idx = manifest.samples.findIndex((s) => s.sampleId === sampleId);
     if (idx < 0) return false;
     const removed = manifest.samples[idx];
-    const candidateWs = path.resolve(this.workspaceRoot, removed.audioRelativePath);
-    const candidateCorpus = path.resolve(this.corpusDir, removed.audioRelativePath);
-    const candidate = fs.existsSync(candidateCorpus) ? candidateCorpus : candidateWs;
-    const annFile = path.join(this.annotationsDir, `${sanitizeSampleId(sampleId)}.json`);
-
-    // AC-09-005: tombstone before mutating files/manifest.
-    appendJournal(this.corpusDir, {
-      op: 'DELETE',
-      sampleId,
-      wavPath: candidate,
-      annotationPath: annFile,
-      stage: 'TOMBSTONE',
-    });
+    manifest.samples.splice(idx, 1);
 
     // Never delete user workspace fixtures outside our managed corpusDir/audio/
     if (removed.sourceOrigin === 'USER_UPLOADED') {
+      const candidateWs = path.resolve(this.workspaceRoot, removed.audioRelativePath);
+      const candidateCorpus = path.resolve(this.corpusDir, removed.audioRelativePath);
+      const candidate = fs.existsSync(candidateCorpus) ? candidateCorpus : candidateWs;
       if (candidate.startsWith(this.audioDir + path.sep) && fs.existsSync(candidate)) {
         fs.unlinkSync(candidate);
       }
     }
+    const annFile = path.join(this.annotationsDir, `${sanitizeSampleId(sampleId)}.json`);
     if (fs.existsSync(annFile)) {
       fs.unlinkSync(annFile);
     }
-    appendJournal(this.corpusDir, {
-      op: 'DELETE',
-      sampleId,
-      wavPath: candidate,
-      annotationPath: annFile,
-      stage: 'FILES_REMOVED',
-    });
-
-    manifest.samples.splice(idx, 1);
     const nowIso = new Date().toISOString();
     manifest.datasetChangeLog.push({
       changeId: `chg_${Date.now()}_del`,
@@ -626,12 +562,6 @@ export class HamtaWorkspaceRegistry {
       detail: `Removed "${removed.title}" from corpus registry`,
     });
     this.writeManifest({ ...manifest, updatedAtIso: nowIso });
-    appendJournal(this.corpusDir, {
-      op: 'DELETE',
-      sampleId,
-      stage: 'MANIFEST_COMMITTED',
-    });
-    clearCompletedJournal(this.corpusDir);
     return true;
   }
 
@@ -798,83 +728,12 @@ export class HamtaWorkspaceRegistry {
   }
 }
 
-export interface HamtaHttpRouterOptions {
-  readonly onAudit?: (event: {
-    readonly action: string;
-    readonly method: string;
-    readonly path: string;
-    readonly ownerId?: string;
-    readonly sampleId?: string;
-    readonly runId?: string;
-    readonly statusCode: number;
-  }) => void;
-}
-
-function isSafeHamtaResourceId(raw: string): boolean {
-  if (!raw || raw.length > 128) return false;
-  if (raw.includes('..') || raw.includes('/') || raw.includes('\\') || raw.includes('\0')) return false;
-  return /^[a-zA-Z0-9._-]+$/.test(raw);
-}
-
-export function createHamtaBenchmarkHttpRouter(
-  registry: HamtaWorkspaceRegistry,
-  options: HamtaHttpRouterOptions = {},
-): express.Router {
+export function createHamtaBenchmarkHttpRouter(registry: HamtaWorkspaceRegistry): express.Router {
   const router = express.Router();
-  /** sampleId / runId → owning principal ownerId from TrustedAuthContext */
-  const resourceOwners = new Map<string, string>();
+  router.use(requireHamtaBenchmarkAccess());
 
-  const audit = (
-    req: express.Request,
-    res: express.Response,
-    action: string,
-    extra?: { sampleId?: string; runId?: string },
-  ) => {
-    options.onAudit?.({
-      action,
-      method: req.method,
-      path: req.originalUrl || req.path,
-      ownerId: res.locals.avapardazAuth?.ownerId,
-      sampleId: extra?.sampleId,
-      runId: extra?.runId,
-      statusCode: res.statusCode,
-    });
-  };
-
-  const requireOwner = (res: express.Response): string | null => {
-    const ownerId = res.locals.avapardazAuth?.ownerId;
-    return typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
-  };
-
-  const denyIfForeign = (
-    res: express.Response,
-    resourceKey: string,
-  ): boolean => {
-    const ownerId = requireOwner(res);
-    if (!ownerId) {
-      res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Trusted auth context required.' });
-      return true;
-    }
-    const existing = resourceOwners.get(resourceKey);
-    if (existing && existing !== ownerId) {
-      res.status(403).json({ error: 'HAMTA_CROSS_TENANT_DENIED', message: 'Cross-tenant access denied.' });
-      return true;
-    }
-    return false;
-  };
-
-  router.use((req, res, next) => {
-    res.setHeader('Cache-Control', 'no-store');
-    next();
-  });
-
-  router.get('/inventory', (req, res) => {
+  router.get('/inventory', (_req, res) => {
     try {
-      const ownerId = requireOwner(res);
-      if (!ownerId) {
-        res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Trusted auth context required.' });
-        return;
-      }
       const inv = registry.getInventory();
       res.setHeader('Cache-Control', 'no-store');
       res.json(inv);
@@ -888,13 +747,7 @@ export function createHamtaBenchmarkHttpRouter(
 
   router.get('/audio/:sampleId', (req, res) => {
     try {
-      const sampleId = String(req.params.sampleId || '').trim();
-      if (!isSafeHamtaResourceId(sampleId)) {
-        res.status(400).json({ error: 'HAMTA_INVALID_SAMPLE_ID', message: 'Invalid sample id.' });
-        return;
-      }
-      if (denyIfForeign(res, `sample:${sampleId}`)) return;
-      const filePath = registry.resolveSampleAudioPath(sampleId);
+      const filePath = registry.resolveSampleAudioPath(String(req.params.sampleId || '').trim());
       res.setHeader('Content-Type', 'audio/wav');
       res.setHeader('Cache-Control', 'no-store');
       res.sendFile(filePath);
@@ -908,22 +761,11 @@ export function createHamtaBenchmarkHttpRouter(
 
   router.post('/samples/upload', (req, res) => {
     try {
-      const ownerId = requireOwner(res);
-      if (!ownerId) {
-        res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Trusted auth context required.' });
-        return;
-      }
       const body = (req.body ?? {}) as Record<string, unknown>;
       const wavBase64 = typeof body.wavBase64 === 'string' ? body.wavBase64.trim() : '';
       const filename = typeof body.filename === 'string' ? body.filename.trim() : 'sample.wav';
       if (!wavBase64) {
         res.status(400).json({ error: 'MISSING_WAV_BASE64', message: 'wavBase64 is required.' });
-        return;
-      }
-      // Oversized base64 body guard (~15 MiB decoded ceiling already limited by express.json 16mb;
-      // reject obviously huge payloads early).
-      if (wavBase64.length > 20 * 1024 * 1024) {
-        res.status(413).json({ error: 'HAMTA_UPLOAD_TOO_LARGE', message: 'Upload exceeds size quota.' });
         return;
       }
       const wavBytes = new Uint8Array(Buffer.from(wavBase64, 'base64'));
@@ -948,11 +790,9 @@ export function createHamtaBenchmarkHttpRouter(
             ? (body.licenseInfo as Partial<DatasetLicenseMetadata>)
             : undefined,
         split: typeof body.split === 'string' ? (body.split as DatasetSplitRole) : undefined,
-        actorId: ownerId,
+        actorId: typeof body.actorId === 'string' ? body.actorId : undefined,
       });
-      resourceOwners.set(`sample:${entry.sampleId}`, ownerId);
       res.status(201).json({ sample: entry });
-      audit(req, res, 'HAMTA_SAMPLE_UPLOAD', { sampleId: entry.sampleId });
     } catch (err) {
       res.status(400).json({
         error: 'HAMTA_UPLOAD_FAILED',
@@ -964,12 +804,6 @@ export function createHamtaBenchmarkHttpRouter(
   router.patch('/samples/:sampleId', (req, res) => {
     try {
       const sampleId = String(req.params.sampleId || '').trim();
-      if (!isSafeHamtaResourceId(sampleId)) {
-        res.status(400).json({ error: 'HAMTA_INVALID_SAMPLE_ID', message: 'Invalid sample id.' });
-        return;
-      }
-      if (denyIfForeign(res, `sample:${sampleId}`)) return;
-      const ownerId = requireOwner(res)!;
       const body = (req.body ?? {}) as Record<string, unknown>;
       const updated = registry.updateSampleMetadataAndSplit(sampleId, {
         title: typeof body.title === 'string' ? body.title : undefined,
@@ -986,11 +820,9 @@ export function createHamtaBenchmarkHttpRouter(
         speakerId: typeof body.speakerId === 'string' ? body.speakerId : undefined,
         sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
         split: typeof body.split === 'string' ? (body.split as DatasetSplitRole) : undefined,
-        actorId: ownerId,
+        actorId: typeof body.actorId === 'string' ? body.actorId : undefined,
       });
-      resourceOwners.set(`sample:${sampleId}`, ownerId);
       res.json({ sample: updated });
-      audit(req, res, 'HAMTA_SAMPLE_PATCH', { sampleId });
     } catch (err) {
       res.status(400).json({
         error: 'HAMTA_UPDATE_SAMPLE_FAILED',
@@ -1001,37 +833,36 @@ export function createHamtaBenchmarkHttpRouter(
 
   router.delete('/samples/:sampleId', (req, res) => {
     const sampleId = String(req.params.sampleId || '').trim();
-    if (!isSafeHamtaResourceId(sampleId)) {
-      res.status(400).json({ error: 'HAMTA_INVALID_SAMPLE_ID', message: 'Invalid sample id.' });
-      return;
-    }
-    if (denyIfForeign(res, `sample:${sampleId}`)) return;
     const removed = registry.deleteUploadedSample(sampleId);
     if (!removed) {
       res.status(404).json({ error: 'HAMTA_SAMPLE_NOT_FOUND', message: 'Sample not found.' });
       return;
     }
-    resourceOwners.delete(`sample:${sampleId}`);
     res.json({ deleted: true, sampleId });
-    audit(req, res, 'HAMTA_SAMPLE_DELETE', { sampleId });
   });
 
   router.put('/annotations/:sampleId', (req, res) => {
     try {
       const sampleId = String(req.params.sampleId || '').trim();
-      if (!isSafeHamtaResourceId(sampleId)) {
-        res.status(400).json({ error: 'HAMTA_INVALID_SAMPLE_ID', message: 'Invalid sample id.' });
-        return;
-      }
-      if (denyIfForeign(res, `sample:${sampleId}`)) return;
+      const principal = readHamtaBenchmarkPrincipal(res.locals as Record<string, unknown>);
       const body = req.body as BenchmarkSampleAnnotationRecord | undefined;
-      if (!body || body.sampleId !== sampleId) {
+      if (!principal || !body || body.sampleId !== sampleId) {
         res.status(400).json({ error: 'INVALID_ANNOTATION_PAYLOAD', message: 'sampleId mismatch.' });
         return;
       }
-      const saved = registry.saveAnnotationRecord(body);
+      if (
+        body.reviewState === 'APPROVED_GOLD' &&
+        (body.source === 'SYNTHETIC_FIXTURE' || body.source === 'HAMTA_MODEL_OUTPUT')
+      ) {
+        res.status(400).json({
+          error: 'HAMTA_BENCHMARK_GOLD_APPROVAL_BLOCKED_NON_HUMAN_SOURCE',
+          message: `Refusing Gold approval for source ${body.source}.`,
+        });
+        return;
+      }
+      const bound = bindAnnotationActorsFromPrincipal(body, principal);
+      const saved = registry.saveAnnotationRecord(bound);
       res.json({ annotation: saved });
-      audit(req, res, 'HAMTA_ANNOTATION_PUT', { sampleId });
     } catch (err) {
       res.status(400).json({
         error: 'HAMTA_ANNOTATION_SAVE_FAILED',
@@ -1040,26 +871,38 @@ export function createHamtaBenchmarkHttpRouter(
     }
   });
 
-  router.post('/runs', (req, res) => {
+  router.post('/annotations/:sampleId/approve', (req, res) => {
     try {
-      const ownerId = requireOwner(res);
-      if (!ownerId) {
-        res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Trusted auth context required.' });
+      const principal = readHamtaBenchmarkPrincipal(res.locals as Record<string, unknown>);
+      const sampleId = String(req.params.sampleId || '').trim();
+      if (!principal) {
+        res.status(401).json({ error: 'AUTH_TOKEN_MISSING', code: 'AUTH_TOKEN_MISSING' });
         return;
       }
+      const suite = registry.loadIntoSuite();
+      const approved = suite.approveGoldAnnotation({
+        sampleId,
+        reviewerId: principal.subject,
+        notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+      });
+      const saved = registry.saveAnnotationRecord(approved);
+      res.json({ annotation: saved, auditActor: principal.subject });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const status = message.includes('SELF_APPROVAL') || message.includes('NON_HUMAN') ? 403 : 400;
+      res.status(status).json({ error: 'HAMTA_GOLD_APPROVAL_REJECTED', message });
+    }
+  });
+
+  router.post('/runs', (req, res) => {
+    try {
       const body = req.body as BenchmarkRunSummary | undefined;
       if (!body || typeof body.runId !== 'string' || !body.runId.trim()) {
         res.status(400).json({ error: 'INVALID_RUN_PAYLOAD', message: 'runId is required.' });
         return;
       }
-      if (!isSafeHamtaResourceId(body.runId.trim())) {
-        res.status(400).json({ error: 'HAMTA_INVALID_RUN_ID', message: 'Invalid run id.' });
-        return;
-      }
       const saved = registry.saveRunSummary(body);
-      resourceOwners.set(`run:${saved.runId}`, ownerId);
       res.status(201).json({ run: saved });
-      audit(req, res, 'HAMTA_RUN_SAVE', { runId: saved.runId });
     } catch (err) {
       res.status(400).json({
         error: 'HAMTA_RUN_SAVE_FAILED',
@@ -1070,28 +913,16 @@ export function createHamtaBenchmarkHttpRouter(
 
   router.delete('/runs/:runId', (req, res) => {
     const runId = String(req.params.runId || '').trim();
-    if (!isSafeHamtaResourceId(runId)) {
-      res.status(400).json({ error: 'HAMTA_INVALID_RUN_ID', message: 'Invalid run id.' });
-      return;
-    }
-    if (denyIfForeign(res, `run:${runId}`)) return;
     const deleted = registry.deleteRunSummary(runId);
     if (!deleted) {
       res.status(404).json({ error: 'HAMTA_RUN_NOT_FOUND', message: 'Benchmark run not found.' });
       return;
     }
-    resourceOwners.delete(`run:${runId}`);
     res.json({ deleted: true, runId });
-    audit(req, res, 'HAMTA_RUN_DELETE', { runId });
   });
 
   router.post('/execute', async (req, res) => {
     try {
-      const ownerId = requireOwner(res);
-      if (!ownerId) {
-        res.status(401).json({ error: 'AUTH_REQUIRED', message: 'Trusted auth context required.' });
-        return;
-      }
       const body = (req.body ?? {}) as Record<string, unknown>;
       const splitFilter =
         typeof body.splitFilter === 'string'
@@ -1111,7 +942,6 @@ export function createHamtaBenchmarkHttpRouter(
         snapshotVersion,
       });
       res.status(200).json(outcome);
-      audit(req, res, 'HAMTA_EXECUTE');
     } catch (err) {
       res.status(400).json({
         error: 'HAMTA_BENCHMARK_EXECUTE_FAILED',

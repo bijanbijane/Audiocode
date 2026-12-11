@@ -1,7 +1,12 @@
 # AVAPARDAZ — PRODUCT INTEGRATION STATUS
 
 **Document ID:** `AVP-PRODUCT-STATUS-2.0`  
-**Last Audited:** 2026-11-20 (`PHASE-00`)
+**Owner:** product engineering  
+**Lifecycle:** historical snapshot below is **superseded** for current code by `docs/audit/AC03_Remediation_Ledger.md` and `docs/product/FeatureRelease` registry (`src/product/FeatureReleaseTargetRegistry.ts`).  
+**Snapshot SHA:** recorded in `docs/audit/CloudWorkspaceSync.md`  
+**Last Audited:** 2026-11-20 (`PHASE-00`) — do not treat the matrix below as current Studio wiring.
+
+> Current facts (AC-03-009): Web Studio local ASR is wired through `UnifiedLocalAsrWorkflowService` / `BrowserOnnxAsrRuntimeAdapter`. Cloud ASR stays disabled (HTTP 410 / `cloudAsrConfigured` fail-closed). CEP plugin sources live under `packages/audition-cep-plugin/`. Physical Audition host validation remains `NOT_TESTED_ON_PHYSICAL_HOST` (`docs/audit/AuditionHostValidationMatrix.md`). Word timestamps are not a production claim (`src/product/WordAlignmentCapability.ts`).
 
 ---
 

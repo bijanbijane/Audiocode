@@ -1,4 +1,6 @@
-# AUD-01-R2-003 — CI billing blocker (closed-with-workaround)
+# AUD-01-R2-003 / AC-03-006 — CI billing blocker (closed-with-workaround)
+
+AC-03-006: remote GitHub Actions jobs that show zero steps are a **billing/spending-limit failure before any workflow step**, not a source-test failure. Until billing is restored, the local commands below are the acceptance gate. Do not treat an empty Actions log as a product regression.
 
 ## Status
 

@@ -49,8 +49,14 @@ import {
   GLOBAL_PLATFORM_CONTROL_PLANE,
   PHASE10_PUBLIC_MODEL_CATALOG,
 } from './src/platform/PlatformControlPlaneEngine.ts';
-import type { OrganizationRole } from './src/platform/PlatformContractsAndSchemas.ts';
-import { getActiveOrganizationRoleForOperation } from './src/security/AuthorizationPolicyEngine.ts';
+import {
+  createRequireSandboxStudioAccess,
+  getSandboxStudioScope,
+} from './src/platform/SandboxStudioAccessMiddleware.ts';
+import {
+  createExpressDomainRegistry,
+  mountExpressDomainRouters,
+} from './src/platform/ExpressDomainRegistrar.ts';
 import { PlatformDataPlaneGateway } from './src/platform/PlatformDataPlaneGateway.ts';
 import { PlatformControlPlaneGateway } from './src/platform/PlatformControlPlaneGateway.ts';
 import { createPlatformControlPlaneHttpRouter } from './src/platform/PlatformControlPlaneHttpRouter.ts';
@@ -107,80 +113,13 @@ import {
   AudioApiSecurityGuard,
   resolveServerBindHost,
 } from './src/security/AudioApiSecurityGuard.ts';
-import {
-  evaluateAsrAwareReadiness,
-  evaluateLiveness,
-  HEALTH_CONTRACT_VERSION,
-} from './src/ops/Aud13HealthContracts.ts';
 import { createLocalModelArtifactHttpRouter } from './src/lifecycle/LocalModelArtifactHttpRouter.ts';
 import {
   forwardPlatformApiCompatibilityRequest,
   normalizeLegacyPlatformLeaseRequestBody,
 } from './src/platform/PlatformApiCompatibilityProxy.ts';
 
-interface SandboxStudioScope {
-  readonly tenantId: string;
-  readonly operatorId: string;
-  readonly operatorRole: OrganizationRole;
-}
-
-function getSandboxStudioScope(res: express.Response): SandboxStudioScope {
-  const scope = res.locals.sandboxStudioScope as SandboxStudioScope | undefined;
-  if (!scope) {
-    throw new Error('SANDBOX_STUDIO_SCOPE_UNAVAILABLE');
-  }
-  return scope;
-}
-
-/**
- * Sandbox-only routes are disabled unless explicitly provisioned with a tenant,
- * operator, and high-entropy bearer token. No demo tenant identity is hardcoded
- * into the HTTP server, and production callers cannot reach these routes by
- * relying on implicit sample credentials.
- */
-const requireSandboxStudioAccess: express.RequestHandler = (req, res, next) => {
-  const enabled = process.env.ENABLE_SANDBOX_STUDIO_ROUTES === 'true';
-  const tenantId = process.env.AVAPARDAZ_SANDBOX_TENANT_ID?.trim();
-  const operatorId = process.env.AVAPARDAZ_SANDBOX_OPERATOR_ID?.trim();
-  const expectedToken = process.env.AVAPARDAZ_SANDBOX_STUDIO_TOKEN ?? '';
-
-  if (!enabled || !tenantId || !operatorId || expectedToken.length < 32) {
-    res.status(404).json({ error: 'SANDBOX_STUDIO_DISABLED' });
-    return;
-  }
-
-  const authorization = req.headers.authorization ?? '';
-  const suppliedToken = authorization.startsWith('Bearer ')
-    ? authorization.slice('Bearer '.length)
-    : '';
-  const suppliedBytes = Buffer.from(suppliedToken);
-  const expectedBytes = Buffer.from(expectedToken);
-  if (
-    suppliedBytes.byteLength !== expectedBytes.byteLength ||
-    !crypto.timingSafeEqual(suppliedBytes, expectedBytes)
-  ) {
-    res.status(401).json({ error: 'SANDBOX_STUDIO_UNAUTHORIZED' });
-    return;
-  }
-
-  const operatorRole = getActiveOrganizationRoleForOperation(
-    GLOBAL_PLATFORM_CONTROL_PLANE,
-    tenantId,
-    operatorId,
-    'ML_ROLLBACK_DEPLOYMENT',
-  );
-  if (!operatorRole) {
-    res.status(403).json({ error: 'SANDBOX_STUDIO_MEMBERSHIP_REQUIRED' });
-    return;
-  }
-
-  res.locals.sandboxStudioScope = {
-    tenantId,
-    operatorId,
-    operatorRole,
-  } satisfies SandboxStudioScope;
-  next();
-};
+const requireSandboxStudioAccess = createRequireSandboxStudioAccess();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -271,16 +210,11 @@ async function startServer() {
 
   // Process liveness only. Do not report local ASR readiness from this endpoint.
   app.get('/healthz', (_req, res) => {
-    const live = evaluateLiveness('express-local', true);
-    res.status(live.httpStatus).json({
-      contractVersion: HEALTH_CONTRACT_VERSION,
-      probe: live.probe,
+    res.status(200).json({
       status: 'LIVE',
-      readinessStatus: live.status,
       service: 'avapardaz-local-audio-runtime',
       localOnlyEnforced: true,
       cloudAsrEnabled: false,
-      notes: live.notes,
     });
   });
 
@@ -410,29 +344,58 @@ async function startServer() {
     });
   }
 
-  // AVP-SHAHAB-001 + Phase 1A: Hardened SHAHAB Zipformer-Transducer Execution Routes (/api/shahab/*)
-  // Auth, Origin/Host/Loopback, Replay Defense & Rate/Concurrency Limits run BEFORE express.raw().
-  app.use(
-    '/api/shahab',
-    createShahabHttpRouter({
-      shahabZipformerRuntime,
-      securityGuard: audioApiSecurityGuard,
-      contextMemoryStore: shahabContextMemoryStore,
-    }),
-  );
-
   // AVP-EXECUTION-001 + Phase 1A: Hardened 3-Engine Smart Audio Edit Vertical Slice (/api/v2/smart-edit/*)
   const { router: smartEditRouter } = createSmartAudioEditHttpRouter({
     neuralEngine: localCompanionService.neuralEngine,
     securityGuard: audioApiSecurityGuard,
   });
-  app.use('/api/v2/smart-edit', smartEditRouter);
 
   app.use(express.json({ limit: '16mb' }));
 
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
+
+  // AC-02-006/007: mount primary domain routers via composition registrar.
+  mountExpressDomainRouters(
+    app,
+    createExpressDomainRegistry([
+      {
+        family: 'SHAHAB',
+        owner: 'ShahabHttpRouter',
+        mountPath: '/api/shahab',
+        authoritative: true,
+        router: createShahabHttpRouter({
+          shahabZipformerRuntime,
+          securityGuard: audioApiSecurityGuard,
+          contextMemoryStore: shahabContextMemoryStore,
+        }),
+      },
+      {
+        family: 'SMART_EDIT',
+        owner: 'SmartAudioEditHttpRouter',
+        mountPath: '/api/v2/smart-edit',
+        authoritative: true,
+        router: smartEditRouter,
+      },
+      {
+        family: 'HAMTA_BENCHMARK',
+        owner: 'HamtaBenchmarkHttpRouter',
+        mountPath: '/api/v1/benchmark/hamta',
+        authoritative: true,
+        router: (() => {
+          const secured = express.Router();
+          secured.use(
+            audioApiSecurityGuard.middleware({
+              requireAuth: true,
+              requiredScope: 'hamta:benchmark',
+            }),
+          );
+          secured.use(createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
+          return secured;
+        })(),
+      },
+    ]),
+  );
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.
@@ -654,20 +617,11 @@ async function startServer() {
       ...(neuralRuntime.binaryPath ? [] : ['SHERPA_RUNTIME_BINARY_NOT_INSTALLED']),
       ...(verifiedModelCount > 0 ? [] : ['VERIFIED_LOCAL_MODEL_NOT_INSTALLED']),
     ];
-    // AC-13-003 — ASR readiness uses versioned contract: DEGRADED/NOT_READY is not HTTP 200 for ASR consumers.
-    const asrStatus = neuralRuntime.available ? 'OK' : verifiedModelCount === 0 ? 'NOT_READY' : 'DEGRADED';
-    const readiness = evaluateAsrAwareReadiness({
-      topology: 'express-local',
-      processAlive: true,
-      asrStatus,
-    });
 
-    res.status(readiness.httpStatus).json({
-      contractVersion: readiness.contractVersion,
-      probe: readiness.probe,
-      status: asrStatus,
-      readinessStatus: readiness.status,
-      httpStatus: readiness.httpStatus,
+    res.status(200).json({
+      // Keep HTTP liveness at 200, but never report the ASR subsystem as healthy
+      // until an executable runtime and at least one integrity-verified local model exist.
+      status: neuralRuntime.available ? 'OK' : 'DEGRADED',
       apiStatus: 'LIVE',
       localInferenceProvisioningStatus: neuralRuntime.available ? 'PROVISIONED' : 'NOT_PROVISIONED',
       localInferenceProvisioned: neuralRuntime.available,
@@ -687,7 +641,6 @@ async function startServer() {
       activeCheckpointId: activeCheckpoint.checkpointId,
       globalStep: activeCheckpoint.globalStep,
       releaseStatus: 'PHASE_01_LOCAL_FOUNDATION',
-      notes: readiness.notes,
     });
   });
 
@@ -2079,45 +2032,8 @@ async function startServer() {
         },
       }),
     );
-    // AC-14-001/008 — robots/sitemap are static assets; unknown paths must not soft-404 as SPA 200.
-    app.get('*', (req, res) => {
-      const rawPath = (req.path || '/').split('?')[0];
-      const pathname = rawPath.length > 1 && rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath;
-      if (pathname === '/robots.txt' || pathname === '/sitemap.xml') {
-        // Prefer dist copies from public/; if missing, fail closed (not HTML).
-        const file = path.join(distDir, pathname === '/robots.txt' ? 'robots.txt' : 'sitemap.xml');
-        if (!fs.existsSync(file)) {
-          res.status(404).type(pathname.endsWith('.xml') ? 'application/xml' : 'text/plain').send('');
-          return;
-        }
-        res
-          .status(200)
-          .type(pathname.endsWith('.xml') ? 'application/xml' : 'text/plain')
-          .sendFile(file);
-        return;
-      }
-      const known =
-        pathname === '/' ||
-        pathname === '/projects' ||
-        pathname === '/studio' ||
-        pathname.startsWith('/studio/') ||
-        [
-          '/lab/shahab',
-          '/lab/hamta-benchmark',
-          '/lab/graph',
-          '/lab/storage',
-          '/lab/research',
-          '/lab/security',
-          '/lab/portal',
-        ].includes(pathname);
+    app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-      if (!known) {
-        res.status(404).type('html').send(`<!doctype html>
-<html lang="fa" dir="rtl"><head><meta charset="UTF-8"/><meta name="robots" content="noindex, nofollow"/><title>یافت نشد — آواپرداز</title></head>
-<body><main><h1>صفحه یافت نشد</h1><p>مسیر تعریف نشده است.</p></main></body></html>`);
-        return;
-      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

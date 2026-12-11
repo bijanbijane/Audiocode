@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hamtaAuthedFetch } from '../../security/localSessionFetch';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -309,14 +310,14 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
 
   // Hydrate persisted Gold corpus from IndexedDB + workspace disk registry (/api/v1/benchmark/hamta/inventory)
   useEffect(() => {
-    const abort = new AbortController();
+    let cancelled = false;
     const persist = persistenceRef.current;
 
     const hydrate = async () => {
       try {
         if (persist) {
           const saved = await persist.load();
-          if (abort.signal.aborted) return;
+          if (cancelled) return;
           if (saved && saved.samples.length > 0) {
             const restored = HamtaBenchmarkSuite.fromSerializedState(saved);
             suiteRef.current = restored;
@@ -341,27 +342,45 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
         }
 
         // Sync real workspace corpus samples & on-disk acoustic model inventory
-        const invRes = await fetch('/api/v1/benchmark/hamta/inventory', {
-          signal: abort.signal,
-        }).catch(() => null);
-        if (!abort.signal.aborted && invRes && invRes.ok) {
-          const { parseHamtaInventoryPayload } = await import('../../hamta/HamtaBenchmarkHttpGuards');
-          const inv = parseHamtaInventoryPayload(await invRes.json());
+        const invRes = await hamtaAuthedFetch('/api/v1/benchmark/hamta/inventory').catch(() => null);
+        if (!cancelled && invRes && invRes.ok) {
+          const inv = (await invRes.json()) as {
+            manifest?: {
+              samples?: Array<{
+                sampleId: string;
+                title: string;
+                category: PersianAlignmentEvalCategory;
+                speechStyle: BenchmarkSpeechStyle;
+                language: 'fa' | 'fa-en';
+                speakerId: string;
+                sessionId: string;
+                speakerCount: number;
+                transcriptText: string;
+                transcriptSource: BenchmarkTranscriptSource;
+                split: DatasetSplitRole;
+                licenseInfo: {
+                  licenseName: string;
+                  rightsVerified: boolean;
+                  attribution?: string;
+                  evaluationAllowed: boolean;
+                  modificationAllowed: boolean;
+                };
+              }>;
+            };
+            annotationsBySampleId?: Record<string, BenchmarkSampleAnnotationRecord>;
+            runs?: BenchmarkRunSummary[];
+            models?: {
+              ctcModel: { status: string; message: string };
+              transducerModel: { status: string; message: string };
+            };
+          };
           if (inv.models) {
-            const ctc = inv.models.ctcModel;
-            const transducer = inv.models.transducerModel;
-            setWorkspaceModels((prev) => ({
-              ctcStatus: typeof ctc?.status === 'string' ? ctc.status : prev.ctcStatus,
-              ctcDetail: typeof ctc?.message === 'string' ? ctc.message : prev.ctcDetail,
-              transducerStatus:
-                typeof transducer?.status === 'string'
-                  ? transducer.status
-                  : prev.transducerStatus,
-              transducerDetail:
-                typeof transducer?.message === 'string'
-                  ? transducer.message
-                  : prev.transducerDetail,
-            }));
+            setWorkspaceModels({
+              ctcStatus: inv.models.ctcModel.status,
+              ctcDetail: inv.models.ctcModel.message,
+              transducerStatus: inv.models.transducerModel.status,
+              transducerDetail: inv.models.transducerModel.message,
+            });
           }
           const activeSuite = suiteRef.current;
           let preferredRealSampleId: string | null = null;
@@ -369,38 +388,26 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
             for (const ws of inv.manifest.samples) {
               preferredRealSampleId = preferredRealSampleId ?? ws.sampleId;
               const existingSample = activeSuite.getSample(ws.sampleId);
-              const sampleMeta = {
-                title: ws.title,
-                category: ws.category as PersianAlignmentEvalCategory,
-                speechStyle: ws.speechStyle as BenchmarkSpeechStyle,
-                language: ws.language as 'fa' | 'fa-en',
-                transcriptText: ws.transcriptText,
-                transcriptSource: ws.transcriptSource as BenchmarkTranscriptSource,
-                speakerId: ws.speakerId,
-                sessionId: ws.sessionId,
-                licenseInfo: ws.licenseInfo as {
-                  licenseName: string;
-                  rightsVerified: boolean;
-                  attribution?: string;
-                  evaluationAllowed: boolean;
-                  modificationAllowed: boolean;
-                },
-              };
               if (!existingSample) {
-                if (abort.signal.aborted) return;
-                const audioRes = await fetch(
+                const audioRes = await hamtaAuthedFetch(
                   `/api/v1/benchmark/hamta/audio/${encodeURIComponent(ws.sampleId)}`,
-                  { signal: abort.signal },
                 ).catch(() => null);
-                if (abort.signal.aborted) return;
                 if (audioRes && audioRes.ok) {
                   const wavBytes = new Uint8Array(await audioRes.arrayBuffer());
                   activeSuite.registerAudioSampleFromWav({
                     sampleId: ws.sampleId,
-                    ...sampleMeta,
+                    title: ws.title,
+                    category: ws.category,
+                    speechStyle: ws.speechStyle,
+                    language: ws.language,
                     wavBytes,
+                    transcriptText: ws.transcriptText,
+                    transcriptSource: ws.transcriptSource,
+                    speakerId: ws.speakerId,
+                    sessionId: ws.sessionId,
                     speakerCount: ws.speakerCount,
-                    split: ws.split as DatasetSplitRole,
+                    split: ws.split,
+                    licenseInfo: ws.licenseInfo,
                     actorId: 'workspace_registry',
                   });
                 }
@@ -413,18 +420,24 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                 try {
                   activeSuite.updateSampleMetadata(
                     ws.sampleId,
-                    sampleMeta,
+                    {
+                      title: ws.title,
+                      category: ws.category,
+                      speechStyle: ws.speechStyle,
+                      language: ws.language,
+                      transcriptText: ws.transcriptText,
+                      transcriptSource: ws.transcriptSource,
+                      speakerId: ws.speakerId,
+                      sessionId: ws.sessionId,
+                      licenseInfo: ws.licenseInfo,
+                    },
                     'workspace_registry',
                   );
                 } catch {
                   // Ignore split leakage rejection if stale local split conflicts
                 }
               }
-              const diskAnnUnknown = inv.annotationsBySampleId?.[ws.sampleId];
-              const diskAnn =
-                diskAnnUnknown && typeof diskAnnUnknown === 'object'
-                  ? (diskAnnUnknown as BenchmarkSampleAnnotationRecord)
-                  : null;
+              const diskAnn = inv.annotationsBySampleId?.[ws.sampleId];
               const localAnn = activeSuite.getAnnotation(ws.sampleId);
               if (
                 diskAnn &&
@@ -443,12 +456,12 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
               const seen = new Set(prev.map((r) => r.runId));
               const merged = [...prev];
               for (const r of inv.runs!) {
-                if (!seen.has(r.runId)) merged.push(r as BenchmarkRunSummary);
+                if (!seen.has(r.runId)) merged.push(r);
               }
               return merged;
             });
           }
-          if (!abort.signal.aborted && activeSuite) {
+          if (!cancelled && activeSuite) {
             const storedId =
               typeof window !== 'undefined'
                 ? window.localStorage.getItem('hamta_benchmark_selected_sample_id')
@@ -462,7 +475,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
           }
         }
       } finally {
-        if (!abort.signal.aborted) {
+        if (!cancelled) {
           const curSamples = suiteRef.current?.listSamples() ?? [];
           const curSnaps = suiteRef.current?.listSnapshots() ?? [];
           const realFallback = curSamples.find(
@@ -478,7 +491,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
 
     void hydrate();
     return () => {
-      abort.abort();
+      cancelled = true;
     };
   }, [isFa]);
 
@@ -722,7 +735,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
       if (persistenceRef.current) {
         await persistenceRef.current.save(suite.serializeWorkspace());
       }
-      await fetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(saved.sampleId)}`, {
+      await hamtaAuthedFetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(saved.sampleId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(saved),
@@ -767,7 +780,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
 
   const syncAnnotationToWorkspaceDisk = useCallback((record: BenchmarkSampleAnnotationRecord | undefined) => {
     if (!record) return;
-    void fetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(record.sampleId)}`, {
+    void hamtaAuthedFetch(`/api/v1/benchmark/hamta/annotations/${encodeURIComponent(record.sampleId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(record),
@@ -895,7 +908,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
         let resolvedSampleId: string | undefined;
 
         // Persist to workspace Gold Corpus Registry (/data/hamta-gold-corpus/) when backend is online
-        const uploadRes = await fetch('/api/v1/benchmark/hamta/samples/upload', {
+        const uploadRes = await hamtaAuthedFetch('/api/v1/benchmark/hamta/samples/upload', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1158,7 +1171,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
         setBaselineRunId(summary.runId);
       }
       if (summary.sampleRuns.length > 0) {
-        void fetch('/api/v1/benchmark/hamta/runs', {
+        void hamtaAuthedFetch('/api/v1/benchmark/hamta/runs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(summary),
@@ -1897,7 +1910,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                               const nextSplit = e.target.value as DatasetSplitRole;
                               try {
                                 suite.assignSampleSplit(s.sampleId, nextSplit);
-                                void fetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
+                                void hamtaAuthedFetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
                                   method: 'PATCH',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({ split: nextSplit }),
@@ -1930,7 +1943,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                                 type="button"
                                 onClick={() => {
                                   suite.removeSample(s.sampleId);
-                                  void fetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
+                                  void hamtaAuthedFetch(`/api/v1/benchmark/hamta/samples/${encodeURIComponent(s.sampleId)}`, {
                                     method: 'DELETE',
                                   }).catch(() => undefined);
                                   setPendingDeleteSampleId(null);
@@ -2206,7 +2219,7 @@ export const HamtaBenchmarkView: React.FC<HamtaBenchmarkViewProps> = ({
                             { transcriptText: studioTranscriptDraft },
                             annotatorId,
                           );
-                          void fetch(
+                          void hamtaAuthedFetch(
                             `/api/v1/benchmark/hamta/samples/${encodeURIComponent(selectedSample.sampleId)}`,
                             {
                               method: 'PATCH',

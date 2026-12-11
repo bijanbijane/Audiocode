@@ -342,7 +342,17 @@ test('HamtaBenchmark HTTP Router: serves inventory, WAV audio bytes, upload, met
   });
   const app = express();
   app.use(express.json({ limit: '16mb' }));
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(registry));
+  app.use('/api/v1/benchmark/hamta', (req, res, next) => {
+    res.locals.avapardazAuth = {
+      mode: 'local',
+      ownerId: 'local:test',
+      sessionId: 'sess_test',
+      subject: 'annotator_test',
+      scopes: ['hamta:benchmark'],
+      expiresAtMs: Date.now() + 60_000,
+    };
+    next();
+  }, createHamtaBenchmarkHttpRouter(registry));
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -720,7 +730,17 @@ test('Post-Gold Disk Corpus: detects Cursor-edited APPROVED_GOLD without goldHis
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hamta-post-gold-'));
   const registry = new HamtaWorkspaceRegistry({ workspaceRoot: tmpRoot, corpusDir: tmpRoot });
   const app = express();
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(registry));
+  app.use('/api/v1/benchmark/hamta', (req, res, next) => {
+    res.locals.avapardazAuth = {
+      mode: 'local',
+      ownerId: 'local:test',
+      sessionId: 'sess_test',
+      subject: 'annotator_test',
+      scopes: ['hamta:benchmark'],
+      expiresAtMs: Date.now() + 60_000,
+    };
+    next();
+  }, createHamtaBenchmarkHttpRouter(registry));
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address();
