@@ -1,4 +1,4 @@
-import type { FlickRange, PersianWordToken } from '../../contracts/v1_2';
+import type { PersianWordToken } from '../../contracts/v1_2';
 import { buildWordDeletionProjection } from './WordDeletionProjection';
 import { createWordDeletionSnapshot, validateWordDeletionSnapshot } from './WordDeletionSnapshot';
 import type { WordDeletionSnapshot } from './WordDeletionSnapshot';
@@ -9,6 +9,7 @@ import {
   type WordDeletionQualityAssessment,
   type WordDeletionVirtualProjection,
 } from './WordDeletionTypes';
+import { getTokenSourceRange, getTokenTimelineRange } from './tokenTimebases';
 
 export interface WordDeletionServiceOptions {
   readonly projectId: string;
@@ -118,13 +119,17 @@ export class WordDeletionService {
     if (token.trackId.length === 0) {
       throw new WordDeletionDomainError('INVALID_RANGE', 'Token track is invalid.');
     }
-    if (
-      !Number.isSafeInteger(token.range.startFlicks) ||
-      !Number.isSafeInteger(token.range.endFlicks) ||
-      token.range.startFlicks < 0 ||
-      token.range.endFlicks <= token.range.startFlicks
-    ) {
-      throw new WordDeletionDomainError('INVALID_RANGE', 'Token has an invalid Flick range.');
+    const timeline = getTokenTimelineRange(token);
+    const source = getTokenSourceRange(token);
+    for (const range of [timeline, source]) {
+      if (
+        !Number.isSafeInteger(range.startFlicks) ||
+        !Number.isSafeInteger(range.endFlicks) ||
+        range.startFlicks < 0 ||
+        range.endFlicks <= range.startFlicks
+      ) {
+        throw new WordDeletionDomainError('INVALID_RANGE', 'Token has an invalid Flick range.');
+      }
     }
     return token;
   }
@@ -188,7 +193,7 @@ export class WordDeletionService {
           createdAtMs: now,
           decisionRevision: this.deletionDecisionRevision,
           transcriptRevision: this.transcriptRevision,
-          sourceRange: Object.freeze({ ...token.range }),
+          sourceRange: Object.freeze({ ...getTokenSourceRange(token) }),
           quality: Object.freeze({
             grade: 'UNASSESSED',
             evidenceReferences: Object.freeze([]),

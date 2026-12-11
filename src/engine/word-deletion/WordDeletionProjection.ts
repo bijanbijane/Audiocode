@@ -6,6 +6,7 @@ import type {
   WordDeletionTimelineSegment,
   WordDeletionVirtualProjection,
 } from './WordDeletionTypes';
+import { getTokenSourceRange, getTokenTimelineRange } from './tokenTimebases';
 
 function isSafeFlickRange(range: FlickRange): boolean {
   return (
@@ -36,11 +37,17 @@ export function validateProjectionInputs(params: {
   }
   for (const bucket of byTrack.values()) {
     const ordered = bucket
-      .filter((token) => isSafeFlickRange(token.range))
+      .filter((token) => isSafeFlickRange(getTokenTimelineRange(token)))
       .slice()
-      .sort((a, b) => a.range.startFlicks - b.range.startFlicks);
+      .sort(
+        (a, b) =>
+          getTokenTimelineRange(a).startFlicks - getTokenTimelineRange(b).startFlicks,
+      );
     for (let i = 1; i < ordered.length; i++) {
-      if (ordered[i].range.startFlicks < ordered[i - 1].range.endFlicks) {
+      if (
+        getTokenTimelineRange(ordered[i]).startFlicks <
+        getTokenTimelineRange(ordered[i - 1]).endFlicks
+      ) {
         throw new Error('INVALID_RANGE');
       }
     }
@@ -58,12 +65,18 @@ export function validateProjectionInputs(params: {
     }
     const token = tokenById.get(decision.originalTokenId);
     if (!token) throw new Error('UNKNOWN_TOKEN');
-    if (!isSafeFlickRange(decision.sourceRange) || !isSafeFlickRange(token.range)) {
+    const tokenSource = getTokenSourceRange(token);
+    const tokenTimeline = getTokenTimelineRange(token);
+    if (
+      !isSafeFlickRange(decision.sourceRange) ||
+      !isSafeFlickRange(tokenSource) ||
+      !isSafeFlickRange(tokenTimeline)
+    ) {
       throw new Error('INVALID_RANGE');
     }
     if (
-      decision.sourceRange.startFlicks !== token.range.startFlicks ||
-      decision.sourceRange.endFlicks !== token.range.endFlicks
+      decision.sourceRange.startFlicks !== tokenSource.startFlicks ||
+      decision.sourceRange.endFlicks !== tokenSource.endFlicks
     ) {
       throw new Error('INVALID_RANGE');
     }
@@ -103,16 +116,24 @@ export function buildWordDeletionProjection(params: {
     const trackTokens = params.tokens
       .filter((token) => token.trackId === trackId)
       .slice()
-      .sort((a, b) => a.range.startFlicks - b.range.startFlicks || a.id.localeCompare(b.id));
+      .sort(
+        (a, b) =>
+          getTokenTimelineRange(a).startFlicks - getTokenTimelineRange(b).startFlicks ||
+          a.id.localeCompare(b.id),
+      );
 
     let effectiveCursor = 0;
-    let sourceCursor = 0;
+    let timelineCursor = 0;
     for (const token of trackTokens) {
-      if (!isSafeFlickRange(token.range)) throw new Error('INVALID_RANGE');
+      const timeline = getTokenTimelineRange(token);
+      const source = getTokenSourceRange(token);
+      if (!isSafeFlickRange(timeline) || !isSafeFlickRange(source)) {
+        throw new Error('INVALID_RANGE');
+      }
 
-      if (token.range.startFlicks > sourceCursor) {
-        const start = sourceCursor;
-        const end = token.range.startFlicks;
+      if (timeline.startFlicks > timelineCursor) {
+        const start = timelineCursor;
+        const end = timeline.startFlicks;
         const length = end - start;
         segments.push({
           segmentId: `${trackId}:retained:${start}:${end}`,
@@ -131,13 +152,13 @@ export function buildWordDeletionProjection(params: {
 
       const deletion = activeByToken.get(token.id);
       if (deletion) {
-        // Soft-delete = silence: keep effective duration so playhead/transcript stay on source time.
-        const length = token.range.endFlicks - token.range.startFlicks;
+        // Soft-delete = silence on the timeline; PCM uses stable sourceRange.
+        const length = timeline.endFlicks - timeline.startFlicks;
         segments.push({
-          segmentId: `${trackId}:silence:${token.range.startFlicks}:${token.range.endFlicks}:${token.id}`,
+          segmentId: `${trackId}:silence:${source.startFlicks}:${source.endFlicks}:${token.id}`,
           trackId,
-          sourceStartFlicks: token.range.startFlicks,
-          sourceEndFlicks: token.range.endFlicks,
+          sourceStartFlicks: source.startFlicks,
+          sourceEndFlicks: source.endFlicks,
           effectiveStartFlicks: effectiveCursor,
           effectiveEndFlicks: effectiveCursor + length,
           retained: false,
@@ -148,12 +169,12 @@ export function buildWordDeletionProjection(params: {
         effectiveCursor += length;
         deletedTokenIds.push(token.id);
       } else {
-        const length = token.range.endFlicks - token.range.startFlicks;
+        const length = timeline.endFlicks - timeline.startFlicks;
         segments.push({
-          segmentId: `${trackId}:retained:${token.range.startFlicks}:${token.range.endFlicks}:${token.id}`,
+          segmentId: `${trackId}:retained:${source.startFlicks}:${source.endFlicks}:${token.id}`,
           trackId,
-          sourceStartFlicks: token.range.startFlicks,
-          sourceEndFlicks: token.range.endFlicks,
+          sourceStartFlicks: source.startFlicks,
+          sourceEndFlicks: source.endFlicks,
           effectiveStartFlicks: effectiveCursor,
           effectiveEndFlicks: effectiveCursor + length,
           retained: true,
@@ -163,12 +184,12 @@ export function buildWordDeletionProjection(params: {
         });
         effectiveCursor += length;
       }
-      sourceCursor = Math.max(sourceCursor, token.range.endFlicks);
+      timelineCursor = Math.max(timelineCursor, timeline.endFlicks);
     }
-    if (sourceCursor >= 0) {
-      // The projection intentionally stops at the final token range. Track duration,
+    if (timelineCursor >= 0) {
+      // The projection intentionally stops at the final token timeline range. Track duration,
       // if present, is owned by existing Track clips and must not be inferred from words.
-      void sourceCursor;
+      void timelineCursor;
     }
   }
 

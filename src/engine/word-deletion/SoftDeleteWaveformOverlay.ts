@@ -1,5 +1,6 @@
 import type { PersianWordToken } from '../../contracts/v1_2';
 import { flicksToSeconds } from '../timebase';
+import { getTokenTimelineRange } from './tokenTimebases';
 
 export interface SoftDeleteWaveformOverlay {
   readonly tokenId: string;
@@ -10,7 +11,7 @@ export interface SoftDeleteWaveformOverlay {
 
 /**
  * Builds per-token soft-delete overlays for waveform painting.
- * Uses ACTIVE deleted token ids + stable token ranges (source/timeline collapsed today).
+ * Uses ACTIVE deleted token ids + timeline ranges (source stays separate for PCM).
  */
 export function buildSoftDeleteWaveformOverlays(params: {
   readonly tokens: readonly PersianWordToken[];
@@ -23,8 +24,9 @@ export function buildSoftDeleteWaveformOverlays(params: {
   const overlays: SoftDeleteWaveformOverlay[] = [];
   for (const tok of params.tokens) {
     if (!deleted.has(tok.id)) continue;
-    const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
-    const endSec = flicksToSeconds(tok.range?.endFlicks ?? 0);
+    const timeline = getTokenTimelineRange(tok);
+    const startSec = flicksToSeconds(timeline.startFlicks);
+    const endSec = flicksToSeconds(timeline.endFlicks);
     if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
       continue;
     }

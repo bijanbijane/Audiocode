@@ -270,7 +270,17 @@ export interface PersianWordToken {
   originalText: string;
   normalizedText: string;
   displayText: string;
+  /**
+   * Timeline / playhead flick range (shifts under ripple cut).
+   * Soft-delete overlays and EDL silence cuts use this domain.
+   */
   range: FlickRange;
+  /**
+   * Stable source-audio flick range (does not shift under ripple cut).
+   * Soft-delete decisions and PCM silence use this domain.
+   * When omitted (legacy / freshly ingested), equals `range`.
+   */
+  sourceRange?: FlickRange;
   confidence: number;
   /** False when the upstream ASR model did not emit a real per-word confidence score */
   confidenceAvailable?: boolean;

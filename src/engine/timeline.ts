@@ -8,6 +8,10 @@ import {
   Track,
 } from '../contracts/v1_2';
 import { flicksToSamples, msToFlicks, rangeDurationFlicks, rangesOverlap } from './timebase';
+import {
+  cloneTokenPreservingTimebases,
+  rewriteTokenTimelineRange,
+} from './word-deletion/tokenTimebases';
 
 /**
  * Multi-Track Sync-Locked Non-Destructive Timeline Engine (v1.2 Spec Sections 24 & 25)
@@ -30,6 +34,7 @@ export function cloneTokens(tokens: PersianWordToken[]): PersianWordToken[] {
   return tokens.map((tok) => ({
     ...tok,
     range: { ...tok.range },
+    sourceRange: tok.sourceRange ? { ...tok.sourceRange } : undefined,
   }));
 }
 
@@ -322,20 +327,16 @@ export function projectTokensAfterCut(
   if (mode === 'in-place-room-tone-suppression') {
     return tokens.map((tok) => {
       if (tok.trackId !== targetTrackId || !rangesOverlap(tok.range, cutRange)) {
-        return { ...tok, range: { ...tok.range } };
+        return cloneTokenPreservingTimebases(tok);
       }
       const overlapStart = Math.max(tok.range.startFlicks, cutRange.startFlicks);
       const overlapEnd = Math.min(tok.range.endFlicks, cutRange.endFlicks);
       const tokDur = Math.max(1, rangeDurationFlicks(tok.range));
       // Mark suppressed if >= 35% of the word falls inside the room-tone fill range
       if ((overlapEnd - overlapStart) / tokDur >= 0.35) {
-        return {
-          ...tok,
-          range: { ...tok.range },
-          isCrosstalkSuppressed: true,
-        };
+        return rewriteTokenTimelineRange(tok, tok.range, { isCrosstalkSuppressed: true });
       }
-      return { ...tok, range: { ...tok.range } };
+      return cloneTokenPreservingTimebases(tok);
     });
   }
 
@@ -354,26 +355,25 @@ export function projectTokensAfterCut(
   const projected: PersianWordToken[] = [];
   for (const tok of tokens) {
     if (!affectedTrackIds.has(tok.trackId)) {
-      projected.push({ ...tok, range: { ...tok.range } });
+      projected.push(cloneTokenPreservingTimebases(tok));
       continue;
     }
 
     const r = tok.range;
     // 1. Token is completely before cutRange
     if (r.endFlicks <= cutRange.startFlicks) {
-      projected.push({ ...tok, range: { ...r } });
+      projected.push(cloneTokenPreservingTimebases(tok));
       continue;
     }
 
     // 2. Token is completely after cutRange -> shift backward by cutDur
     if (r.startFlicks >= cutRange.endFlicks) {
-      projected.push({
-        ...tok,
-        range: {
+      projected.push(
+        rewriteTokenTimelineRange(tok, {
           startFlicks: Math.max(0, r.startFlicks - cutDur),
           endFlicks: Math.max(1, r.endFlicks - cutDur),
-        },
-      });
+        }),
+      );
       continue;
     }
 
@@ -390,30 +390,27 @@ export function projectTokensAfterCut(
 
     // Otherwise trim the boundary and shift if needed
     if (r.startFlicks < cutRange.startFlicks && r.endFlicks <= cutRange.endFlicks) {
-      projected.push({
-        ...tok,
-        range: {
+      projected.push(
+        rewriteTokenTimelineRange(tok, {
           startFlicks: r.startFlicks,
           endFlicks: cutRange.startFlicks,
-        },
-      });
+        }),
+      );
     } else if (r.startFlicks >= cutRange.startFlicks && r.endFlicks > cutRange.endFlicks) {
-      projected.push({
-        ...tok,
-        range: {
+      projected.push(
+        rewriteTokenTimelineRange(tok, {
           startFlicks: cutRange.startFlicks,
           endFlicks: Math.max(cutRange.startFlicks + 1, r.endFlicks - cutDur),
-        },
-      });
+        }),
+      );
     } else if (r.startFlicks < cutRange.startFlicks && r.endFlicks > cutRange.endFlicks) {
       // Strictly interior cut removing < 45% of the token: preserve token with reduced duration
-      projected.push({
-        ...tok,
-        range: {
+      projected.push(
+        rewriteTokenTimelineRange(tok, {
           startFlicks: r.startFlicks,
           endFlicks: Math.max(r.startFlicks + 1, r.endFlicks - cutDur),
-        },
-      });
+        }),
+      );
     }
   }
 

@@ -1899,8 +1899,9 @@ export default function App() {
       buildSoftDeletePlaybackTracks({
         tracks,
         decisions: wordDeletionDecisions,
+        tokens,
       }),
-    [tracks, wordDeletionDecisions],
+    [tracks, wordDeletionDecisions, tokens],
   );
 
   const handleStopAndReset = () => {
@@ -1915,6 +1916,7 @@ export default function App() {
 
   const resyncActivePlayback = (overrides?: {
     tracks?: Track[];
+    tokens?: PersianWordToken[];
     wordDeletionDecisions?: readonly WordDeletionDecision[];
     dspParams?: EphemeralDspParams;
     dspBypassFlags?: DspBypassFlags;
@@ -1930,6 +1932,7 @@ export default function App() {
     const activeTracks = buildSoftDeletePlaybackTracks({
       tracks: baseTracks,
       decisions: activeDecisions,
+      tokens: overrides?.tokens ?? tokens,
     });
     const activeDurationSec = flicksToSeconds(computeTimelineDurationFlicks(activeTracks));
     const activeLoop = overrides?.loop ?? loopSelection;

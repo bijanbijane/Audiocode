@@ -7,10 +7,11 @@
  * - Playback and final render hear silence for marked-deleted words
  * - Explicit Ripple Cut remains the path that shortens the timeline
  */
-import type { Track } from '../../contracts/v1_2';
+import type { PersianWordToken, Track } from '../../contracts/v1_2';
 import { applySyncSafeCut, cloneTracks } from '../timeline';
 import { flicksToSamples } from '../timebase';
 import type { WordDeletionDecision } from './WordDeletionTypes';
+import { getTokenTimelineRange } from './tokenTimebases';
 
 export function listActiveSoftDeleteDecisions(
   decisions: readonly WordDeletionDecision[],
@@ -27,23 +28,33 @@ export function softDeletePlaybackNeedsRewrite(
 export function buildSoftDeletePlaybackTracks(params: {
   readonly tracks: readonly Track[];
   readonly decisions: readonly WordDeletionDecision[];
+  /** Current tokens — timeline ranges drive EDL silence after ripple cuts. */
+  readonly tokens?: readonly PersianWordToken[];
 }): Track[] {
   const active = listActiveSoftDeleteDecisions(params.decisions);
   if (active.length === 0) {
     return cloneTracks(params.tracks as Track[]);
   }
 
-  // Later-first keeps source flick coordinates stable if a future mode shifts time.
-  const ordered = [...active].sort(
-    (a, b) => b.sourceRange.startFlicks - a.sourceRange.startFlicks,
-  );
+  const tokenById = new Map((params.tokens ?? []).map((token) => [token.id, token]));
+
+  // Later-first on timeline coordinates keeps EDL cuts stable when multiple deletes apply.
+  const ordered = [...active].sort((a, b) => {
+    const aTok = tokenById.get(a.originalTokenId);
+    const bTok = tokenById.get(b.originalTokenId);
+    const aStart = aTok ? getTokenTimelineRange(aTok).startFlicks : a.sourceRange.startFlicks;
+    const bStart = bTok ? getTokenTimelineRange(bTok).startFlicks : b.sourceRange.startFlicks;
+    return bStart - aStart;
+  });
 
   let next = cloneTracks(params.tracks as Track[]);
   for (const decision of ordered) {
+    const token = tokenById.get(decision.originalTokenId);
+    const cutRange = token ? getTokenTimelineRange(token) : decision.sourceRange;
     next = applySyncSafeCut(
       next,
       decision.trackId,
-      decision.sourceRange,
+      cutRange,
       'in-place-room-tone-suppression',
       'track',
     );
