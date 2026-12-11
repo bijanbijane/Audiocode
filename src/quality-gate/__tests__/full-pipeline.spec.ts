@@ -427,6 +427,9 @@ describe('Persian AI Audio Platform - Master Release Quality Gates (v1.2)', () =
       { id: 'a1', text: 'پادکست', range: { start: 0, end: TimeMath.secondsToFlicks(0.5) }, confidence: 0.95 },
       { id: 'a2', text: 'فارسی', range: { start: TimeMath.secondsToFlicks(0.6), end: TimeMath.secondsToFlicks(1.1) }, confidence: 0.97 },
     ]);
+    // First positive step lands on index 0; second advances to «فارسی».
+    const first = nav.navigateTokensByStep(tokens, 1, 48000);
+    expect(first?.messageFa).toContain('پادکست');
     const step = nav.navigateTokensByStep(tokens, 1, 48000);
     expect(step?.messageFa).toContain('فارسی');
 

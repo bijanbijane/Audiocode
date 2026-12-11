@@ -44,6 +44,28 @@ test('AC-05-005: storage denied + calibration reject → degraded (studio may un
   assert.match(result.message ?? '', /STORAGE_PERSIST_DENIED|CALIBRATION_REJECTED/);
 });
 
+test('persist denial continues recovery/calibration and stays degraded (does not abort Shahab path)', async () => {
+  const controller = new AbortController();
+  let recovery = 0;
+  let calibrate = 0;
+  const result = await runStudioBootstrapEnvironment({
+    signal: controller.signal,
+    storagePersist: async () => false,
+    inspectRecovery: async () => {
+      recovery += 1;
+    },
+    detectCapability: async () => ({ tier: 'DESKTOP_STUDIO', recommendedBackend: 'wasm' }),
+    calibrate: async () => {
+      calibrate += 1;
+    },
+  });
+  assert.equal(result.phase, 'degraded');
+  assert.equal(result.persistGranted, false);
+  assert.equal(result.message, 'STORAGE_PERSIST_DENIED');
+  assert.equal(recovery, 1);
+  assert.equal(calibrate, 1);
+});
+
 test('AC-05-005: StrictMode double-invoke does not double-persist when first aborted', async () => {
   let persistCount = 0;
   const c1 = new AbortController();

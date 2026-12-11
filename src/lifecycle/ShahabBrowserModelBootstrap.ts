@@ -18,6 +18,14 @@ import {
   BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE,
   isLocalModelProviderUnavailable,
 } from './BrowserModelProviderPrerequisite';
+import {
+  durabilityGuaranteeFor,
+  probeAndRequestPersistentStorage,
+  probeOpfsAvailability,
+  type DurabilityGuarantee,
+  type PersistDecision,
+  type PersistOutcome,
+} from '../runtime/BrowserStoragePersistence';
 
 export type ShahabBrowserPrepState =
   | 'CHECKING'
@@ -37,6 +45,10 @@ export interface ShahabBrowserPrepSnapshot {
   readonly bytesTotal: number | null;
   /** navigator.storage.persist() outcome — independent of OPFS usability (WASM-F004). */
   readonly persistGranted: boolean | null;
+  /** Classified persist decision: granted | denied | unavailable | error. */
+  readonly persistDecision: PersistDecision | null;
+  /** Honest durability claim — never absolute permanence. */
+  readonly durabilityGuarantee: DurabilityGuarantee | null;
   /** True when OPFS getDirectory is available; false when unsupported/unavailable. */
   readonly opfsAvailable: boolean | null;
   readonly modelId: string | null;
@@ -51,34 +63,61 @@ export interface ShahabBrowserModelBootstrapOptions {
   readonly modelManager: LocalModelLifecycleManager;
   readonly fetchFn?: typeof fetch;
   readonly prepareEndpoint?: string;
-  /** Injected for tests — defaults to navigator.storage.persist when available. */
-  readonly requestPersist?: () => Promise<boolean>;
-  /** Injected for tests — defaults to detecting OPFS getDirectory. */
-  readonly detectStorage?: () => 'OPFS' | 'UNSUPPORTED' | 'UNAVAILABLE';
+  /**
+   * Injected for tests. Prefer returning a PersistOutcome; boolean is accepted
+   * for legacy tests (true→granted, false→denied).
+   */
+  readonly requestPersist?: () => Promise<boolean | PersistOutcome>;
+  /** Injected for tests — defaults to probing OPFS getDirectory. */
+  readonly detectStorage?: () =>
+    | 'OPFS'
+    | 'UNSUPPORTED'
+    | 'UNAVAILABLE'
+    | Promise<'OPFS' | 'UNSUPPORTED' | 'UNAVAILABLE'>;
   readonly onSnapshot?: (snap: ShahabBrowserPrepSnapshot) => void;
   readonly installFn?: typeof installShenavaRizehInBrowser;
 }
 
 const DEFAULT_TOTAL_BYTES = Math.round(36.43 * 1024 * 1024);
 
-function detectBrowserStorage(): 'OPFS' | 'UNSUPPORTED' | 'UNAVAILABLE' {
-  if (typeof navigator === 'undefined') return 'UNSUPPORTED';
-  const storage = navigator.storage;
-  if (!storage || typeof storage.getDirectory !== 'function') {
-    return 'UNSUPPORTED';
-  }
+async function detectBrowserStorage(): Promise<'OPFS' | 'UNSUPPORTED' | 'UNAVAILABLE'> {
+  const probe = await probeOpfsAvailability();
+  if (probe.status === 'unsupported') return 'UNSUPPORTED';
+  if (!probe.available) return 'UNAVAILABLE';
   return 'OPFS';
 }
 
-async function defaultRequestPersist(): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
-    return false;
-  }
-  try {
-    return await navigator.storage.persist();
-  } catch {
-    return false;
-  }
+function outcomeFromLegacyBoolean(granted: boolean, opfsAvailable: boolean): PersistOutcome {
+  const decision: PersistDecision = granted ? 'granted' : 'denied';
+  return {
+    decision,
+    apiAvailable: true,
+    alreadyPersisted: granted ? true : false,
+    persistGranted: granted,
+    durabilityGuarantee: durabilityGuaranteeFor({ opfsAvailable, persistDecision: decision }),
+    errorName: null,
+    messageFa: granted
+      ? 'مرورگر ذخیره‌سازی پایدار را پذیرفت؛ احتمال پاک‌شدن کمتر است ولی تضمین مطلق دائمی نیست.'
+      : opfsAvailable
+        ? 'مجوز ذخیره‌سازی پایدار داده نشد؛ OPFS در این نشست قابل استفاده است اما پایداری تضمین نشده است.'
+        : 'مجوز ذخیره‌سازی پایدار داده نشد و پایداری داده‌ها تضمین نشده است.',
+    messageEn: granted
+      ? 'Browser granted persistent storage; eviction is less likely, but permanence is not absolute.'
+      : opfsAvailable
+        ? 'Persistent-storage permission was not granted; OPFS may work this session but durability is not guaranteed.'
+        : 'Persistent-storage permission was not granted; durability is not guaranteed.',
+  };
+}
+
+async function defaultRequestPersist(opfsAvailable: boolean): Promise<PersistOutcome> {
+  return probeAndRequestPersistentStorage({ opfsAvailable });
+}
+
+function errorCodeForPersist(decision: PersistDecision | null): string | null {
+  if (decision === 'denied') return 'STORAGE_PERSISTENCE_NOT_GRANTED';
+  if (decision === 'unavailable') return 'STORAGE_PERSIST_API_UNAVAILABLE';
+  if (decision === 'error') return 'STORAGE_PERSIST_REQUEST_FAILED';
+  return null;
 }
 
 function messageForState(
@@ -125,16 +164,17 @@ function messageForState(
           : 'SHAHAB browser model (ONNX/WASM) ready. Local HTTP runtime is separate.',
       };
     case 'DEGRADED':
-      // WASM-F004: persist denial is not OPFS failure — model remains usable this session.
+      // WASM-F004: persist denial/unavailability is not OPFS failure — model remains usable this session.
+      // Never claim absolute permanence when persist was not granted.
       return {
         messageFa:
           extras?.persistGranted === false
-            ? 'مدل مرورگر شهاب (ONNX/WASM) آماده است؛ مجوز ذخیره‌سازی پایدار مرورگر داده نشد (OPFS در این نشست قابل استفاده است).'
-            : 'مدل مرورگر شهاب (ONNX/WASM) آماده است (حالت تنزل‌یافته).',
+            ? 'مدل مرورگر شهاب (ONNX/WASM) آماده است؛ پایداری ذخیره‌سازی تضمین نشده است (OPFS در این نشست قابل استفاده است). سرویس HTTP محلی جداگانه است.'
+            : 'مدل مرورگر شهاب (ONNX/WASM) آماده است (حالت تنزل‌یافته؛ پایداری تضمین نشده). سرویس HTTP محلی جداگانه است.',
         messageEn:
           extras?.persistGranted === false
-            ? 'SHAHAB browser model (ONNX/WASM) ready; persistent-storage permission not granted (OPFS remains usable this session).'
-            : 'SHAHAB browser model (ONNX/WASM) ready (degraded).',
+            ? 'SHAHAB browser model (ONNX/WASM) ready; storage durability is not guaranteed (OPFS remains usable this session). Local HTTP runtime is separate.'
+            : 'SHAHAB browser model (ONNX/WASM) ready (degraded; durability not guaranteed). Local HTTP runtime is separate.',
       };
     case 'FAILED':
       return {
@@ -188,6 +228,8 @@ export function createInitialShahabBrowserPrepSnapshot(): ShahabBrowserPrepSnaps
     bytesReceived: null,
     bytesTotal: null,
     persistGranted: null,
+    persistDecision: null,
+    durabilityGuarantee: null,
     opfsAvailable: null,
     modelId: null,
     modelVersion: null,
@@ -272,14 +314,19 @@ export class ShahabBrowserModelBootstrap {
       stage: null,
       opfsAvailable: null,
       persistGranted: null,
+      persistDecision: null,
+      durabilityGuarantee: null,
     });
 
-    const storageKind = (this.options.detectStorage ?? detectBrowserStorage)();
+    const detect = this.options.detectStorage ?? detectBrowserStorage;
+    const storageKind = await detect();
     if (storageKind === 'UNSUPPORTED') {
       this.emit({
         state: 'UNSUPPORTED_BROWSER',
         errorCode: 'UNSUPPORTED_BROWSER',
         opfsAvailable: false,
+        persistDecision: null,
+        durabilityGuarantee: 'none',
       });
       return;
     }
@@ -288,18 +335,48 @@ export class ShahabBrowserModelBootstrap {
         state: 'STORAGE_UNAVAILABLE',
         errorCode: 'STORAGE_UNAVAILABLE',
         opfsAvailable: false,
+        persistDecision: null,
+        durabilityGuarantee: 'none',
       });
       return;
     }
 
     const opfsAvailable = true;
-    const requestPersist = this.options.requestPersist ?? defaultRequestPersist;
-    let persistGranted: boolean | null = null;
+    let persistOutcome: PersistOutcome;
     try {
-      persistGranted = await requestPersist();
-    } catch {
-      persistGranted = false;
+      if (this.options.requestPersist) {
+        const raw = await this.options.requestPersist();
+        persistOutcome =
+          typeof raw === 'boolean' ? outcomeFromLegacyBoolean(raw, opfsAvailable) : raw;
+      } else {
+        persistOutcome = await defaultRequestPersist(opfsAvailable);
+      }
+    } catch (err) {
+      const name = err instanceof Error ? err.name : 'Error';
+      persistOutcome = {
+        decision: 'error',
+        apiAvailable: true,
+        alreadyPersisted: null,
+        persistGranted: false,
+        durabilityGuarantee: durabilityGuaranteeFor({
+          opfsAvailable,
+          persistDecision: 'error',
+        }),
+        errorName: name,
+        messageFa: 'درخواست ذخیره‌سازی پایدار با خطا روبه‌رو شد؛ پایداری داده‌ها تضمین نشده است.',
+        messageEn: 'Persistent storage request failed; durability is not guaranteed.',
+      };
     }
+
+    const persistGranted = persistOutcome.persistGranted;
+    const persistDecision = persistOutcome.decision;
+    const durabilityGuarantee = persistOutcome.durabilityGuarantee;
+    const persistFields = {
+      persistGranted,
+      persistDecision,
+      durabilityGuarantee,
+      opfsAvailable,
+    } as const;
 
     const manager = this.options.modelManager;
     try {
@@ -310,8 +387,7 @@ export class ShahabBrowserModelBootstrap {
       const msg = err instanceof Error ? err.message : String(err);
       this.emit({
         state: 'STORAGE_UNAVAILABLE',
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         errorCode: 'STORAGE_UNAVAILABLE',
         messageFa: 'راه‌اندازی حافظه مدل محلی ناموفق بود.',
         messageEn: msg,
@@ -321,16 +397,15 @@ export class ShahabBrowserModelBootstrap {
 
     const snap = manager.getSnapshot();
     if (snap.activeModel && snap.state !== 'INTEGRITY_FAILURE') {
-      const readyState: ShahabBrowserPrepState = persistGranted === false ? 'DEGRADED' : 'READY';
+      const readyState: ShahabBrowserPrepState = persistGranted ? 'READY' : 'DEGRADED';
       this.emit({
         state: readyState,
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         progressPct: 100,
         modelId: snap.activeModel.modelId,
         modelVersion: snap.activeModel.version,
         // Diagnostic only — does not block inference (isShahabBrowserPrepRunnable includes DEGRADED).
-        errorCode: persistGranted === false ? 'STORAGE_PERSISTENCE_NOT_GRANTED' : null,
+        errorCode: errorCodeForPersist(persistDecision),
         bytesTotal: snap.activeModel.fileSizeBytes,
         bytesReceived: snap.activeModel.fileSizeBytes,
       });
@@ -341,8 +416,7 @@ export class ShahabBrowserModelBootstrap {
       // Safe repair path: re-download; never claim READY on partial/hash-fail.
       this.emit({
         state: 'NOT_INSTALLED',
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         errorCode: snap.lastErrorCode ?? 'INTEGRITY_FAILURE',
         modelId: null,
         modelVersion: null,
@@ -350,8 +424,7 @@ export class ShahabBrowserModelBootstrap {
     } else {
       this.emit({
         state: 'NOT_INSTALLED',
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         modelId: null,
         modelVersion: null,
       });
@@ -363,8 +436,7 @@ export class ShahabBrowserModelBootstrap {
 
     this.emit({
       state: 'DOWNLOADING',
-      persistGranted,
-      opfsAvailable,
+      ...persistFields,
       progressPct: 0,
       bytesReceived: 0,
       bytesTotal: DEFAULT_TOTAL_BYTES,
@@ -386,8 +458,7 @@ export class ShahabBrowserModelBootstrap {
           const total = DEFAULT_TOTAL_BYTES;
           this.emit({
             state: prepState === 'READY' ? 'VERIFYING' : prepState,
-            persistGranted,
-            opfsAvailable,
+            ...persistFields,
             progressPct: pct,
             bytesReceived: Math.round((pct / 100) * total),
             bytesTotal: total,
@@ -400,8 +471,7 @@ export class ShahabBrowserModelBootstrap {
       if (signal.aborted) {
         this.emit({
           state: 'NOT_INSTALLED',
-          persistGranted,
-          opfsAvailable,
+          ...persistFields,
           progressPct: null,
           errorCode: 'ABORTED',
           stage: null,
@@ -416,8 +486,7 @@ export class ShahabBrowserModelBootstrap {
           : 'INSTALL_FAILED';
       this.emit({
         state: 'FAILED',
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         progressPct: null,
         stage: null,
         errorCode: normalizeInstallErrorCode(rawCode) ?? rawCode,
@@ -435,8 +504,7 @@ export class ShahabBrowserModelBootstrap {
         : result.errorCode ?? 'INSTALL_FAILED';
       this.emit({
         state: 'FAILED',
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         progressPct: null,
         stage: null,
         errorCode: normalizeInstallErrorCode(rawCode) ?? rawCode,
@@ -452,8 +520,7 @@ export class ShahabBrowserModelBootstrap {
     if (!post.activeModel) {
       this.emit({
         state: 'FAILED',
-        persistGranted,
-        opfsAvailable,
+        ...persistFields,
         errorCode: 'INSTALL_NO_ACTIVE_MODEL',
         stage: null,
         progressPct: null,
@@ -461,17 +528,16 @@ export class ShahabBrowserModelBootstrap {
       return;
     }
 
-    const readyState: ShahabBrowserPrepState = persistGranted === false ? 'DEGRADED' : 'READY';
+    const readyState: ShahabBrowserPrepState = persistGranted ? 'READY' : 'DEGRADED';
     this.emit({
       state: readyState,
-      persistGranted,
-      opfsAvailable,
+      ...persistFields,
       progressPct: 100,
       bytesReceived: post.activeModel.fileSizeBytes,
       bytesTotal: post.activeModel.fileSizeBytes,
       modelId: result.modelId ?? post.activeModel.modelId,
       modelVersion: result.modelVersion ?? post.activeModel.version,
-      errorCode: persistGranted === false ? 'STORAGE_PERSISTENCE_NOT_GRANTED' : null,
+      errorCode: errorCodeForPersist(persistDecision),
       stage: 'COMPLETED',
     });
   }

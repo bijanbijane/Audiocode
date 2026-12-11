@@ -2,6 +2,7 @@
 FROM oven/bun:1 AS web-build
 WORKDIR /workspace
 
+# package-lock.json is required by the Vite release-manifest plugin (dependencyLockDigest).
 COPY package.json bun.lock package-lock.json ./
 RUN bun install --frozen-lockfile
 
@@ -18,7 +19,6 @@ ENV GITHUB_SHA=${GITHUB_SHA}
 ENV AVAPARDAZ_GIT_SHA=${AVAPARDAZ_GIT_SHA}
 ENV GITHUB_REF_NAME=${GITHUB_REF_NAME}
 
-# vite release-manifest plugin requires package-lock.json for dependencyLockDigest
 RUN bun run build
 
 # The web tier serves only static assets. API paths are reverse-proxied by nginx.conf.

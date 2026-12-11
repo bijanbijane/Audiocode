@@ -65,10 +65,17 @@ function createFastifyInjectHarness(): FastifyInstanceLike & {
         return { statusCode: 404, json: () => ({ error: 'NOT_FOUND' }) };
       }
 
+      const payload = opts.payload ?? {};
+      const rawBody =
+        typeof payload === 'string' || Buffer.isBuffer(payload)
+          ? payload
+          : JSON.stringify(payload);
+
       await handler(
         {
           params: {},
-          body: opts.payload ?? {},
+          body: typeof payload === 'string' ? JSON.parse(payload) : payload,
+          rawBody,
           headers: opts.headers ?? {},
         },
         reply,
