@@ -195,6 +195,13 @@ import {
   installShenavaRizehInBrowser,
 } from './lifecycle/BrowserPersianModelInstaller';
 import {
+  ShahabBrowserModelBootstrap,
+  createInitialShahabBrowserPrepSnapshot,
+  isShahabBrowserPrepRunnable,
+  type ShahabBrowserPrepSnapshot,
+} from './lifecycle/ShahabBrowserModelBootstrap';
+import { applyHamtaToAsrTokens as applyHamtaToAsrTokensCore } from './studio/applyHamtaToAsrTokens';
+import {
   fetchShahabRuntimeStatus,
   fetchShahabRuntimeStatusProbe,
   fetchShahabSampleAudioFile,
@@ -230,6 +237,10 @@ export default function App() {
   const [isInstallingBrowserModel, setIsInstallingBrowserModel] = useState<boolean>(false);
   const [browserModelInstallPct, setBrowserModelInstallPct] = useState<number | null>(null);
   const [hasBrowserInstalledModel, setHasBrowserInstalledModel] = useState<boolean>(false);
+  const [shahabBrowserPrep, setShahabBrowserPrep] = useState<ShahabBrowserPrepSnapshot>(() =>
+    createInitialShahabBrowserPrepSnapshot(),
+  );
+  const shahabBrowserBootstrapRef = useRef<ShahabBrowserModelBootstrap | null>(null);
   const [shahabRuntimeStatus, setShahabRuntimeStatus] =
     useState<ShahabLocalRuntimeStatusResponse | null>(null);
   const [shahabStatusCheckedOnce, setShahabStatusCheckedOnce] = useState<boolean>(false);
@@ -481,20 +492,50 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const bootstrap = new ShahabBrowserModelBootstrap({
+      modelManager: modelManagerRef.current,
+      onSnapshot: (snap) => {
+        if (!active) return;
+        setShahabBrowserPrep(snap);
+        if (isShahabBrowserPrepRunnable(snap.state)) {
+          setHasBrowserInstalledModel(true);
+          setIsInstallingBrowserModel(false);
+          setBrowserModelInstallPct(null);
+          syncModelSnapshotToWorkflow();
+        } else if (
+          snap.state === 'DOWNLOADING' ||
+          snap.state === 'VERIFYING' ||
+          snap.state === 'CHECKING'
+        ) {
+          setIsInstallingBrowserModel(snap.state !== 'CHECKING');
+          setBrowserModelInstallPct(snap.progressPct);
+        } else if (snap.state === 'FAILED' || snap.state === 'NOT_INSTALLED') {
+          setIsInstallingBrowserModel(false);
+          setBrowserModelInstallPct(null);
+        }
+      },
+    });
+    shahabBrowserBootstrapRef.current = bootstrap;
+
     void modelManagerRef.current
       .initialize()
       .then(() => {
-        if (active) {
-          syncModelSnapshotToWorkflow();
-        }
+        if (!active) return;
+        syncModelSnapshotToWorkflow();
+        // Product shell: background OPFS prep without blocking UI.
+        void bootstrap.startBackgroundPrep();
       })
       .catch(() => {
-        if (active) {
-          syncModelSnapshotToWorkflow();
-        }
+        if (!active) return;
+        syncModelSnapshotToWorkflow();
+        void bootstrap.startBackgroundPrep();
       });
     return () => {
       active = false;
+      bootstrap.dispose();
+      if (shahabBrowserBootstrapRef.current === bootstrap) {
+        shahabBrowserBootstrapRef.current = null;
+      }
     };
   }, [syncModelSnapshotToWorkflow]);
 
@@ -2956,24 +2997,28 @@ export default function App() {
     transcriptRevisionId: string;
   }): Promise<PersianWordToken[]> => {
     if (params.shahabTokens.length === 0) return [];
-    const primaryToken = params.shahabTokens[0];
-    const alignOutcome = await workflowRef.current!.alignTrackWithHamta({
-      trackId: primaryToken.trackId,
-      speakerName: primaryToken.speakerName,
-      request: {
-        audioId: params.audioId,
-        audioSamples: params.pcm,
-        sampleRateHz: params.sampleRateHz,
-        originalSampleRateHz: params.originalSampleRateHz,
-        transcriptText: params.shahabTokens.map((t) => t.displayText).join(' '),
-        transcriptRevisionId: params.transcriptRevisionId,
-        transcriptLayer: 'VERBATIM',
-        transcriptOrigin: 'SHAHAB_ASR',
-      },
-      previousTrackTokens: params.shahabTokens,
+    const workflow = workflowRef.current;
+    if (!workflow) return params.shahabTokens;
+    // Bind to Studio TranscriptVersionRecord via ensureTranscriptVersionForAlignment —
+    // never pass Date.now() surrogates as revision IDs on the primary path.
+    const outcome = await applyHamtaToAsrTokensCore({
+      audioId: params.audioId,
+      pcm: params.pcm,
+      sampleRateHz: params.sampleRateHz,
+      originalSampleRateHz: params.originalSampleRateHz,
       shahabTokens: params.shahabTokens,
+      transcriptChangeSummary: 'ASR transcript revision for HAMTA alignment (studio primary path)',
+      asrRuntimeProvider: 'BROWSER_ONNX',
+      workflow,
     });
-    return alignOutcome.tokens;
+    if (!outcome.hamta.ok && outcome.hamta.status !== 'SKIPPED_EMPTY') {
+      setStatusNotice(
+        outcome.hamta.status === 'CANCELLED'
+          ? 'هم‌ترازی همتا لغو شد؛ رونویسی موتور شهاب بدون زمان‌بندی واژه‌ای جدید حفظ شد.'
+          : 'هم‌ترازی همتا ناموفق بود؛ رونویسی موتور شهاب حفظ شد و می‌توانید دوباره تلاش کنید.',
+      );
+    }
+    return outcome.tokens;
   };
 
   const handleLoadExternalCtcOnnx = async (onnxFile: File, tokensFile: File) => {
@@ -3329,6 +3374,32 @@ export default function App() {
       return;
     }
 
+    // Primary CTA gate: wait for shell-load OPFS prep when install is in flight.
+    const prep = shahabBrowserBootstrapRef.current;
+    const prepSnap = prep?.getSnapshot() ?? shahabBrowserPrep;
+    if (
+      prep &&
+      !isShahabBrowserPrepRunnable(prepSnap.state) &&
+      (prepSnap.state === 'CHECKING' ||
+        prepSnap.state === 'DOWNLOADING' ||
+        prepSnap.state === 'VERIFYING' ||
+        prepSnap.state === 'NOT_INSTALLED' ||
+        prep.isBusy())
+    ) {
+      setStatusNotice(prepSnap.messageFa || 'در حال آماده‌سازی موتور شهاب…');
+      await prep.startBackgroundPrep();
+      const after = prep.getSnapshot();
+      if (!isShahabBrowserPrepRunnable(after.state) && after.state === 'FAILED') {
+        setAsrInlineFeedback({
+          kind: 'MODEL_NOT_INSTALLED',
+          titleFa: 'آماده‌سازی موتور شهاب ناموفق بود',
+          messageFa: after.messageFa,
+        });
+        setStatusNotice(after.messageFa);
+        return;
+      }
+    }
+
     const primaryTrack = tracks[0];
     const primaryAssetId = primaryTrack ? getTrackPrimaryAssetId(primaryTrack, project.assets) : null;
     if (!primaryTrack || !primaryAssetId || !project.assets[primaryAssetId]) {
@@ -3661,7 +3732,8 @@ export default function App() {
           return pcmData.subarray(safeStart, safeEnd);
         },
         preference: 'AUTO_LOCAL',
-        preferNativeCompanionWhenReady: true,
+        // Browser-first primary path: Companion remains Advanced/fallback only.
+        preferNativeCompanionWhenReady: false,
         requestedCloudMode: false,
         languageHint: 'fa',
         signal: localWorkflowAbort.signal,
@@ -6383,6 +6455,10 @@ export default function App() {
                   hasBrowserInstalledModel,
                   shahabRuntimeStatus,
                   isInstallingBrowserModel,
+                  shahabBrowserPrep,
+                  onRetryShahabBrowserPrep: () => {
+                    void shahabBrowserBootstrapRef.current?.retryPrep();
+                  },
                   executionMode,
                   cloudAsrConfigured,
                   projectSessionNonce,

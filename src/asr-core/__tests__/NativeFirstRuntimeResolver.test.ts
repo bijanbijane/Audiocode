@@ -17,14 +17,58 @@ function adapter(target: 'BROWSER_WASM_CPU' | 'NATIVE_COMPANION_CPU', runtimeRea
     cancel: async () => {},
     getHealth: async () => {
       counters.health += 1;
-      return { runtimeReady } as never;
+      return { runtimeReady, modelLoaded: runtimeReady } as never;
     },
     getResourceUsage: () => ({} as never),
     dispose: async () => {},
   } as LocalAsrRuntimeAdapter;
 }
 
-test('AUTO_LOCAL SHAHAB policy prefers Native Companion even when a browser model is already installed', async () => {
+test('AUTO_LOCAL browser-first policy prefers Browser WASM when OPFS model is installed', async () => {
+  const browserCounters = { probes: 0, health: 0 };
+  const nativeCounters = { probes: 0, health: 0 };
+  const browser = adapter('BROWSER_WASM_CPU', true, browserCounters);
+  const native = adapter('NATIVE_COMPANION_CPU', true, nativeCounters);
+  const resolver = new LocalAsrRuntimeResolver({ browser, nativeCompanion: native });
+
+  const result = await resolver.resolve({
+    preference: 'AUTO_LOCAL',
+    preferNativeCompanionWhenReady: false,
+    preferBrowserWhenModelInstalled: true,
+    hasBrowserInstalledModel: true,
+  });
+
+  assert.equal(result.selectedAdapter, browser);
+  assert.equal(result.selectedTarget, 'BROWSER_WASM_CPU');
+  assert.equal(result.reason, 'AUTO_LOCAL_SELECTED_BROWSER_INSTALLED_MODEL');
+  assert.deepEqual(result.checkedTargets, ['BROWSER_WASM_CPU']);
+  assert.equal(browserCounters.probes, 1);
+  assert.equal(nativeCounters.health, 0);
+});
+
+test('AUTO_LOCAL browser-first policy falls back to Native Companion when Browser is unavailable', async () => {
+  const browserCounters = { probes: 0, health: 0 };
+  const nativeCounters = { probes: 0, health: 0 };
+  const browser = adapter('BROWSER_WASM_CPU', false, browserCounters);
+  const native = adapter('NATIVE_COMPANION_CPU', true, nativeCounters);
+  const resolver = new LocalAsrRuntimeResolver({ browser, nativeCompanion: native });
+
+  const result = await resolver.resolve({
+    preference: 'AUTO_LOCAL',
+    preferNativeCompanionWhenReady: false,
+    preferBrowserWhenModelInstalled: true,
+    hasBrowserInstalledModel: true,
+  });
+
+  assert.equal(result.selectedAdapter, native);
+  assert.equal(result.selectedTarget, 'NATIVE_COMPANION_CPU');
+  assert.equal(result.reason, 'AUTO_LOCAL_SELECTED_NATIVE_COMPANION');
+  assert.deepEqual(result.checkedTargets, ['BROWSER_WASM_CPU', 'NATIVE_COMPANION_CPU']);
+  assert.equal(browserCounters.probes, 1);
+  assert.equal(nativeCounters.health, 1);
+});
+
+test('AUTO_LOCAL Advanced path can still prefer Native Companion when explicitly requested', async () => {
   const browserCounters = { probes: 0, health: 0 };
   const nativeCounters = { probes: 0, health: 0 };
   const browser = adapter('BROWSER_WASM_CPU', true, browserCounters);
@@ -44,26 +88,4 @@ test('AUTO_LOCAL SHAHAB policy prefers Native Companion even when a browser mode
   assert.deepEqual(result.checkedTargets, ['NATIVE_COMPANION_CPU']);
   assert.equal(nativeCounters.health, 1);
   assert.equal(browserCounters.probes, 0);
-});
-
-test('AUTO_LOCAL SHAHAB policy falls back to Browser WASM only when Native Companion is unavailable', async () => {
-  const browserCounters = { probes: 0, health: 0 };
-  const nativeCounters = { probes: 0, health: 0 };
-  const browser = adapter('BROWSER_WASM_CPU', true, browserCounters);
-  const native = adapter('NATIVE_COMPANION_CPU', false, nativeCounters);
-  const resolver = new LocalAsrRuntimeResolver({ browser, nativeCompanion: native });
-
-  const result = await resolver.resolve({
-    preference: 'AUTO_LOCAL',
-    preferNativeCompanionWhenReady: true,
-    preferBrowserWhenModelInstalled: true,
-    hasBrowserInstalledModel: true,
-  });
-
-  assert.equal(result.selectedAdapter, browser);
-  assert.equal(result.selectedTarget, 'BROWSER_WASM_CPU');
-  assert.equal(result.reason, 'AUTO_LOCAL_SELECTED_BROWSER_INSTALLED_MODEL');
-  assert.deepEqual(result.checkedTargets, ['NATIVE_COMPANION_CPU', 'BROWSER_WASM_CPU']);
-  assert.equal(nativeCounters.health, 1);
-  assert.equal(browserCounters.probes, 1);
 });

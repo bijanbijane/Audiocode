@@ -39,6 +39,9 @@ import { EnglishScriptRenderMode } from '../ai-engine/asr/MultilingualCodeSwitch
 import { AudioRedactionMaskMode } from '../../packages/audio-runtime';
 import type { CompanionHealthResponse } from '../host-bridge/companion/CompanionWebClient';
 import type { ShahabLocalRuntimeStatusResponse } from '../asr-core/ShahabLocalHttpClient';
+import type { ShahabBrowserPrepSnapshot } from '../lifecycle/ShahabBrowserModelBootstrap';
+import { isShahabBrowserPrepRunnable } from '../lifecycle/ShahabBrowserModelBootstrap';
+import { ShahabBrowserPrepStatusStrip } from './ShahabBrowserPrepStatusStrip';
 import {
   computeInterWordGap,
   findTokensInTimeRange,
@@ -111,6 +114,9 @@ interface TranscriptPanelProps {
   hasBrowserInstalledModel?: boolean;
   shahabRuntimeStatus?: ShahabLocalRuntimeStatusResponse | null;
   isInstallingBrowserModel?: boolean;
+  /** Shell-load SHAHAB OPFS auto-prep snapshot (browser-first primary path). */
+  shahabBrowserPrep?: ShahabBrowserPrepSnapshot | null;
+  onRetryShahabBrowserPrep?: () => void;
   projectSessionNonce?: number;
   asrInlineFeedback?: AsrInlineFeedbackState | null;
   onDismissAsrInlineFeedback?: () => void;
@@ -522,6 +528,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   hasBrowserInstalledModel = false,
   shahabRuntimeStatus = null,
   isInstallingBrowserModel = false,
+  shahabBrowserPrep = null,
+  onRetryShahabBrowserPrep,
   projectSessionNonce = 0,
   asrInlineFeedback = null,
   onDismissAsrInlineFeedback,
@@ -602,8 +610,15 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   const hasLocalAsrReady = Boolean(
     shahabRuntimeStatus?.available ||
       companionHealth?.runtime?.available ||
-      hasBrowserInstalledModel,
+      hasBrowserInstalledModel ||
+      (shahabBrowserPrep && isShahabBrowserPrepRunnable(shahabBrowserPrep.state)),
   );
+  const browserPrepBusy =
+    isInstallingBrowserModel ||
+    shahabBrowserPrep?.state === 'CHECKING' ||
+    shahabBrowserPrep?.state === 'DOWNLOADING' ||
+    shahabBrowserPrep?.state === 'VERIFYING';
+  const primaryNextStepDisabled = isTranscribingAsr || (browserPrepBusy && !hasLocalAsrReady);
 
   useEffect(() => {
     if (!focusPulseNonce) return;
@@ -1393,45 +1408,35 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               )}
             </button>
 
-            {!hasLocalAsrReady && !isCheckingCompanion && onOpenLocalModelInstaller && (
-              <button
-                type="button"
-                data-testid="btn-transcript-model-setup"
-                onClick={onOpenLocalModelInstaller}
-                title={
-                  isFa
-                    ? 'راه‌اندازی و نصب مدل فارسی محلی با ۱ کلیک'
-                    : 'Set up local Persian ASR model (1-click)'
-                }
-                className="hidden sm:inline-flex avp-btn avp-btn-sm avp-btn-outline min-h-[26px] h-[26px] shrink-0 text-[var(--avp-accent-text)]"
-              >
-                <Sparkles className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
-                <span className="hidden 2xl:inline">
-                  {isFa ? 'راه‌اندازی مدل محلی' : 'Setup Local ASR'}
-                </span>
-                <span className="2xl:hidden">{isFa ? 'نصب مدل' : 'Setup ASR'}</span>
-              </button>
-            )}
-
             <button
               type="button"
               data-testid="btn-run-persian-asr"
-              disabled={isTranscribingAsr}
+              data-primary-cta="marhale-baadi"
+              disabled={primaryNextStepDisabled}
               onClick={onRunPersianAsr}
+              title={
+                isFa
+                  ? 'موتور شهاب گفتار فارسی شما را به متن تبدیل می‌کند.'
+                  : 'SHAHAB converts your Persian speech to text.'
+              }
               aria-label={
                 isTranscribingAsr
                   ? isFa
-                    ? 'در حال رونویسی'
-                    : 'Transcribing'
-                  : isFa
-                    ? 'شروع رونویسی (ASR)'
-                    : 'Transcribe audio'
+                    ? 'در حال رونویسی با موتور شهاب'
+                    : 'Transcribing with SHAHAB'
+                  : browserPrepBusy && !hasLocalAsrReady
+                    ? isFa
+                      ? 'در حال آماده‌سازی موتور شهاب'
+                      : 'Preparing SHAHAB engine'
+                    : isFa
+                      ? 'مرحله بعدی: رونویسی با موتور شهاب'
+                      : 'Next step: transcribe with SHAHAB'
               }
               className={`avp-btn avp-btn-sm min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-[26px] sm:h-[26px] shrink-0 ${
                 tokens.length === 0 ? 'avp-btn-primary' : 'avp-btn-tonal'
               }`}
             >
-              {isTranscribingAsr ? (
+              {isTranscribingAsr || (browserPrepBusy && !hasLocalAsrReady) ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               ) : (
                 <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -1441,29 +1446,56 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   ? isFa
                     ? 'در حال رونویسی...'
                     : 'Transcribing...'
-                  : isFa
-                    ? 'رونویسی (ASR)'
-                    : 'Transcribe'}
+                  : browserPrepBusy && !hasLocalAsrReady
+                    ? isFa
+                      ? 'آماده‌سازی...'
+                      : 'Preparing...'
+                    : isFa
+                      ? 'مرحله بعدی'
+                      : 'Next step'}
               </span>
             </button>
           </div>
         </div>
 
+        {tokens.length === 0 ? (
+          <p
+            data-testid="shahab-primary-cta-copy"
+            className="px-3 sm:px-4 pb-2 text-[11px] text-[var(--avp-text-secondary)]"
+          >
+            {isFa
+              ? 'موتور شهاب گفتار فارسی شما را به متن تبدیل می‌کند.'
+              : 'SHAHAB converts your Persian speech into text.'}
+          </p>
+        ) : null}
+
         {/* Accessible screen-reader status */}
         <div data-testid="transcript-shahab-status" className="sr-only">
           {hasLocalAsrReady
             ? isFa
-              ? 'موتور فارسی محلی آماده'
-              : 'Local Persian ASR Ready'
-            : isCheckingCompanion
+              ? 'موتور شهاب آماده'
+              : 'SHAHAB engine ready'
+            : browserPrepBusy
               ? isFa
-                ? 'بررسی موتور محلی...'
-                : 'Checking local ASR...'
-              : isFa
-                ? 'موتور محلی نصب نشده'
-                : 'Local ASR Not Installed'}
+                ? 'آماده‌سازی موتور شهاب...'
+                : 'Preparing SHAHAB...'
+              : isCheckingCompanion
+                ? isFa
+                  ? 'بررسی موتور محلی...'
+                  : 'Checking local ASR...'
+                : isFa
+                  ? 'موتور شهاب آماده نیست'
+                  : 'SHAHAB not ready'}
         </div>
       </div>
+
+      {shahabBrowserPrep ? (
+        <ShahabBrowserPrepStatusStrip
+          snapshot={shahabBrowserPrep}
+          locale={locale}
+          onRetry={onRetryShahabBrowserPrep}
+        />
+      ) : null}
 
       {wordInteractionMode === 'EDIT' && (
         <div
@@ -1550,9 +1582,47 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       {showAdvancedTools && (
         <div
           data-testid="transcript-advanced-tools-popover"
-          className="px-4 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-floating)] lg:bg-[var(--avp-surface-floating)]/98 lg:backdrop-blur-xs lg:absolute lg:top-full lg:inset-x-0 lg:z-[var(--avp-z-popover)] lg:shadow-[var(--avp-shadow-md)] lg:max-h-[420px] lg:overflow-y-auto space-y-2.5 text-xs"
+          className="relative z-[calc(var(--avp-z-popover)+20)] px-4 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] max-h-[min(420px,45vh)] overflow-y-auto space-y-2.5 text-xs"
         >
           <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenLocalModelInstaller && (
+              <button
+                type="button"
+                data-testid="btn-transcript-model-setup"
+                onClick={onOpenLocalModelInstaller}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-accent-text)] cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>{isFa ? 'نصب دستی مدل مرورگر' : 'Manual browser model install'}</span>
+              </button>
+            )}
+
+            {onRunAcousticSegmentation && (
+              <button
+                type="button"
+                data-testid="btn-empty-acoustic-segment"
+                disabled={isTranscribingAsr}
+                onClick={onRunAcousticSegmentation}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-text)] cursor-pointer disabled:opacity-50"
+              >
+                <Wand2 className="w-3.5 h-3.5 text-[var(--avp-accent)]" strokeWidth={1.75} />
+                <span>{isFa ? 'بخش‌بندی زمانی' : 'Acoustic Segments'}</span>
+              </button>
+            )}
+
+            {onLoadAndTranscribeSamplePersianAudio && (
+              <button
+                type="button"
+                data-testid="btn-empty-test-sample-persian"
+                disabled={isTranscribingAsr}
+                onClick={onLoadAndTranscribeSamplePersianAudio}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--avp-border)] bg-[var(--avp-surface)] hover:bg-[var(--avp-surface-hover)] text-[var(--avp-text)] cursor-pointer disabled:opacity-50"
+              >
+                <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>{isFa ? 'تست با نمونه فارسی' : 'Test Persian Sample'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="btn-toggle-forced-align"
@@ -2155,56 +2225,47 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             </p>
             <p className="text-xs text-[var(--avp-text-muted)] max-w-md mx-auto">
               {isFa
-                ? 'می‌توانید رونویسی محلی یا بخش‌بندی صوتی را اجرا کنید یا متن آماده را با صوت هم‌تراز نمایید.'
-                : 'Run local speech transcription, acoustic segmentation, or forced alignment with an existing script.'}
+                ? 'موتور شهاب گفتار فارسی شما را به متن تبدیل می‌کند.'
+                : 'SHAHAB converts your Persian speech into text.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {!hasLocalAsrReady && !isCheckingCompanion && onOpenLocalModelInstaller && (
-                <button
-                  type="button"
-                  data-testid="btn-empty-model-setup"
-                  onClick={onOpenLocalModelInstaller}
-                  className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[32px]"
-                >
-                  <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-                  <span>{isFa ? 'راه‌اندازی مدل محلی فارسی (۱ کلیک)' : 'Setup Local Persian Model'}</span>
-                </button>
-              )}
-
-              {onRunAcousticSegmentation && (
-                <button
-                  type="button"
-                  data-testid="btn-empty-acoustic-segment"
-                  disabled={isTranscribingAsr}
-                  onClick={onRunAcousticSegmentation}
-                  className="avp-btn avp-btn-outline min-h-[44px] sm:min-h-[32px]"
-                >
-                  <Wand2 className="w-3.5 h-3.5 text-[var(--avp-accent)]" strokeWidth={1.75} />
-                  <span>{isFa ? 'بخش‌بندی زمانی' : 'Acoustic Segments'}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="btn-empty-next-step"
+                data-primary-cta="marhale-baadi"
+                disabled={primaryNextStepDisabled}
+                onClick={onRunPersianAsr}
+                className="avp-btn avp-btn-primary min-h-[44px] sm:min-h-[32px]"
+              >
+                {isTranscribingAsr || (browserPrepBusy && !hasLocalAsrReady) ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>
+                  {isTranscribingAsr
+                    ? isFa
+                      ? 'در حال رونویسی...'
+                      : 'Transcribing...'
+                    : browserPrepBusy && !hasLocalAsrReady
+                      ? isFa
+                        ? 'آماده‌سازی موتور شهاب...'
+                        : 'Preparing SHAHAB...'
+                      : isFa
+                        ? 'مرحله بعدی'
+                        : 'Next step'}
+                </span>
+              </button>
 
               <button
                 type="button"
-                data-testid="btn-empty-forced-align"
-                onClick={openForcedAlignDrawer}
+                data-testid="btn-empty-open-advanced"
+                onClick={() => setShowAdvancedTools(true)}
                 className="avp-btn avp-btn-outline min-h-[44px] sm:min-h-[32px]"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--avp-warning)]" strokeWidth={1.75} />
-                <span>{isFa ? 'هم‌ترازی همتا (HAMTA)' : 'HAMTA Forced Align'}</span>
+                <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>{isFa ? 'پیشرفته' : 'Advanced'}</span>
               </button>
-
-              {onLoadAndTranscribeSamplePersianAudio && (
-                <button
-                  type="button"
-                  data-testid="btn-empty-test-sample-persian"
-                  disabled={isTranscribingAsr}
-                  onClick={onLoadAndTranscribeSamplePersianAudio}
-                  className="avp-btn avp-btn-tonal min-h-[44px] sm:min-h-[32px] disabled:opacity-50"
-                >
-                  {isFa ? 'تست با نمونه فارسی' : 'Test Persian Sample'}
-                </button>
-              )}
             </div>
           </div>
         ) : (
