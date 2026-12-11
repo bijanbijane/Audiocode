@@ -6,17 +6,18 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
-## Latest verified live Staging state — 2026-12-11T18:44Z (Full forensic audit closure tip)
+## Latest verified live Staging state — 2026-12-11T18:50Z (post-closure tip)
 
-**Generated:** 2026-12-11T18:46Z  
-**Git SHA (deployed):** `bc5df117d8dedfdc5b873acd3c92e9779e8839f7` (`main`, includes PR #19 audit closure + workflow-override typecheck fix)  
-**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48850365286  
-**Release manifest `gitSha`:** `bc5df117d8dedfdc5b873acd3c92e9779e8839f7` (matches tip)
+**Generated:** 2026-12-11T18:52Z  
+**Git SHA (deployed):** `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a` (`main` tip; PR #19 audit + PR #20 Staging docs + typecheck fix)  
+**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48851249611  
+**Release manifest `gitSha`:** `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a`  
+**Freshness:** `EXACT_MAIN_MATCH` (`node scripts/check-staging-freshness.mjs`)
 
 | Worker | Version ID | URL |
 |---|---|---|
-| `audiocode-frontend-staging` | `b8713109-8c69-48a1-ad7d-13885207f96a` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
-| `audiocode-backend-staging` | `4e830291-7065-4e44-a163-b96cbdb9e5a5` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
+| `audiocode-frontend-staging` | `933f1465-92c3-4c66-baee-aac879915422` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
+| `audiocode-backend-staging` | `9f567c0f-db49-4cfd-847f-6d7c2560ba5f` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
 
 ### Smoke matrix (live)
 
@@ -35,7 +36,7 @@ dated snapshots below are historical unless explicitly superseded.
 
 ## Remediation branch note — 2026-12-11 (audit roadmap)
 
-- Branch: `cursor/audit-roadmap-execution-faa3` merged via PR #19; tip redeployed above.
+- Branch: `cursor/audit-roadmap-execution-faa3` merged via PR #19; Staging tip redeployed above (`6670c3e`).
 - Staging Worker observability remains configured in `wrangler.staging.toml` (`observability.enabled = true`).
 - Companion `/api/v2/companion/*` continues to 404 on Staging by design (no cloud audio proxy).
 

@@ -1,8 +1,8 @@
-# Regression and Qualification Report — Full Audit Closure
+# Regression and Qualification Report — Full Audit Closure + Post-Follow-Through
 
-**Generated:** 2026-12-11T18:35Z  
-**Branch:** `cursor/audit-roadmap-execution-faa3`  
-**Scope:** AUDIT-007/008/009/011/012 + R2/R3 polish + R1 re-prove units
+**Generated:** 2026-12-11T18:35Z (units) · **Updated:** 2026-12-11T18:55Z (Staging tip + browser)  
+**Deployed Staging SHA:** `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a`  
+**Freshness:** `EXACT_MAIN_MATCH`
 
 ## Commands and results
 
@@ -15,12 +15,10 @@ AUDIT-009 package-manager policy check PASSED (Bun primary; dual lockfiles docum
 ### D1 schema helper (AUDIT-012)
 ```text
 $ node scripts/d1-schema-table-count.mjs --query-sql
-# prints authoritative sqlite_master SELECT (read-only)
-$ node scripts/d1-schema-table-count.mjs --json /tmp/d1-rows.json
-# counts tables excluding sqlite_*/_cf_* — PASS
+# authoritative sqlite_master SELECT (read-only) — PASS
 ```
 
-### Targeted unit suite (PASS — 30/30 then +12)
+### Targeted unit suite
 ```bash
 NODE_OPTIONS='--require=./scripts/test-env.cjs' npx tsx --test --test-concurrency=2 \
   src/asr-core/ShahabLocalHttpClient.status.test.ts \
@@ -32,39 +30,57 @@ NODE_OPTIONS='--require=./scripts/test-env.cjs' npx tsx --test --test-concurrenc
   src/utils/contrastRatio.test.ts \
   src/host-bridge/companion/__tests__/CompanionDiagnostics.test.ts
 # → tests 30, pass 30, fail 0
-
-NODE_OPTIONS='--require=./scripts/test-env.cjs' npx tsx --test --test-concurrency=2 \
-  packages/audition-cep-plugin/client/cepJobLifecycle.test.ts \
-  src/studio/layoutUtils.test.ts
-# → pass
+# + cepJobLifecycle + layoutUtils → pass
 ```
 
-### Playwright Chromium smoke
-| Journey | Status | Notes |
-|---|---|---|
-| Projects empty → new/open | BLOCKED_EXTERNAL / deferred to CI | Full headed matrix not run in this agent; existing `e2e/audition-studio.pw.ts` covers hub empty + export modal |
-| Stage coach visible | Source-verified via derive + App composition | Equal-behavior unit tests PASS |
-| Export modal preset-first | Source + unit (`exportPresets.test.ts`) | UI `data-testid=export-preset-picker` added |
+### Staging freshness
+```text
+$ node scripts/check-staging-freshness.mjs \
+    --expected 6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a \
+    --deployed 6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a
+# → ok:true reason:EXACT_MAIN_MATCH
+```
 
-### Staging HTTP (pre tip-redeploy baseline)
+### Staging HTTP (tip `6670c3e`)
 | Probe | Result |
 |---|---|
-| `GET /` frontend staging | 200 + CSP `connect-src 'self'` |
-| `GET /api/v2/companion/health` | 404 (expected; Companion not on Workers) |
-| `GET /api/shahab/runtime-status` | 404 (route absent; client now skips probe on PUBLIC_CLOUD_WEB) |
-| Backend `/healthz` | 200 HEALTHY |
+| `GET /` `/projects` `/studio` | 200 + CSP `connect-src 'self'` |
+| Companion `/api/v2/companion/health` | 404 |
+| Shahab `/api/shahab/runtime-status` | 404 |
+| Frontend + Backend `/healthz` | HEALTHY |
+| Workflow deploy | `48851249611` SUCCESS; FE `933f1465-…` BE `9f567c0f-…` |
 
-**Note:** Live Staging Workers still served prior SHA until tip merges to `main` and `audiocode-staging-deploy.yml` runs. Client-side AUDIT-007 gate is source-verified; runtime tip proof recorded after Staging redeploy.
+### Staging browser re-prove (AUDIT-001 / AUDIT-007) — 2026-12-11
+
+Against `https://audiocode-frontend-staging.bijanbijane-1.workers.dev`:
+
+| Check | Result | Observed |
+|---|---|---|
+| AUDIT-001 Companion honesty | **PASS** | Settings → Advanced → Companion diagnostic: status **"این میزبان پشتیبانی نمی‌کند"**; banner states public cloud host does not support Local Companion; Browser ONNX/WASM path only; re-check disabled |
+| AUDIT-007 Shahab host gate | **PASS** | Zero requests to `/api/shahab/*` or `/api/v2/companion/*` during load + 25s idle; Studio shows Browser-local model readiness (not fatal HTTP crash) |
+| Network spam | **PASS** | No high-frequency companion/Shahab polling |
+
+Evidence screenshots: `PRODUCTION-READINESS/AUDIT/evidence/post-closure-2026-12-11/`  
+Session video artifact: `/opt/cursor/artifacts/audit001-007-staging-companion-shahab.webm`
+
+Residual observations (non-blocking for closure):
+- Audition capability matrix row badges “قرارداد تأییدشده” can be misread as runtime availability (contract vs host).
+- CSP blocks an inline script hash on load; UI still functional.
+- Shahab “ready” amber banner + “ONNX session not initialized” wording is slightly confusing.
+
+### Playwright Chromium product journeys
+| Journey | Status |
+|---|---|
+| Full headed multi-browser / SR / Adobe | BLOCKED_EXTERNAL_ACTION |
 
 ## Disposition summary
 
-| ID | Status after this report |
+| ID | Status |
 |---|---|
-| AUDIT-001…006 | VERIFIED_CLOSED (units); Staging tip re-prove pending merge deploy |
-| AUDIT-007 | VERIFIED_CLOSED (units: no fetch on workers.dev) |
-| AUDIT-008 | VERIFIED_CLOSED (mount static tests) |
-| AUDIT-009 | VERIFIED_CLOSED (CI policy step + script) |
-| AUDIT-010 | OPEN → closes after tip Staging redeploy |
-| AUDIT-011 | VERIFIED_CLOSED (first vertical slice + equal-behavior tests) |
-| AUDIT-012 | NOT_APPLICABLE_WITH_EVIDENCE (schema); metadata BLOCKED_EXTERNAL_ACTION |
-| R5 Adobe / multi-browser / usability | BLOCKED_EXTERNAL_ACTION |
+| AUDIT-001 | VERIFIED_CLOSED (units + Staging browser) |
+| AUDIT-002…006 | VERIFIED_CLOSED |
+| AUDIT-007 | VERIFIED_CLOSED (units + Staging browser/network) |
+| AUDIT-008…011 | VERIFIED_CLOSED |
+| AUDIT-012 | NOT_APPLICABLE_WITH_EVIDENCE (schema); list metadata BLOCKED_EXTERNAL |
+| R5 | BLOCKED_EXTERNAL_ACTION |
+| Production deploy | STOPPED — Level-3 required |

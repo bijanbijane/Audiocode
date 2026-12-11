@@ -7,7 +7,7 @@ Terminal alternatives: `BLOCKED_EXTERNAL_ACTION` | `NOT_APPLICABLE_WITH_EVIDENCE
 
 | REQ ID | Source | Severity | Acceptance summary | Status |
 |---|---|---|---|---|
-| REQ-A001 | AUDIT-001 | P1 | Honest Companion unavailable on public web; no cloud audio; CSP match | IMPLEMENTING→verify |
+| REQ-A001 | AUDIT-001 | P1 | Honest Companion unavailable on public web; no cloud audio; CSP match | VERIFIED_CLOSED |
 | REQ-A002 | AUDIT-002 | P2 | CEP poll loss keeps job; Start locked; Retry/Cancel; no orphan | VERIFIED_CLOSED (pending re-prove) |
 | REQ-A003 | AUDIT-003 | P2 | Keyboard splitter Arrow/Home/End + SR valuetext | VERIFIED_CLOSED (pending re-prove) |
 | REQ-A004 | AUDIT-004 | P2 | CEP tablist/tabpanel ARIA + labeled fields | VERIFIED_CLOSED (pending re-prove) |
