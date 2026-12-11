@@ -5,6 +5,7 @@ import {
   EditOperationType,
   EditProposal,
   UndoRedoEditMetadata,
+  isHumanAcknowledgedReviewApply,
 } from '../ai-engine/edit-decision/EditDecisionTypes';
 import { EditDecisionValidator } from '../ai-engine/edit-decision/EditDecisionValidator';
 import {
@@ -31,6 +32,7 @@ const SUPPORTED_RENDER_OPERATIONS = new Set<EditOperationType>([
   'REMOVE_FILLER',
   'SHORTEN_SILENCE',
   'REMOVE_ACCIDENTAL_REPETITION',
+  'REVIEW_FALSE_START',
 ]);
 
 const SUPPORTED_ENCODINGS = new Set<RenderExportEncoding>(['pcm16', 'pcm24', 'float32']);
@@ -307,14 +309,17 @@ export class AudioRenderPlanner {
       }
 
       if (prop.risk.overallLevel === 'CRITICAL' || prop.risk.overallLevel === 'UNKNOWN') {
-        failures.push({
-          code: 'CRITICAL_OR_UNKNOWN_RISK',
-          severity: 'ERROR',
-          proposalId: prop.proposalId,
-          message: `Proposal "${prop.proposalId}" carries ${prop.risk.overallLevel} risk and is blocked from rendering.`,
-          actionableFix: 'Revise boundaries or reject the high-risk proposal.',
-        });
-        continue;
+        // Engine III: human-approved word-bound REVIEW_* may retain CRITICAL overlap dimensions.
+        if (!isHumanAcknowledgedReviewApply(prop)) {
+          failures.push({
+            code: 'CRITICAL_OR_UNKNOWN_RISK',
+            severity: 'ERROR',
+            proposalId: prop.proposalId,
+            message: `Proposal "${prop.proposalId}" carries ${prop.risk.overallLevel} risk and is blocked from rendering.`,
+            actionableFix: 'Revise boundaries or reject the high-risk proposal.',
+          });
+          continue;
+        }
       }
 
       const unresolvedConflict = edl.conflicts.find(
@@ -369,14 +374,17 @@ export class AudioRenderPlanner {
             Math.max(prot.originalRange.startSample, startSample),
       );
       if (overlappingProtected) {
-        failures.push({
-          code: 'PROTECTED_EVENT_OVERLAP',
-          severity: 'ERROR',
-          proposalId: prop.proposalId,
-          message: `Proposal "${prop.proposalId}" overlaps protected event "${overlappingProtected.proposalId}" (${overlappingProtected.eventCategory}).`,
-          actionableFix: 'Retract cut boundaries away from the protected region.',
-        });
-        continue;
+        // Engine III: human-approved word-bound REVIEW_* may overlap protected SILENCE spans.
+        if (!isHumanAcknowledgedReviewApply(prop)) {
+          failures.push({
+            code: 'PROTECTED_EVENT_OVERLAP',
+            severity: 'ERROR',
+            proposalId: prop.proposalId,
+            message: `Proposal "${prop.proposalId}" overlaps protected event "${overlappingProtected.proposalId}" (${overlappingProtected.eventCategory}).`,
+            actionableFix: 'Retract cut boundaries away from the protected region.',
+          });
+          continue;
+        }
       }
 
       validatedRemovals.push({

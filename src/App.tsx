@@ -131,7 +131,12 @@ import {
   WorkflowLocale,
 } from './workflow/StudioWorkflowController';
 import { AudioRenderConfig } from './audio-renderer';
-import { EditProposal } from './ai-engine/edit-decision';
+import {
+  EditProposal,
+  recordEdlTextApplyOrigins,
+  takeOriginsOnRestore,
+  type EngineIiiSoftDeleteOriginMap,
+} from './ai-engine/edit-decision';
 import { SampleRate } from './contracts/timebase.contract';
 import {
   buildUserFacingFailure,
@@ -641,6 +646,7 @@ export default function App() {
   const [wordDeletionSnapshotDigest, setWordDeletionSnapshotDigest] = useState<string | null>(null);
   const [wordDeletionSnapshotId, setWordDeletionSnapshotId] = useState<string | null>(null);
   const [wordDeletionSnapshot, setWordDeletionSnapshot] = useState<WordDeletionSnapshot | null>(null);
+  const [edlSoftDeleteOrigins, setEdlSoftDeleteOrigins] = useState<EngineIiiSoftDeleteOriginMap>({});
   const previewRevisionCacheRef = useRef(new PreviewRevisionCache());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const keydownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -1417,6 +1423,7 @@ export default function App() {
             ? [...loadedRec.record.wordDeletionDecisions]
             : [],
         );
+        setEdlSoftDeleteOrigins({});
         setWordDeletionSnapshotId(null);
         setWordDeletionSnapshotDigest(null);
         setWordDeletionSnapshot(null);
@@ -1578,6 +1585,7 @@ export default function App() {
       interactionModeControllerRef.current.reset({ projectId: created.id });
       setWordDeletionMode('NAVIGATION');
       setWordDeletionDecisions([]);
+      setEdlSoftDeleteOrigins({});
       setWordDeletionSnapshotId(null);
       setWordDeletionSnapshotDigest(null);
       setWordDeletionSnapshot(null);
@@ -1789,6 +1797,7 @@ export default function App() {
     setActivePersistedProjectId(null);
     activeEditRevisionRef.current = 0;
     setWordDeletionDecisions([]);
+    setEdlSoftDeleteOrigins({});
     setWordDeletionSnapshotId(null);
     setWordDeletionSnapshotDigest(null);
     setWordDeletionSnapshot(null);
@@ -2682,8 +2691,135 @@ export default function App() {
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
     resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
+    const { nextOrigins, proposalIdsToReopen } = takeOriginsOnRestore(edlSoftDeleteOrigins, [
+      tokenId,
+    ]);
+    setEdlSoftDeleteOrigins(nextOrigins);
+    reopenEdlProposalsAfterSoftRestore(proposalIdsToReopen);
     setStatusNotice('علامت حذف واژه برداشته شد؛ صوت بدون تغییر ماند.');
     return true;
+  };
+
+  const handleRestoreSelectedWords = async (tokenIds: readonly string[]): Promise<boolean> => {
+    if (tokenIds.length === 0) return false;
+    if (tokenIds.length === 1) {
+      return handleRestoreWord(tokenIds[0]);
+    }
+    const permission = interactionModeControllerRef.current.canPerform('WORD_RESTORE', {
+      projectAvailable: Boolean(activeProjectId),
+      transcriptAvailable: tokens.length > 0,
+      operationInProgress: false,
+      hasUndo: historyRef.current.canUndo(),
+      hasRedo: historyRef.current.canRedo(),
+      targetDeleted: true,
+    });
+    if (!permission.allowed) {
+      setStatusNotice(`بازگردانی دسته‌ای مجاز نیست: ${permission.reason}`);
+      return false;
+    }
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return false;
+    }
+    const service = wordDeletionServiceRef.current;
+    if (!service) return false;
+    const primaryAsset = Object.values(project.assets)[0];
+    if (!primaryAsset) {
+      setStatusNotice('بازگردانی دسته‌ای انجام نشد: فایل منبع یافت نشد.');
+      return false;
+    }
+    const beforeSnapshot = service.createSnapshot(tokens);
+    const result = service.restoreTokens({
+      tokens,
+      tokenIds,
+      expectedRevision: service.getRevision(),
+    });
+    if (!result.ok) {
+      setStatusNotice(`بازگردانی دسته‌ای انجام نشد: ${result.error.code}`);
+      return false;
+    }
+    const nextDecisions = service.getDecisions();
+    const durable = await commitWordDeletionDurably({
+      operationType: 'WORD_RESTORE',
+      tokenIds,
+      decisionId: null,
+      snapshotId: result.snapshot.snapshotId,
+      snapshotDigest: result.snapshot.integrityDigest,
+      sourceAssetId: primaryAsset.id,
+      sourceAudioHash: primaryAsset.contentHash,
+      tracks,
+      nextTokens: tokens,
+      nextRecommendations: recommendations,
+      wordDeletionDecisions: nextDecisions,
+    });
+    if (!durable.ok) {
+      service.replaceDecisions(wordDeletionDecisions);
+      setStatusNotice(`بازگردانی دسته‌ای پایدار نشد: ${durable.code}`);
+      return false;
+    }
+    setWordDeletionDecisions(nextDecisions);
+    setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
+    setWordDeletionSnapshotId(result.snapshot.snapshotId);
+    setWordDeletionSnapshot(result.snapshot);
+    historyRef.current.commitTransaction({
+      coalescingKey: `word-soft-restore-batch:${tokenIds.join(',')}`,
+      type: 'transcript-soft-delete',
+      description: `بازگردانی ${tokenIds.length} واژه علامت‌حذف‌شده`,
+      beforeTracks: tracks,
+      afterTracks: tracks,
+      beforeTokens: cloneTokens(tokens),
+      afterTokens: cloneTokens(tokens),
+      beforeRecommendations: cloneRecommendations(recommendations),
+      afterRecommendations: cloneRecommendations(recommendations),
+      beforeWordDeletionSnapshotDigest: beforeSnapshot.integrityDigest,
+      afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
+      wordDeletionOperationId: result.snapshot.snapshotId,
+    });
+    persistDirtyCheckpointForCurrentState(tracks);
+    setHistoryTick((value) => value + 1);
+    resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
+    const { nextOrigins, proposalIdsToReopen } = takeOriginsOnRestore(
+      edlSoftDeleteOrigins,
+      tokenIds,
+    );
+    setEdlSoftDeleteOrigins(nextOrigins);
+    reopenEdlProposalsAfterSoftRestore(proposalIdsToReopen);
+    setStatusNotice(`${tokenIds.length} واژه به جایگاه اصلی در رونویسی بازگردانده شدند.`);
+    return true;
+  };
+
+  const reopenEdlProposalsAfterSoftRestore = (proposalIds: readonly string[]): void => {
+    if (proposalIds.length === 0 || !workflowRef.current) return;
+    for (const proposalId of proposalIds) {
+      workflowRef.current.applyHumanDecision({
+        action: 'REQUEST_REVIEW',
+        proposalId,
+        reason: 'Engine III restore reopened linked EDL proposal after soft-delete undo',
+      });
+    }
+  };
+
+  const handleConfirmApplyEdlTextDeletions = async (
+    tokenIds: readonly string[],
+    proposalIds: readonly string[],
+  ): Promise<void> => {
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return;
+    }
+    if (tokenIds.length === 0) {
+      setStatusNotice('هیچ واژه تأییدشده‌ای برای اعمال حذف متنی وجود ندارد.');
+      return;
+    }
+    const ok = await handleDeleteSelectedWords(tokenIds);
+    if (ok) {
+      setEdlSoftDeleteOrigins((prev) =>
+        recordEdlTextApplyOrigins(prev, { tokenIds, proposalIds }),
+      );
+      setStatusNotice(
+        `حذف متنی ${tokenIds.length} واژه از ${proposalIds.length} پیشنهاد تأییدشده اعمال شد (بدون برش خودکار صوت).`,
+      );
+    }
   };
 
   const handleDeleteSelectedWords = async (tokenIds: readonly string[]): Promise<boolean> => {
@@ -5718,6 +5854,7 @@ export default function App() {
       interactionModeControllerRef.current.reset({ projectId: activeProjectId });
       setWordDeletionMode('NAVIGATION');
       setWordDeletionDecisions([]);
+      setEdlSoftDeleteOrigins({});
       setWordDeletionSnapshotId(null);
       setWordDeletionSnapshotDigest(null);
       setWordDeletionSnapshot(null);
@@ -6849,6 +6986,40 @@ export default function App() {
                     if (!r.ok && r.failure) {
                       setStatusNotice(`رد پیشنهاد ناموفق بود: ${r.failure.message}`);
                     }
+                  },
+                  onApproveEdlProposalBatch: (proposalIds) => {
+                    if (isReadOnlyLocked) {
+                      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+                      return;
+                    }
+                    const r = workflowRef.current!.applyHumanDecisionBatch({
+                      action: 'APPROVE',
+                      proposalIds,
+                    });
+                    if (!r.ok && r.failure) {
+                      setStatusNotice(`تأیید دسته‌ای مسدود شد: ${r.failure.message}`);
+                    }
+                  },
+                  onRejectEdlProposalBatch: (proposalIds) => {
+                    if (isReadOnlyLocked) {
+                      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+                      return;
+                    }
+                    const r = workflowRef.current!.applyHumanDecisionBatch({
+                      action: 'REJECT',
+                      proposalIds,
+                    });
+                    if (!r.ok && r.failure) {
+                      setStatusNotice(`رد دسته‌ای ناموفق بود: ${r.failure.message}`);
+                    }
+                  },
+                  onConfirmApplyEdlTextDeletions: (tokenIds, proposalIds) => {
+                    void handleConfirmApplyEdlTextDeletions(tokenIds, proposalIds);
+                  },
+                  wordDeletionDecisions,
+                  softDeleteOrigins: edlSoftDeleteOrigins,
+                  onRestoreDeletedTokenIds: (tokenIds) => {
+                    void handleRestoreSelectedWords(tokenIds);
                   },
                   onRequestReviewEdlProposal: (proposalId) => {
                     if (isReadOnlyLocked) {

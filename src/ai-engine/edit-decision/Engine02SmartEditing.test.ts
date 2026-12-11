@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TimeMath, type SampleRate } from '../../contracts/timebase.contract';
+import type { ProjectDocument } from '../../contracts/project-schema.contract';
 import { PersianTextNormalizer, type TimedPersianToken } from '../PersianTextNormalizer';
 import { createExtendedFillerLexicon, type PersianFillerLexiconEntry } from '../PersianDisfluencyEngine';
 import {
@@ -1033,4 +1034,130 @@ test('22. Engine 02 source identity and timestamp validation rejects invalid pro
 
   const invalidIdentity = { ...identity, channelCount: 1.5, sampleRate: 0 };
   assert.equal(validateAudioSourceIdentity(invalidIdentity).length >= 2, true);
+});
+
+test('23. Human-approved REVIEW_FALSE_START enters ApplicationReady / Engine 03 plan', async () => {
+  const tokens = makeTimedTokens([
+    { id: 't1', text: 'م', startSec: 0.2, endSec: 0.35 },
+    { id: 't2', text: 'م', startSec: 0.4, endSec: 0.55 },
+    { id: 't3', text: 'من', startSec: 0.6, endSec: 0.95 },
+    { id: 't4', text: 'می‌خواهم', startSec: 1.0, endSec: 1.5 },
+  ]);
+  const pcm = makeSineSpeechPcm(2.0, [
+    { startSec: 0.2, endSec: 0.35 },
+    { startSec: 0.4, endSec: 0.55 },
+    { startSec: 0.6, endSec: 1.5 },
+  ]);
+  const hash = sha256Float32(pcm);
+
+  const res = await SpeechEventEngine.analyzeRecording({
+    trackId: 'track-main',
+    sampleRate: SAMPLE_RATE,
+    totalSamples: pcm.length,
+    pcmMono: pcm,
+    tokens,
+    vadProvider: null,
+  });
+  const stutter = res.events.find(
+    (e) => e.category === 'SYLLABLE_REPETITION' || e.category === 'STUTTER',
+  );
+  assert.ok(stutter);
+
+  const edl0 = await EditDecisionEngine.generateEdl({
+    context: {
+      projectId: 'proj-23',
+      sourceAudioId: 'aud-23',
+      sourceAudioHash: hash,
+      transcriptVersion: 'tr-23',
+      sampleRate: SAMPLE_RATE,
+      totalSourceSamples: pcm.length,
+    },
+    events: res.events,
+    tokens,
+  });
+  const prop = edl0.proposals.find((p) => p.speechEventSourceIds.includes(stutter.eventId));
+  assert.ok(prop);
+  assert.equal(prop.operation, 'REVIEW_FALSE_START');
+
+  // Without approval, ApplicationReady must reject
+  const fade = TimeMath.secondsToFlicks(0.01);
+  const doc: ProjectDocument = {
+    projectId: 'proj-23',
+    name: 'False-start apply test',
+    canonicalSampleRate: SAMPLE_RATE,
+    versions: {
+      projectSchemaVersion: 1,
+      audioEngineVersion: '1.2.0',
+      processingNodeCatalogVersion: '1.0.0',
+      activeModelBundleVersion: '1.0.0',
+    },
+    revision: 1,
+    tracks: [
+      {
+        id: 'track-main',
+        name: 'Host',
+        syncGroupId: null,
+        speakerId: 'host',
+        muted: false,
+        solo: false,
+        clips: [
+          {
+            id: 'c1',
+            trackId: 'track-main',
+            kind: 'AUDIO_ASSET',
+            assetId: 'aud-23',
+            sourceRange: { start: 0, end: TimeMath.secondsToFlicks(2) },
+            timelineRange: { start: 0, end: TimeMath.secondsToFlicks(2) },
+            fadeInFlicks: fade,
+            fadeOutFlicks: fade,
+            gainDb: 0,
+          },
+        ],
+      },
+    ],
+    recommendations: [],
+  };
+
+  const blocked = EditDecisionEngine.prepareApplicationPlan({
+    edl: edl0,
+    projectDoc: doc,
+    expectedSourceAudioHash: hash,
+    expectedTranscriptVersion: 'tr-23',
+    proposalIds: [prop.proposalId],
+  });
+  assert.equal(blocked.readyToApply, false);
+  assert.ok(
+    blocked.blockingFailures.some((f) => f.code === 'PROPOSAL_NOT_APPROVED'),
+    'Unapproved REVIEW_FALSE_START must not apply',
+  );
+
+  const approved = EditDecisionEngine.approveProposal(edl0, prop.proposalId, { nowMs: 2000 });
+  assert.equal(approved.ok, true, approved.failure?.message);
+
+  const ready = EditDecisionEngine.prepareApplicationPlan({
+    edl: approved.snapshot,
+    projectDoc: doc,
+    expectedSourceAudioHash: hash,
+    expectedTranscriptVersion: 'tr-23',
+    proposalIds: [prop.proposalId],
+  });
+  assert.equal(ready.readyToApply, true, JSON.stringify(ready.blockingFailures));
+  assert.equal(ready.items.length, 1);
+  assert.equal(ready.items[0].operation, 'REVIEW_FALSE_START');
+
+  const planRes = AudioRenderPlanner.buildPlan({
+    edl: approved.snapshot,
+    sourceAudioId: 'aud-23',
+    sourceAudioHash: hash,
+    sourceSampleRate: SAMPLE_RATE,
+    channelCount: 1,
+    totalSourceSamples: pcm.length,
+    expectedSourceAudioHash: hash,
+    expectedTranscriptVersion: 'tr-23',
+    expectedEdlVersion: approved.snapshot.edlVersion,
+    proposalIds: [prop.proposalId],
+    config: { encoding: 'pcm16' } satisfies AudioRenderConfig,
+  });
+  assert.equal(planRes.ok, true, JSON.stringify(planRes.failures));
+  assert.ok(planRes.plan);
 });

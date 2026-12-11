@@ -14,6 +14,7 @@ import {
   EditValidationStatus,
   EdlSourceContext,
   EdlValidationSummary,
+  isHumanAcknowledgedReviewApply,
 } from './EditDecisionTypes';
 import { isSupportedSampleRate } from './EditBoundaryRefiner';
 import { checkProposalProvenanceStaleness } from './EditProvenance';
@@ -33,6 +34,8 @@ const DESTRUCTIVE_OPERATIONS = new Set<EditOperationType>([
   'REMOVE_FILLER',
   'SHORTEN_SILENCE',
   'REMOVE_ACCIDENTAL_REPETITION',
+  // Engine III: only after explicit human APPROVE (ApplicationReady already requires APPROVED)
+  'REVIEW_FALSE_START',
 ]);
 
 /**
@@ -453,7 +456,8 @@ export class EditDecisionValidator {
           severity: 'ERROR',
           proposalId: prop.proposalId,
           message: `Review-only or no-edit operation "${prop.operation}" cannot be applied as an audio edit.`,
-          actionableFix: 'Only REMOVE_FILLER, SHORTEN_SILENCE, or REMOVE_ACCIDENTAL_REPETITION can be applied.',
+          actionableFix:
+            'Only REMOVE_FILLER, SHORTEN_SILENCE, REMOVE_ACCIDENTAL_REPETITION, or human-approved REVIEW_FALSE_START can be applied.',
         });
         continue;
       }
@@ -475,14 +479,18 @@ export class EditDecisionValidator {
       }
 
       if (prop.risk.overallLevel === 'CRITICAL' || prop.risk.overallLevel === 'UNKNOWN') {
-        blockingFailures.push({
-          code: 'CRITICAL_OR_UNKNOWN_RISK',
-          severity: 'ERROR',
-          proposalId: prop.proposalId,
-          message: `Proposal ${prop.proposalId} carries ${prop.risk.overallLevel} risk and cannot be applied safely.`,
-          actionableFix: 'Inspect blocking risk dimensions and revise boundaries or reject proposal.',
-        });
-        continue;
+        // Human-approved word-bound REVIEW_* may retain CRITICAL overlap dimensions; the
+        // explicit APPROVE step is the safety gate (never automatic).
+        if (!isHumanAcknowledgedReviewApply(prop)) {
+          blockingFailures.push({
+            code: 'CRITICAL_OR_UNKNOWN_RISK',
+            severity: 'ERROR',
+            proposalId: prop.proposalId,
+            message: `Proposal ${prop.proposalId} carries ${prop.risk.overallLevel} risk and cannot be applied safely.`,
+            actionableFix: 'Inspect blocking risk dimensions and revise boundaries or reject proposal.',
+          });
+          continue;
+        }
       }
 
       // Unresolved conflict check
@@ -490,14 +498,16 @@ export class EditDecisionValidator {
         (c) => !c.resolved && c.involvedProposalIds.includes(prop.proposalId),
       );
       if (unresolved.length > 0) {
-        blockingFailures.push({
-          code: 'UNRESOLVED_CONFLICT',
-          severity: 'ERROR',
-          proposalId: prop.proposalId,
-          message: `Proposal ${prop.proposalId} has ${unresolved.length} unresolved conflict(s): ${unresolved.map((u) => u.type).join(', ')}.`,
-          actionableFix: 'Resolve or reject conflicting proposals before application.',
-        });
-        continue;
+        if (!isHumanAcknowledgedReviewApply(prop)) {
+          blockingFailures.push({
+            code: 'UNRESOLVED_CONFLICT',
+            severity: 'ERROR',
+            proposalId: prop.proposalId,
+            message: `Proposal ${prop.proposalId} has ${unresolved.length} unresolved conflict(s): ${unresolved.map((u) => u.type).join(', ')}.`,
+            actionableFix: 'Resolve or reject conflicting proposals before application.',
+          });
+          continue;
+        }
       }
 
       // Coordinate check
@@ -534,14 +544,16 @@ export class EditDecisionValidator {
             Math.max(prot.originalRange.startSample, prop.proposedRange!.startSample),
       );
       if (hitsProtected) {
-        blockingFailures.push({
-          code: 'PROTECTED_EVENT_OVERLAP',
-          severity: 'ERROR',
-          proposalId: prop.proposalId,
-          message: `Proposed removal overlaps protected event ${hitsProtected.proposalId} (${hitsProtected.eventCategory}).`,
-          actionableFix: 'Retract boundaries around the protected breath/non-verbal/meaningful span.',
-        });
-        continue;
+        if (!isHumanAcknowledgedReviewApply(prop)) {
+          blockingFailures.push({
+            code: 'PROTECTED_EVENT_OVERLAP',
+            severity: 'ERROR',
+            proposalId: prop.proposalId,
+            message: `Proposed removal overlaps protected event ${hitsProtected.proposalId} (${hitsProtected.eventCategory}).`,
+            actionableFix: 'Retract boundaries around the protected breath/non-verbal/meaningful span.',
+          });
+          continue;
+        }
       }
 
       // Duplicate/overlapping source sample removal check across approved proposals

@@ -619,8 +619,8 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
               <Sparkles className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
               <span>
                 {isFa
-                  ? `اعمال (${formatNumberForLocale(editPlan.applicableItems.length, { persianDigits })})`
-                  : `Apply (${formatNumberForLocale(editPlan.applicableItems.length, { persianDigits })})`}
+                  ? `تأیید و اعمال حذف‌ها (${formatNumberForLocale(editPlan.applicableItems.length, { persianDigits })})`
+                  : `Confirm and Apply Deletions (${formatNumberForLocale(editPlan.applicableItems.length, { persianDigits })})`}
               </span>
             </button>
           )}
@@ -917,19 +917,43 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
 
                       <button
                         type="button"
+                        data-testid={`btn-suggestion-phase-b-approve-${rec.id}`}
                         onClick={() => {
+                          // Engine III Phase B: approve first; confirm modal applies.
+                          if (confirmBeforeApply) {
+                            setApprovedIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(rec.id);
+                              return next;
+                            });
+                            setShowBatchToolbar(true);
+                            advanceFocusAfterReview(rec.id);
+                            return;
+                          }
                           onAccept(rec);
                           advanceFocusAfterReview(rec.id);
                         }}
                         aria-label={
-                          isFa
-                            ? `اعمال پیشنهاد ${rec.relatedText}`
-                            : `Apply suggestion ${rec.relatedText}`
+                          confirmBeforeApply
+                            ? isFa
+                              ? `تأیید پیشنهاد ${rec.relatedText}`
+                              : `Approve suggestion ${rec.relatedText}`
+                            : isFa
+                              ? `اعمال پیشنهاد ${rec.relatedText}`
+                              : `Apply suggestion ${rec.relatedText}`
                         }
                         className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[26px] px-2.5 text-[11px]"
                       >
                         <Check className="w-3 h-3" strokeWidth={2} aria-hidden="true" />
-                        <span>{isFa ? 'اعمال' : 'Apply'}</span>
+                        <span>
+                          {confirmBeforeApply
+                            ? isFa
+                              ? 'تأیید'
+                              : 'Approve'
+                            : isFa
+                              ? 'اعمال'
+                              : 'Apply'}
+                        </span>
                       </button>
 
                       <button
@@ -983,7 +1007,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
         <div className="w-full rounded-2xl border border-[var(--avp-border)] bg-[var(--avp-surface-floating)] text-[var(--avp-text)] shadow-[var(--avp-shadow-md)] overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--avp-border)] flex items-center justify-between">
             <h3 id="edit-plan-modal-title" className="text-sm font-bold">
-              {isFa ? 'خلاصه برنامه تدوین (Edit Plan)' : 'Review Edit Plan'}
+              {isFa ? 'تأیید و اعمال حذف‌ها' : 'Confirm and Apply Deletions'}
             </h3>
             <button
               type="button"
@@ -1073,7 +1097,7 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
               onClick={handleConfirmExecuteEditPlan}
               className="avp-btn avp-btn-primary"
             >
-              {isFa ? 'اجرای برنامه تدوین' : 'Execute Edit Plan'}
+              {isFa ? 'تأیید و اعمال حذف‌ها' : 'Confirm and Apply Deletions'}
             </button>
           </div>
         </div>

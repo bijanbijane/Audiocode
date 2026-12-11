@@ -16,6 +16,7 @@ const DESTRUCTIVE_OPS = new Set([
   'REMOVE_FILLER',
   'SHORTEN_SILENCE',
   'REMOVE_ACCIDENTAL_REPETITION',
+  'REVIEW_FALSE_START',
 ]);
 
 function isDestructive(proposal: EditProposal): boolean {

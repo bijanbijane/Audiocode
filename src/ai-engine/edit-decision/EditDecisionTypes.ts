@@ -434,13 +434,37 @@ export interface UndoRedoEditMetadata {
   readonly reversible: true;
 }
 
+/**
+ * Engine III: REVIEW_* ops may retain CRITICAL overlap risk after human judgment,
+ * but only when word-level bounds exist. Segment-only / UNKNOWN anchors stay blocked.
+ */
+export function isWordBoundReviewOverrideCandidate(proposal: EditProposal): boolean {
+  return (
+    (proposal.operation === 'REVIEW_FALSE_START' ||
+      proposal.operation === 'REVIEW_SELF_CORRECTION') &&
+    proposal.requiresHumanReview &&
+    proposal.boundary.valid &&
+    proposal.boundary.measurementBasis !== 'UNKNOWN' &&
+    proposal.boundary.boundaryConfidence !== 'UNKNOWN' &&
+    proposal.relatedTokenIds.length > 0
+  );
+}
+
+/** ApplicationReady / Engine 03: APPROVED + word-bound REVIEW_* only. */
+export function isHumanAcknowledgedReviewApply(proposal: EditProposal): boolean {
+  return proposal.status === 'APPROVED' && isWordBoundReviewOverrideCandidate(proposal);
+}
+
 export interface ApplicationReadyEditItem {
   readonly proposalId: string;
   readonly proposalVersion: number;
   readonly trackId: string;
   readonly operation: Extract<
     EditOperationType,
-    'REMOVE_FILLER' | 'SHORTEN_SILENCE' | 'REMOVE_ACCIDENTAL_REPETITION'
+    | 'REMOVE_FILLER'
+    | 'SHORTEN_SILENCE'
+    | 'REMOVE_ACCIDENTAL_REPETITION'
+    | 'REVIEW_FALSE_START'
   >;
   readonly originalRange: SourceSampleInterval;
   readonly proposedRange: SourceSampleInterval;

@@ -14,6 +14,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { AccessibleModal } from './AccessibleModal';
 import type {
   FlickRange,
   PersianWordToken,
@@ -104,6 +105,7 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
   const [draftWordText, setDraftWordText] = useState('');
   const [insertDraftOpen, setInsertDraftOpen] = useState(false);
   const [insertDraftText, setInsertDraftText] = useState('');
+  const [confirmSoftDeleteOpen, setConfirmSoftDeleteOpen] = useState(false);
 
   useEffect(() => {
     if (!editingTokenId) {
@@ -354,7 +356,7 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
             <button
               type="button"
               data-testid="btn-delete-selected-words"
-              onClick={() => void onDeleteSelectedWords(selectedTokenIds)}
+              onClick={() => setConfirmSoftDeleteOpen(true)}
               title={
                 isFa
                   ? 'علامت حذف فقط در رونویسی — صوت و بازهٔ مبدأ بدون تغییر می‌مانند'
@@ -561,6 +563,48 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
           </button>
         </form>
       )}
+
+      <AccessibleModal
+        isOpen={confirmSoftDeleteOpen}
+        onClose={() => setConfirmSoftDeleteOpen(false)}
+        labelledBy="confirm-soft-delete-title"
+        dir={isFa ? 'rtl' : 'ltr'}
+        dataTestId="confirm-soft-delete-modal"
+      >
+        <div className="bg-[var(--avp-surface)] rounded-xl border border-[var(--avp-border)] shadow-xl max-w-md w-[min(92vw,28rem)] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--avp-border)] space-y-1.5">
+            <h3 id="confirm-soft-delete-title" className="text-sm font-bold text-[var(--avp-text)]">
+              {isFa ? 'تأیید علامت حذف متن' : 'Confirm text Mark Deleted'}
+            </h3>
+            <p className="text-[12px] text-[var(--avp-text-secondary)] leading-relaxed">
+              {isFa
+                ? `${formatNumberForLocale(selectedTokenIds.length, { persianDigits })} واژه در رونویسی علامت حذف می‌شوند. صوت و بازهٔ مبدأ بدون تغییر می‌مانند و بازگردانی ممکن است.`
+                : `${selectedTokenIds.length} word(s) will be soft-deleted in the transcript. Audio and source timing stay unchanged and can be restored.`}
+            </p>
+          </div>
+          <div className="px-5 py-3 flex justify-end gap-2">
+            <button
+              type="button"
+              className="avp-btn avp-btn-outline"
+              onClick={() => setConfirmSoftDeleteOpen(false)}
+            >
+              {isFa ? 'انصراف' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              data-testid="btn-confirm-soft-delete"
+              className="avp-btn avp-btn-primary"
+              onClick={() => {
+                void onDeleteSelectedWords?.(selectedTokenIds);
+                setConfirmSoftDeleteOpen(false);
+                onClearSelection();
+              }}
+            >
+              {isFa ? 'تأیید حذف متن' : 'Confirm deletion'}
+            </button>
+          </div>
+        </div>
+      </AccessibleModal>
     </div>
   );
 };

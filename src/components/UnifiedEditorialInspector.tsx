@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ListChecks, Sparkles, SplitSquareVertical } from 'lucide-react';
-import type { EditDecisionListSnapshot, EditProposal } from '../ai-engine/edit-decision';
+import type {
+  EditDecisionListSnapshot,
+  EditProposal,
+  EngineIiiSoftDeleteOriginMap,
+} from '../ai-engine/edit-decision';
 import type { SpeechEventAnalysisResult } from '../ai-engine/speech-events';
 import type {
   AudioAsset,
@@ -8,9 +12,11 @@ import type {
   SmartRecommendation,
   Track,
 } from '../contracts/v1_2';
+import type { WordDeletionDecision } from '../engine/word-deletion/WordDeletionTypes';
 import type { SuggestionCategoryFilter, SuggestionSortOrder } from '../settings/settingsStore';
 import { SuggestionsPanel } from './SuggestionsPanel';
 import { EdlReviewPanel } from './EdlReviewPanel';
+import { DeletedItemsPanel } from './DeletedItemsPanel';
 import { formatNumberForLocale } from '../utils/formatters';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
 
@@ -62,6 +68,15 @@ interface UnifiedEditorialInspectorProps {
   onRunEdlAnalysis: () => void;
   onApproveEdlProposal: (proposalId: string) => void;
   onRejectEdlProposal: (proposalId: string) => void;
+  onApproveEdlProposalBatch?: (proposalIds: readonly string[]) => void;
+  onRejectEdlProposalBatch?: (proposalIds: readonly string[]) => void;
+  onConfirmApplyEdlTextDeletions?: (
+    tokenIds: readonly string[],
+    proposalIds: readonly string[],
+  ) => void;
+  wordDeletionDecisions?: readonly WordDeletionDecision[];
+  softDeleteOrigins?: EngineIiiSoftDeleteOriginMap;
+  onRestoreDeletedTokenIds?: (tokenIds: readonly string[]) => void | Promise<void>;
   onRequestReviewEdlProposal: (proposalId: string) => void;
   onReviseEdlBoundaryMs: (proposalId: string, deltaStartMs: number, deltaEndMs: number) => void;
   onPreviewEdlProposal: (proposal: EditProposal, mode: 'before' | 'after') => void;
@@ -119,6 +134,12 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
   onRunEdlAnalysis,
   onApproveEdlProposal,
   onRejectEdlProposal,
+  onApproveEdlProposalBatch,
+  onRejectEdlProposalBatch,
+  onConfirmApplyEdlTextDeletions,
+  wordDeletionDecisions = [],
+  softDeleteOrigins = {},
+  onRestoreDeletedTokenIds,
   onRequestReviewEdlProposal,
   onReviseEdlBoundaryMs,
   onPreviewEdlProposal,
@@ -306,6 +327,9 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             onRunAnalysis={onRunEdlAnalysis}
             onApproveProposal={onApproveEdlProposal}
             onRejectProposal={onRejectEdlProposal}
+            onApproveProposalBatch={onApproveEdlProposalBatch}
+            onRejectProposalBatch={onRejectEdlProposalBatch}
+            onConfirmApplyTextDeletions={onConfirmApplyEdlTextDeletions}
             onRequestReviewProposal={onRequestReviewEdlProposal}
             onReviseBoundaryMs={onReviseEdlBoundaryMs}
             onPreviewProposal={onPreviewEdlProposal}
@@ -320,6 +344,21 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             englishRenderMode={englishRenderMode}
             requestedTab={requestedEdlTab}
             requestedTabNonce={requestedFocusNonce}
+          />
+        </div>
+      )}
+
+      {onRestoreDeletedTokenIds && (
+        <div className="shrink-0 border-t border-[var(--avp-border-subtle)] p-2 bg-[var(--avp-surface)]">
+          <DeletedItemsPanel
+            locale={locale}
+            persianDigits={persianDigits}
+            timecodeFormat={timecodeFormat}
+            tokens={tokens}
+            decisions={wordDeletionDecisions}
+            softDeleteOrigins={softDeleteOrigins}
+            onRestoreTokenIds={onRestoreDeletedTokenIds}
+            onSeekSec={onSeekSec}
           />
         </div>
       )}
