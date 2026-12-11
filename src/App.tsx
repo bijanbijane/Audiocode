@@ -204,6 +204,10 @@ import {
 } from './lifecycle/ShahabBrowserModelBootstrap';
 import { applyHamtaToAsrTokens as applyHamtaToAsrTokensCore } from './studio/applyHamtaToAsrTokens';
 import {
+  resolveStudioNextStepPhase,
+  type StudioNextStepPhase,
+} from './studio/studioNextStepProgression';
+import {
   fetchShahabRuntimeStatus,
   fetchShahabRuntimeStatusProbe,
   fetchShahabSampleAudioFile,
@@ -236,6 +240,9 @@ export default function App() {
     () => project.recommendations[0]?.id ?? null,
   );
   const [isTranscribingAsr, setIsTranscribingAsr] = useState<boolean>(false);
+  const [isAligningHamtaPrimary, setIsAligningHamtaPrimary] = useState<boolean>(false);
+  const [studioNextStepPhase, setStudioNextStepPhase] =
+    useState<StudioNextStepPhase>('SHAHAB_ASR');
   const [isInstallingBrowserModel, setIsInstallingBrowserModel] = useState<boolean>(false);
   const [browserModelInstallPct, setBrowserModelInstallPct] = useState<number | null>(null);
   const [hasBrowserInstalledModel, setHasBrowserInstalledModel] = useState<boolean>(false);
@@ -592,6 +599,19 @@ export default function App() {
   const [projectSessionNonce, setProjectSessionNonce] = useState(0);
   const pendingRestoreHamtaMetadataRef = useRef<HamtaProjectMetadataRecord | null>(null);
   const asrProjectEpochRef = useRef(0);
+
+  useEffect(() => {
+    setStudioNextStepPhase(
+      resolveStudioNextStepPhase({
+        tokenCount: tokens.length,
+        hamtaStatus: workflowState.hamtaState.status,
+        hasEdlSnapshot: workflowState.edlSnapshot !== null,
+      }),
+    );
+    // Re-derive only when the Studio session identity changes (new/open/restore).
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional session-boundary sync
+  }, [projectSessionNonce]);
+
   const advanceProjectSession = (preserveActiveAsr = false) => {
     asrProjectEpochRef.current += 1;
     activeLocalWorkflowAbortRef.current?.abort();
@@ -604,6 +624,8 @@ export default function App() {
     hamtaCtcAbortRef.current?.abort();
     hamtaCtcAbortRef.current = null;
     workflowRef.current?.cancelHamtaAlignment();
+    setIsAligningHamtaPrimary(false);
+    setStudioNextStepPhase('SHAHAB_ASR');
     setProjectSessionNonce((nonce) => nonce + 1);
   };
   const projectRevisionRef = useRef<number>(1);
@@ -3509,16 +3531,7 @@ export default function App() {
           return;
         }
 
-        const alignedAsrTokens = await applyHamtaToAsrTokens({
-          audioId: resolved.asset.id,
-          pcm: resolved.pcm,
-          sampleRateHz: project.sampleRate,
-          originalSampleRateHz: resolved.asset.nativeSampleRate,
-          shahabTokens: nextTokens,
-          transcriptRevisionId: `shahab_studio_${Date.now()}`,
-        });
-        if (!isCurrentAsrRequest()) return;
-
+        // Primary CTA progression: ASR only here — Hamta is the next «مرحله بعدی».
         const beforeTokensSnapshot = cloneTokens(tokens);
         historyRef.current.commitTransaction({
           coalescingKey: '',
@@ -3527,23 +3540,24 @@ export default function App() {
           beforeTracks: tracks,
           afterTracks: tracks,
           beforeTokens: beforeTokensSnapshot,
-          afterTokens: alignedAsrTokens,
+          afterTokens: nextTokens,
           beforeRecommendations: recommendations,
           afterRecommendations: recommendations,
         });
-        setTokens(alignedAsrTokens);
-        syncWorkflowTranscript(alignedAsrTokens, `رونویسی محلی شهاب (${response.transcript.modelId})`);
+        setTokens(nextTokens);
+        syncWorkflowTranscript(nextTokens, `رونویسی محلی شهاب (${response.transcript.modelId})`);
         setHistoryTick((v) => v + 1);
+        setStudioNextStepPhase('HAMTA_ALIGN');
 
         workflowRef.current?.setAsrState({
           state: 'TRANSCRIPTION_COMPLETED',
           modelId: response.transcript.modelId,
           modelVersion: response.transcript.modelVersion,
-          message: `رونویسی با موتور شهاب و ممیزی همتا انجام شد (${alignedAsrTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`,
+          message: `رونویسی با موتور شهاب انجام شد (${nextTokens.length} واژه | RTF=${response.metrics.realTimeFactor}). مرحله بعد: هم‌ترازی همتا.`,
         });
         setAsrInlineFeedback(null);
         setStatusNotice(
-          `رونویسی موتور شهاب کامل شد (${alignedAsrTokens.length} واژه | ${response.transcript.modelId} | RTF=${response.metrics.realTimeFactor})`,
+          `رونویسی موتور شهاب کامل شد (${nextTokens.length} واژه). برای تراز متن با صوت، «مرحله بعدی · همتا» را بزنید.`,
         );
         return;
       } catch (err) {
@@ -3827,16 +3841,7 @@ export default function App() {
         return;
       }
 
-      const alignedAsrTokens = await applyHamtaToAsrTokens({
-        audioId: resolved.asset.id,
-        pcm: pcmData,
-        sampleRateHz: project.sampleRate,
-        originalSampleRateHz: resolved.asset.nativeSampleRate,
-        shahabTokens: nextTokens,
-        transcriptRevisionId: `shahab_local_studio_${Date.now()}`,
-      });
-      if (!isCurrentAsrRequest()) return;
-
+      // Primary CTA progression: ASR only — next click runs Hamta.
       const beforeTokensSnapshot = cloneTokens(tokens);
       historyRef.current.commitTransaction({
         coalescingKey: '',
@@ -3845,23 +3850,24 @@ export default function App() {
         beforeTracks: tracks,
         afterTracks: tracks,
         beforeTokens: beforeTokensSnapshot,
-        afterTokens: alignedAsrTokens,
+        afterTokens: nextTokens,
         beforeRecommendations: recommendations,
         afterRecommendations: recommendations,
       });
-      setTokens(alignedAsrTokens);
-      syncWorkflowTranscript(alignedAsrTokens, `رونویسی محلی با ${result.modelId}`);
+      setTokens(nextTokens);
+      syncWorkflowTranscript(nextTokens, `رونویسی محلی با ${result.modelId}`);
       setHistoryTick((v) => v + 1);
+      setStudioNextStepPhase('HAMTA_ALIGN');
 
       workflowRef.current?.setAsrState({
         state: 'TRANSCRIPTION_COMPLETED',
         modelId: result.modelId,
         modelVersion: result.modelVersion,
-        message: `رونویسی محلی با ${result.modelId} (${result.runtimeTarget}) و ممیزی همتا انجام شد (${alignedAsrTokens.length} واژه | RTF=${result.realTimeFactor}).`,
+        message: `رونویسی محلی با ${result.modelId} (${result.runtimeTarget}) انجام شد (${nextTokens.length} واژه | RTF=${result.realTimeFactor}). مرحله بعد: هم‌ترازی همتا.`,
       });
       setAsrInlineFeedback(null);
       setStatusNotice(
-        `رونویسی ۱۰۰٪ محلی کامل شد (${alignedAsrTokens.length} واژه | ${result.modelId} | ${result.runtimeTarget} | RTF=${result.realTimeFactor})`,
+        `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه). برای تراز متن با صوت، «مرحله بعدی · همتا» را بزنید.`,
       );
     } finally {
       await browserAdapter.dispose().catch(() => {});
@@ -5803,12 +5809,91 @@ export default function App() {
       wordTokens: tokens,
     });
     if (res.ok && res.edl) {
+      setStudioNextStepPhase('FINAL_CONFIRM');
+      setActiveWorkflowStep('review');
+      setMobileStudioPane('suggestions');
       setStatusNotice(
-        `تحلیل محلی رویدادها و EDL کامل شد: ${res.eventResult?.events.length ?? 0} رویداد و ${res.edl.proposals.length} پیشنهاد تدوین (هیچ برشی بدون تأیید اعمال نمی‌شود).`,
+        `تحلیل محلی رویدادها و EDL کامل شد: ${res.eventResult?.events.length ?? 0} رویداد و ${res.edl.proposals.length} پیشنهاد تدوین. مرحله آخر: تأیید ویرایش نهایی در پنل پیشنهادها.`,
       );
     } else if (!res.ok) {
       setStatusNotice('تحلیل رویدادها و EDL ناموفق بود یا به‌دلیل تغییر جلسه لغو شد.');
     }
+  };
+
+  /** Primary CTA step 2: Hamta aligns ASR text to audio (does not re-run ASR). */
+  const handleRunPrimaryHamtaAlign = async () => {
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return;
+    }
+    if (tokens.length === 0) {
+      setStatusNotice('ابتدا با موتور شهاب رونویسی کنید؛ سپس همتا متن را با صوت تراز می‌کند.');
+      setStudioNextStepPhase('SHAHAB_ASR');
+      return;
+    }
+    const primaryTrack = tracks[0];
+    if (!primaryTrack) {
+      setStatusNotice('ترک صوتی برای هم‌ترازی همتا یافت نشد.');
+      return;
+    }
+    const resolved = await resolveTrackAssetAndPcm(primaryTrack);
+    if (!resolved) {
+      setStatusNotice('بافر صوتی برای هم‌ترازی همتا در دسترس نیست.');
+      return;
+    }
+
+    setIsAligningHamtaPrimary(true);
+    setStatusNotice('در حال هم‌ترازی متن با صوت توسط موتور همتا...');
+    try {
+      const aligned = await applyHamtaToAsrTokens({
+        audioId: resolved.asset.id,
+        pcm: resolved.pcm,
+        sampleRateHz: project.sampleRate,
+        originalSampleRateHz: resolved.asset.nativeSampleRate,
+        shahabTokens: tokens,
+        transcriptRevisionId: `hamta_primary_${Date.now()}`,
+      });
+      const beforeTokensSnapshot = cloneTokens(tokens);
+      historyRef.current.commitTransaction({
+        coalescingKey: '',
+        type: 'restore-clip',
+        description: 'هم‌ترازی موتور همتا (مسیر مرحله بعدی)',
+        beforeTracks: tracks,
+        afterTracks: tracks,
+        beforeTokens: beforeTokensSnapshot,
+        afterTokens: aligned,
+        beforeRecommendations: recommendations,
+        afterRecommendations: recommendations,
+      });
+      setTokens(aligned);
+      syncWorkflowTranscript(aligned, 'هم‌ترازی همتا (مرحله بعدی)');
+      setHistoryTick((v) => v + 1);
+      setStudioNextStepPhase('SMART_EDIT');
+      setStatusNotice(
+        `هم‌ترازی همتا کامل شد (${aligned.length} واژه). برای موتور سوم، «مرحله بعدی · تدوین هوشمند» را بزنید.`,
+      );
+    } finally {
+      setIsAligningHamtaPrimary(false);
+    }
+  };
+
+  const handlePrimaryNextStep = async () => {
+    if (studioNextStepPhase === 'SHAHAB_ASR') {
+      await handleRunPersianAsr();
+      return;
+    }
+    if (studioNextStepPhase === 'HAMTA_ALIGN') {
+      await handleRunPrimaryHamtaAlign();
+      return;
+    }
+    if (studioNextStepPhase === 'SMART_EDIT') {
+      await handleRunMissionEdlAnalysis();
+      return;
+    }
+    // FINAL_CONFIRM: no next-step CTA — confirmation lives in suggestions panel.
+    setActiveWorkflowStep('review');
+    setMobileStudioPane('suggestions');
+    setStatusNotice('مرحله آخر تأیید ویرایش نهایی است؛ از پنل پیشنهادها طرح را تأیید و اعمال کنید.');
   };
 
   const handlePreviewEdlProposal = (proposal: EditProposal, mode: 'before' | 'after') => {
@@ -6482,6 +6567,9 @@ export default function App() {
                   onSyncTimelineSelection: (nextSel) => setSelection(clampSelectionRange(nextSel)),
                   onPlaySelectionRange: (sel) => handlePlaySelectionRange(clampSelectionRange(sel)),
                   isTranscribingAsr,
+                  isAligningHamta: isAligningHamtaPrimary || workflowState.hamtaState.status === 'RUNNING',
+                  isAnalyzingSmartEdit: workflowState.isAnalyzingEvents,
+                  studioNextStepPhase,
                   hasBrowserInstalledModel,
                   shahabRuntimeStatus,
                   isInstallingBrowserModel,
@@ -6508,6 +6596,9 @@ export default function App() {
                   onMergeSelectedTokens: handleMergeSelectedTokens,
                   onInsertTokenAfter: handleInsertTokenAfter,
                   onRunPersianAsr: handleRunPersianAsr,
+                  onPrimaryNextStep: () => {
+                    void handlePrimaryNextStep();
+                  },
                   onRunForcedAlignment: handleRunForcedAlignment,
                   onRestoreProsodicPunctuation: handleRestoreProsodicPunctuation,
                   onConvertColloquialToFormal: handleConvertColloquialToFormal,
