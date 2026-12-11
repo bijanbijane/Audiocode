@@ -7,7 +7,7 @@
 
 ## Exact source commit (feature branch tip after this slice)
 
-Fill in after push: `cursor/hamta-precision-e70d` tip SHA (includes `92386b0` + session capability + real FC / fallback tests).
+`24c8579f4cd20c8219ee419c854dffcbd4689992` on `cursor/hamta-precision-e70d` (includes `92386b0` + session capability + real FC / fallback tests).
 
 Base handoff fix: `92386b045c49823b1c028488be8c19a3af802251`
 
