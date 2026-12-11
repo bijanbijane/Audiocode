@@ -7,9 +7,17 @@ import {
   requestIdFrom,
   successEnvelope,
 } from './httpEnvelope';
-import { appendAdminAudit } from './adminAudit';
+import {
+  appendAdminAudit,
+  prepareAdminAuditInsert,
+  prepareAuditHeadUpdate,
+  verifyAdminAuditChain,
+} from './adminAudit';
+import { consumeMfaStepUp, readStepUpToken } from './mfaGate';
 import {
   hasCapability,
+  isSuperAdmin,
+  parseScope,
   resolveAdminPrincipal,
   type AdminPrincipal,
   type SystemCapability,
@@ -25,11 +33,37 @@ export interface PanelsEnv {
         all?<T = unknown>(): Promise<{ results: T[] }>;
       };
     };
+    batch?(statements: unknown[]): Promise<Array<{ success?: boolean; meta?: { changes?: number } }>>;
   };
   readonly SYSTEM_ADMIN_BOOTSTRAP_EMAILS?: string;
+  readonly ENVIRONMENT?: string;
 }
 
-export type AuthPrincipal = { readonly sub: string; readonly email: string; readonly jti: string };
+export type AuthPrincipal = {
+  readonly sub: string;
+  readonly email: string;
+  readonly jti: string;
+  readonly emailVerified?: boolean;
+  readonly mfaEnabled?: boolean;
+};
+
+const VALID_ROLES = new Set<SystemRole>([
+  'SUPER_ADMIN',
+  'PLATFORM_ADMIN',
+  'SUPPORT_ADMIN',
+  'BILLING_ADMIN',
+  'SECURITY_ADMIN',
+  'ANALYST',
+  'OPERATIONS_ADMIN',
+]);
+
+const INCIDENT_TRANSITIONS: Record<string, readonly string[]> = {
+  OPEN: ['ACKNOWLEDGED', 'MITIGATING', 'RESOLVED', 'CLOSED'],
+  ACKNOWLEDGED: ['MITIGATING', 'RESOLVED', 'CLOSED'],
+  MITIGATING: ['RESOLVED', 'CLOSED'],
+  RESOLVED: ['CLOSED'],
+  CLOSED: [],
+};
 
 async function queryAll<T>(
   db: PanelsEnv['DB'],
@@ -59,10 +93,20 @@ async function requireAdmin(
   capability: SystemCapability,
   requestId: string,
 ): Promise<AdminPrincipal | Response> {
+  if (!principal.emailVerified) {
+    return errorEnvelope('EMAIL_VERIFICATION_REQUIRED', 403, requestId, {
+      message: 'Verified email required for Admin APIs.',
+    });
+  }
   const admin = await resolveAdminPrincipal(
     env.DB,
-    { userId: principal.sub, email: principal.email },
-    env.SYSTEM_ADMIN_BOOTSTRAP_EMAILS,
+    {
+      userId: principal.sub,
+      email: principal.email,
+      emailVerified: principal.emailVerified,
+      mfaEnabled: principal.mfaEnabled,
+    },
+    { environment: env.ENVIRONMENT },
   );
   if (!admin) {
     await appendAdminAudit(env.DB, {
@@ -77,6 +121,11 @@ async function requireAdmin(
     });
     return errorEnvelope('PERMISSION_DENIED', 403, requestId, {
       message: 'System administrator grant required.',
+    });
+  }
+  if (isSuperAdmin(admin) && !admin.mfaEnabled) {
+    return errorEnvelope('MFA_REQUIRED', 403, requestId, {
+      message: 'SUPER_ADMIN must enroll MFA before Admin API access.',
     });
   }
   if (!hasCapability(admin, capability)) {
@@ -95,6 +144,41 @@ async function requireAdmin(
     });
   }
   return admin;
+}
+
+async function runMutationWithAudit(
+  env: PanelsEnv,
+  domainStatements: unknown[],
+  auditEvent: Parameters<typeof appendAdminAudit>[1],
+): Promise<{ eventId: string } | { error: 'AUDIT_WRITE_FAILED' | 'MUTATION_FAILED' }> {
+  const prepared = await prepareAdminAuditInsert(env.DB, auditEvent);
+  if ('error' in prepared) return prepared;
+  const headUpdate = prepareAuditHeadUpdate(env.DB, prepared);
+  try {
+    if (typeof env.DB.batch === 'function') {
+      const results = await env.DB.batch([...domainStatements, prepared.statement, headUpdate]);
+      for (const result of results) {
+        if (result?.success === false) return { error: 'MUTATION_FAILED' };
+      }
+      const headResult = results[results.length - 1];
+      if ((headResult?.meta?.changes ?? 1) < 1) return { error: 'AUDIT_WRITE_FAILED' };
+      return { eventId: prepared.eventId };
+    }
+    for (const statement of domainStatements) {
+      const bound = statement as { run(): Promise<{ success: boolean; meta?: { changes?: number } }> };
+      const result = await bound.run();
+      if (!result.success) return { error: 'MUTATION_FAILED' };
+    }
+    const insertResult = await prepared.statement.run();
+    if (!insertResult.success) return { error: 'AUDIT_WRITE_FAILED' };
+    const headResult = await headUpdate.run();
+    if (!headResult.success || (headResult.meta?.changes ?? 0) < 1) {
+      return { error: 'AUDIT_WRITE_FAILED' };
+    }
+    return { eventId: prepared.eventId };
+  } catch {
+    return { error: 'MUTATION_FAILED' };
+  }
 }
 
 async function handleAccount(
@@ -591,6 +675,7 @@ async function handleAdmin(
     if (path.startsWith('/api/v1/admin/audit-events')) return 'audit.read';
     if (path.startsWith('/api/v1/admin/support-cases') && path.endsWith('/assign')) return 'support.assign';
     if (path.startsWith('/api/v1/admin/support-cases') && path.endsWith('/notes')) return 'support.notes.write';
+    if (path === '/api/v1/admin/support-cases' && request.method === 'POST') return 'support.assign';
     if (path.startsWith('/api/v1/admin/support-cases')) return 'support.read';
     if (path.startsWith('/api/v1/admin/incidents') && request.method === 'POST') return 'incidents.manage';
     if (path.startsWith('/api/v1/admin/incidents')) return 'incidents.read';
@@ -614,9 +699,10 @@ async function handleAdmin(
     )
       .bind()
       .first<{ c: number }>();
+    const environment = (env.ENVIRONMENT ?? 'unknown').toUpperCase();
     return successEnvelope(
       {
-        environment: 'STAGING',
+        environment,
         kpis: {
           registeredAccounts: { value: users?.c ?? null, status: users ? 'OK' : 'UNAVAILABLE' },
           activeSubscriptions: { value: activeSubs?.c ?? null, status: activeSubs ? 'OK' : 'UNAVAILABLE' },
@@ -625,6 +711,7 @@ async function handleAdmin(
           revenue: { value: null, status: 'UNAVAILABLE', note: 'No verified payment provider settlement.' },
         },
         roles: admin.roles,
+        scopes: admin.scopes,
       },
       requestId,
     );
@@ -868,33 +955,63 @@ async function handleAdmin(
     const proposedRole = body.proposedRole as SystemRole;
     const action = body.action === 'REVOKE' ? 'REVOKE' : 'GRANT';
     const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
-    if (!targetUserId || reason.length < 8) return errorEnvelope('INVALID_PAYLOAD', 400, requestId);
+    const scope = parseScope(body.scope);
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim().slice(0, 128) : '';
+    if (!targetUserId || reason.length < 8 || !VALID_ROLES.has(proposedRole) || !scope) {
+      return errorEnvelope('INVALID_PAYLOAD', 400, requestId, {
+        message: 'targetUserId, proposedRole, reason (≥8), and valid scope are required.',
+      });
+    }
+    if (proposedRole === 'SUPER_ADMIN' && !isSuperAdmin(admin)) {
+      return errorEnvelope('SUPER_ADMIN_REQUEST_FORBIDDEN', 403, requestId);
+    }
+    if (idempotencyKey) {
+      const existing = await env.DB.prepare(
+        `SELECT request_id, status FROM admin_grant_requests
+         WHERE requester_id = ? AND reason = ? AND target_user_id = ? AND status = 'PENDING'
+         ORDER BY requested_at DESC LIMIT 1`,
+      )
+        .bind(admin.userId, `${reason} [idem:${idempotencyKey}]`, targetUserId)
+        .first<{ request_id: string; status: string }>();
+      if (existing) {
+        return successEnvelope({ requestId: existing.request_id, status: existing.status, idempotentReplay: true }, requestId);
+      }
+    }
+    const durableReason = idempotencyKey ? `${reason} [idem:${idempotencyKey}]` : reason;
     const requestRowId = `agr_${crypto.randomUUID()}`;
-    await env.DB.prepare(
+    const insert = env.DB.prepare(
       `INSERT INTO admin_grant_requests
         (request_id, requester_id, target_user_id, action, proposed_role, scope, reason, status)
-       VALUES (?, ?, ?, ?, ?, 'GLOBAL', ?, 'PENDING')`,
-    )
-      .bind(requestRowId, admin.userId, targetUserId, action, proposedRole, reason)
-      .run();
-    await appendAdminAudit(env.DB, {
-      actorId: admin.userId,
-      actorRole: admin.roles[0] ?? null,
-      capability: 'system_admin.grants.request',
-      targetType: 'admin_grant_request',
-      targetId: requestRowId,
-      action: 'CREATE',
-      outcome: 'SUCCESS',
-      requestId,
-    });
-    return successEnvelope({ requestId: requestRowId, status: 'PENDING' }, requestId);
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+    ).bind(requestRowId, admin.userId, targetUserId, action, proposedRole, scope, durableReason);
+    const mutation = await runMutationWithAudit(
+      env,
+      [insert],
+      {
+        actorId: admin.userId,
+        actorRole: admin.roles[0] ?? null,
+        capability: 'system_admin.grants.request',
+        targetType: 'admin_grant_request',
+        targetId: requestRowId,
+        action: 'CREATE',
+        outcome: 'SUCCESS',
+        requestId,
+        safeMetadata: { scope, proposedRole, action },
+      },
+    );
+    if ('error' in mutation) {
+      return errorEnvelope(mutation.error, 503, requestId, { retryable: true });
+    }
+    return successEnvelope({ requestId: requestRowId, status: 'PENDING', scope }, requestId);
   }
 
   const approveMatch = path.match(/^\/api\/v1\/admin\/access\/grant-requests\/([^/]+)\/approve$/);
   if (request.method === 'POST' && approveMatch) {
     const grantRequestId = decodeURIComponent(approveMatch[1]);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown> | null;
     const grant = await env.DB.prepare(
-      `SELECT request_id, requester_id, target_user_id, action, proposed_role, status
+      `SELECT request_id, requester_id, target_user_id, action, proposed_role, scope, status
        FROM admin_grant_requests WHERE request_id = ? LIMIT 1`,
     )
       .bind(grantRequestId)
@@ -904,45 +1021,70 @@ async function handleAdmin(
         target_user_id: string;
         action: 'GRANT' | 'REVOKE';
         proposed_role: SystemRole;
+        scope: string;
         status: string;
       }>();
     if (!grant || grant.status !== 'PENDING') return errorEnvelope('NOT_FOUND', 404, requestId);
     if (grant.requester_id === admin.userId) {
       return errorEnvelope('SELF_APPROVAL_FORBIDDEN', 409, requestId);
     }
+    const approvedScope = parseScope(grant.scope);
+    if (!approvedScope) return errorEnvelope('INVALID_SCOPE', 400, requestId);
+    if (grant.proposed_role === 'SUPER_ADMIN') {
+      if (!isSuperAdmin(admin)) {
+        return errorEnvelope('SUPER_ADMIN_APPROVAL_REQUIRED', 403, requestId);
+      }
+      const requesterIsSuper = await env.DB.prepare(
+        `SELECT membership_id FROM system_admin_memberships
+         WHERE user_id = ? AND role = 'SUPER_ADMIN' AND status = 'ACTIVE' LIMIT 1`,
+      )
+        .bind(grant.requester_id)
+        .first<{ membership_id: string }>();
+      if (!requesterIsSuper) {
+        return errorEnvelope('DUAL_SUPER_ADMIN_REQUIRED', 403, requestId);
+      }
+      const stepped = await consumeMfaStepUp(env.DB, admin.userId, readStepUpToken(request, body));
+      if (!stepped) return errorEnvelope('MFA_STEP_UP_REQUIRED', 403, requestId);
+    }
+
+    const statements: unknown[] = [];
     if (grant.action === 'GRANT') {
       const membershipId = `sam_${crypto.randomUUID()}`;
-      await env.DB.prepare(
-        `INSERT INTO system_admin_memberships
-          (membership_id, user_id, role, capabilities_json, scope, status, granted_by)
-         VALUES (?, ?, ?, '[]', 'GLOBAL', 'ACTIVE', ?)`,
-      )
-        .bind(membershipId, grant.target_user_id, grant.proposed_role, admin.userId)
-        .run();
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO system_admin_memberships
+            (membership_id, user_id, role, capabilities_json, scope, status, granted_by)
+           VALUES (?, ?, ?, '[]', ?, 'ACTIVE', ?)`,
+        ).bind(membershipId, grant.target_user_id, grant.proposed_role, approvedScope, admin.userId),
+      );
+    } else if (grant.proposed_role === 'SUPER_ADMIN') {
+      statements.push(
+        env.DB.prepare(
+          `UPDATE system_admin_memberships
+           SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP
+           WHERE user_id = ? AND role = 'SUPER_ADMIN' AND status = 'ACTIVE'
+             AND (
+               SELECT COUNT(*) FROM system_admin_memberships
+               WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'
+                 AND (scope = ? OR scope = 'GLOBAL')
+             ) > 1`,
+        ).bind(grant.target_user_id, approvedScope),
+      );
     } else {
-      const activeSuper = await env.DB.prepare(
-        `SELECT COUNT(*) AS c FROM system_admin_memberships
-         WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'`,
-      )
-        .bind()
-        .first<{ c: number }>();
-      const targetIsLastSuper =
-        grant.proposed_role === 'SUPER_ADMIN' && (activeSuper?.c ?? 0) <= 1;
-      if (targetIsLastSuper) return errorEnvelope('LAST_SUPER_ADMIN_PROTECTED', 409, requestId);
-      await env.DB.prepare(
-        `UPDATE system_admin_memberships SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP
-         WHERE user_id = ? AND role = ? AND status = 'ACTIVE'`,
-      )
-        .bind(grant.target_user_id, grant.proposed_role)
-        .run();
+      statements.push(
+        env.DB.prepare(
+          `UPDATE system_admin_memberships SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP
+           WHERE user_id = ? AND role = ? AND status = 'ACTIVE'`,
+        ).bind(grant.target_user_id, grant.proposed_role),
+      );
     }
-    await env.DB.prepare(
-      `UPDATE admin_grant_requests SET status = 'APPROVED', approver_id = ?, decided_at = CURRENT_TIMESTAMP
-       WHERE request_id = ?`,
-    )
-      .bind(admin.userId, grantRequestId)
-      .run();
-    const audit = await appendAdminAudit(env.DB, {
+    statements.push(
+      env.DB.prepare(
+        `UPDATE admin_grant_requests SET status = 'APPROVED', approver_id = ?, decided_at = CURRENT_TIMESTAMP
+         WHERE request_id = ? AND status = 'PENDING'`,
+      ).bind(admin.userId, grantRequestId),
+    );
+    const mutation = await runMutationWithAudit(env, statements, {
       actorId: admin.userId,
       actorRole: admin.roles[0] ?? null,
       capability: 'system_admin.grants.approve',
@@ -951,21 +1093,35 @@ async function handleAdmin(
       action: 'APPROVE',
       outcome: 'SUCCESS',
       requestId,
+      safeMetadata: { scope: approvedScope, proposedRole: grant.proposed_role },
     });
-    if ('error' in audit) return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
-    return successEnvelope({ approved: true, requestId: grantRequestId }, requestId);
+    if ('error' in mutation) {
+      return errorEnvelope(mutation.error === 'AUDIT_WRITE_FAILED' ? 'AUDIT_WRITE_FAILED' : 'MUTATION_FAILED', 503, requestId, {
+        retryable: true,
+      });
+    }
+    if (grant.action === 'REVOKE' && grant.proposed_role === 'SUPER_ADMIN') {
+      const stillActive = await env.DB.prepare(
+        `SELECT COUNT(*) AS c FROM system_admin_memberships
+         WHERE user_id = ? AND role = 'SUPER_ADMIN' AND status = 'ACTIVE'`,
+      )
+        .bind(grant.target_user_id)
+        .first<{ c: number }>();
+      if ((stillActive?.c ?? 0) > 0) {
+        return errorEnvelope('LAST_SUPER_ADMIN_PROTECTED', 409, requestId);
+      }
+    }
+    return successEnvelope({ approved: true, requestId: grantRequestId, scope: approvedScope }, requestId);
   }
 
   const rejectMatch = path.match(/^\/api\/v1\/admin\/access\/grant-requests\/([^/]+)\/reject$/);
   if (request.method === 'POST' && rejectMatch) {
     const grantRequestId = decodeURIComponent(rejectMatch[1]);
-    await env.DB.prepare(
+    const rejectStmt = env.DB.prepare(
       `UPDATE admin_grant_requests SET status = 'REJECTED', approver_id = ?, decided_at = CURRENT_TIMESTAMP
        WHERE request_id = ? AND status = 'PENDING'`,
-    )
-      .bind(admin.userId, grantRequestId)
-      .run();
-    await appendAdminAudit(env.DB, {
+    ).bind(admin.userId, grantRequestId);
+    const mutation = await runMutationWithAudit(env, [rejectStmt], {
       actorId: admin.userId,
       actorRole: admin.roles[0] ?? null,
       capability: 'system_admin.grants.approve',
@@ -975,33 +1131,70 @@ async function handleAdmin(
       outcome: 'SUCCESS',
       requestId,
     });
+    if ('error' in mutation) {
+      return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
+    }
     return successEnvelope({ rejected: true }, requestId);
   }
 
   const revokeMembershipMatch = path.match(/^\/api\/v1\/admin\/access\/memberships\/([^/]+)\/revoke$/);
   if (request.method === 'POST' && revokeMembershipMatch) {
     const membershipId = decodeURIComponent(revokeMembershipMatch[1]);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown> | null;
     const membership = await env.DB.prepare(
-      `SELECT membership_id, user_id, role, status FROM system_admin_memberships WHERE membership_id = ?`,
+      `SELECT membership_id, user_id, role, scope, status FROM system_admin_memberships WHERE membership_id = ?`,
     )
       .bind(membershipId)
-      .first<{ membership_id: string; user_id: string; role: SystemRole; status: string }>();
+      .first<{ membership_id: string; user_id: string; role: SystemRole; scope: string; status: string }>();
     if (!membership || membership.status !== 'ACTIVE') return errorEnvelope('NOT_FOUND', 404, requestId);
+
+    // SUPER_ADMIN direct revoke is forbidden — force dual-approval workflow (AUD-ADM-004/005).
     if (membership.role === 'SUPER_ADMIN') {
-      const activeSuper = await env.DB.prepare(
-        `SELECT COUNT(*) AS c FROM system_admin_memberships WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'`,
-      )
-        .bind()
-        .first<{ c: number }>();
-      if ((activeSuper?.c ?? 0) <= 1) return errorEnvelope('LAST_SUPER_ADMIN_PROTECTED', 409, requestId);
+      const reason =
+        typeof body?.reason === 'string' && body.reason.trim().length >= 8
+          ? body.reason.trim()
+          : 'Revoke SUPER_ADMIN via dual-approval workflow';
+      const scope = parseScope(membership.scope) ?? 'STAGING';
+      const requestRowId = `agr_${crypto.randomUUID()}`;
+      const insert = env.DB.prepare(
+        `INSERT INTO admin_grant_requests
+          (request_id, requester_id, target_user_id, action, proposed_role, scope, reason, status)
+         VALUES (?, ?, ?, 'REVOKE', 'SUPER_ADMIN', ?, ?, 'PENDING')`,
+      ).bind(requestRowId, admin.userId, membership.user_id, scope, reason);
+      const mutation = await runMutationWithAudit(env, [insert], {
+        actorId: admin.userId,
+        actorRole: admin.roles[0] ?? null,
+        capability: 'system_admin.grants.revoke',
+        targetType: 'admin_grant_request',
+        targetId: requestRowId,
+        action: 'CREATE_REVOKE_REQUEST',
+        outcome: 'SUCCESS',
+        requestId,
+        safeMetadata: { membershipId, scope },
+      });
+      if ('error' in mutation) {
+        return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
+      }
+      return successEnvelope(
+        {
+          revoked: false,
+          workflowRequired: true,
+          grantRequestId: requestRowId,
+          message: 'SUPER_ADMIN revoke requires dual SUPER_ADMIN approval.',
+        },
+        requestId,
+      );
     }
-    await env.DB.prepare(
+
+    const stepped = await consumeMfaStepUp(env.DB, admin.userId, readStepUpToken(request, body));
+    if (isSuperAdmin(admin) && !stepped) {
+      return errorEnvelope('MFA_STEP_UP_REQUIRED', 403, requestId);
+    }
+    const revokeStmt = env.DB.prepare(
       `UPDATE system_admin_memberships SET status = 'REVOKED', revoked_at = CURRENT_TIMESTAMP
-       WHERE membership_id = ?`,
-    )
-      .bind(membershipId)
-      .run();
-    const audit = await appendAdminAudit(env.DB, {
+       WHERE membership_id = ? AND status = 'ACTIVE'`,
+    ).bind(membershipId);
+    const mutation = await runMutationWithAudit(env, [revokeStmt], {
       actorId: admin.userId,
       actorRole: admin.roles[0] ?? null,
       capability: 'system_admin.grants.revoke',
@@ -1011,7 +1204,11 @@ async function handleAdmin(
       outcome: 'SUCCESS',
       requestId,
     });
-    if ('error' in audit) return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
+    if ('error' in mutation) {
+      return errorEnvelope(mutation.error === 'AUDIT_WRITE_FAILED' ? 'AUDIT_WRITE_FAILED' : 'MUTATION_FAILED', 503, requestId, {
+        retryable: true,
+      });
+    }
     return successEnvelope({ revoked: true }, requestId);
   }
 
@@ -1024,6 +1221,11 @@ async function handleAdmin(
     return successEnvelope({ events: rows }, requestId);
   }
 
+  if (request.method === 'GET' && path === '/api/v1/admin/audit-events/verify-chain') {
+    const verification = await verifyAdminAuditChain(env.DB);
+    return successEnvelope({ verification }, requestId);
+  }
+
   if (request.method === 'GET' && path === '/api/v1/admin/support-cases') {
     const rows = await queryAll<Record<string, unknown>>(
       env.DB,
@@ -1033,18 +1235,52 @@ async function handleAdmin(
     return successEnvelope({ cases: rows }, requestId);
   }
 
+  if (request.method === 'POST' && path === '/api/v1/admin/support-cases') {
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const userId = typeof body?.userId === 'string' ? body.userId : '';
+    const subject = typeof body?.subject === 'string' ? body.subject.trim().slice(0, 200) : '';
+    const category = typeof body?.category === 'string' ? body.category.trim().slice(0, 64) : 'GENERAL';
+    const description =
+      typeof body?.description === 'string' ? sanitizeSupportText(body.description) : null;
+    if (!userId || subject.length < 3 || !description) {
+      return errorEnvelope('INVALID_PAYLOAD', 400, requestId);
+    }
+    const caseId = `case_${crypto.randomUUID()}`;
+    const insert = env.DB.prepare(
+      `INSERT INTO support_cases
+        (case_id, user_id, category, subject, sanitized_description, status, priority)
+       VALUES (?, ?, ?, ?, ?, 'OPEN', 'NORMAL')`,
+    ).bind(caseId, userId, category, subject, description);
+    const mutation = await runMutationWithAudit(env, [insert], {
+      actorId: admin.userId,
+      actorRole: admin.roles[0] ?? null,
+      capability: 'support.assign',
+      targetType: 'support_case',
+      targetId: caseId,
+      action: 'CREATE',
+      outcome: 'SUCCESS',
+      requestId,
+    });
+    if ('error' in mutation) {
+      return errorEnvelope('MUTATION_FAILED', 503, requestId, { retryable: true });
+    }
+    return successEnvelope({ caseId, status: 'OPEN' }, requestId);
+  }
+
   const assignMatch = path.match(/^\/api\/v1\/admin\/support-cases\/([^/]+)\/assign$/);
   if (request.method === 'POST' && assignMatch) {
     const caseId = decodeURIComponent(assignMatch[1]);
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const assignee = typeof body?.assigneeUserId === 'string' ? body.assigneeUserId : admin.userId;
-    await env.DB.prepare(
+    const assignStmt = env.DB.prepare(
       `UPDATE support_cases SET assigned_to = ?, status = 'PENDING_AGENT', updated_at = CURRENT_TIMESTAMP
        WHERE case_id = ?`,
-    )
-      .bind(assignee, caseId)
-      .run();
-    await appendAdminAudit(env.DB, {
+    ).bind(assignee, caseId);
+    const result = await assignStmt.run();
+    if (!result.success || (result.meta?.changes ?? 0) < 1) {
+      return errorEnvelope('NOT_FOUND', 404, requestId, { message: 'Support case not found or unchanged.' });
+    }
+    const audit = await appendAdminAudit(env.DB, {
       actorId: admin.userId,
       actorRole: admin.roles[0] ?? null,
       capability: 'support.assign',
@@ -1054,6 +1290,7 @@ async function handleAdmin(
       outcome: 'SUCCESS',
       requestId,
     });
+    if ('error' in audit) return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
     return successEnvelope({ assigned: true, assigneeUserId: assignee }, requestId);
   }
 
@@ -1063,14 +1300,18 @@ async function handleAdmin(
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const text = typeof body?.note === 'string' ? sanitizeSupportText(body.note) : null;
     if (!text) return errorEnvelope('INVALID_NOTE', 400, requestId);
+    const existing = await env.DB.prepare(
+      `SELECT case_id FROM support_cases WHERE case_id = ? LIMIT 1`,
+    )
+      .bind(caseId)
+      .first<{ case_id: string }>();
+    if (!existing) return errorEnvelope('NOT_FOUND', 404, requestId);
     const messageId = `msg_${crypto.randomUUID()}`;
-    await env.DB.prepare(
+    const insert = env.DB.prepare(
       `INSERT INTO support_messages (message_id, case_id, sender_id, visibility, message_text_sanitized)
        VALUES (?, ?, ?, 'INTERNAL', ?)`,
-    )
-      .bind(messageId, caseId, admin.userId, text)
-      .run();
-    await appendAdminAudit(env.DB, {
+    ).bind(messageId, caseId, admin.userId, text);
+    const mutation = await runMutationWithAudit(env, [insert], {
       actorId: admin.userId,
       actorRole: admin.roles[0] ?? null,
       capability: 'support.notes.write',
@@ -1080,14 +1321,57 @@ async function handleAdmin(
       outcome: 'SUCCESS',
       requestId,
     });
+    if ('error' in mutation) {
+      return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
+    }
     return successEnvelope({ messageId, visibility: 'INTERNAL' }, requestId);
+  }
+
+  if (request.method === 'GET' && path === '/api/v1/admin/incidents') {
+    const rows = await queryAll<Record<string, unknown>>(
+      env.DB,
+      `SELECT incident_id, title, severity, state, owner_id, environment, detected_at, acknowledged_at, resolved_at, version
+       FROM admin_incidents ORDER BY detected_at DESC LIMIT 200`,
+    );
+    return successEnvelope({ incidents: rows }, requestId);
+  }
+
+  if (request.method === 'POST' && path === '/api/v1/admin/incidents') {
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 200) : '';
+    const severity = typeof body?.severity === 'string' ? body.severity : 'SEV3';
+    if (!title || !['SEV1', 'SEV2', 'SEV3', 'SEV4'].includes(severity)) {
+      return errorEnvelope('INVALID_PAYLOAD', 400, requestId);
+    }
+    const incidentId = `inc_${crypto.randomUUID()}`;
+    const environment = (env.ENVIRONMENT ?? 'staging').toUpperCase();
+    const insert = env.DB.prepare(
+      `INSERT INTO admin_incidents
+        (incident_id, title, severity, state, owner_id, environment, version)
+       VALUES (?, ?, ?, 'OPEN', ?, ?, 1)`,
+    ).bind(incidentId, title, severity, admin.userId, environment);
+    const mutation = await runMutationWithAudit(env, [insert], {
+      actorId: admin.userId,
+      actorRole: admin.roles[0] ?? null,
+      capability: 'incidents.manage',
+      targetType: 'admin_incident',
+      targetId: incidentId,
+      action: 'CREATE',
+      outcome: 'SUCCESS',
+      requestId,
+      safeMetadata: { severity, environment },
+    });
+    if ('error' in mutation) {
+      return errorEnvelope('MUTATION_FAILED', 503, requestId, { retryable: true });
+    }
+    return successEnvelope({ incidentId, state: 'OPEN' }, requestId);
   }
 
   const incidentMatch = path.match(/^\/api\/v1\/admin\/incidents\/([^/]+)$/);
   if (request.method === 'GET' && incidentMatch) {
     const incidentId = decodeURIComponent(incidentMatch[1]);
     const incident = await env.DB.prepare(
-      `SELECT incident_id, title, severity, state, owner_id, environment, detected_at, acknowledged_at, resolved_at
+      `SELECT incident_id, title, severity, state, owner_id, environment, detected_at, acknowledged_at, resolved_at, version
        FROM admin_incidents WHERE incident_id = ? LIMIT 1`,
     )
       .bind(incidentId)
@@ -1101,20 +1385,41 @@ async function handleAdmin(
     const incidentId = decodeURIComponent(incidentTransitionMatch[1]);
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
     const state = typeof body?.state === 'string' ? body.state : '';
+    const expectedVersion =
+      typeof body?.version === 'number' && Number.isSafeInteger(body.version) ? body.version : null;
     if (!['ACKNOWLEDGED', 'MITIGATING', 'RESOLVED', 'CLOSED'].includes(state)) {
       return errorEnvelope('INVALID_STATE', 400, requestId);
     }
-    await env.DB.prepare(
+    const current = await env.DB.prepare(
+      `SELECT incident_id, state, version FROM admin_incidents WHERE incident_id = ? LIMIT 1`,
+    )
+      .bind(incidentId)
+      .first<{ incident_id: string; state: string; version: number }>();
+    if (!current) return errorEnvelope('NOT_FOUND', 404, requestId);
+    const allowed = INCIDENT_TRANSITIONS[current.state] ?? [];
+    if (!allowed.includes(state)) {
+      return errorEnvelope('INVALID_TRANSITION', 409, requestId, {
+        message: `Cannot transition from ${current.state} to ${state}.`,
+      });
+    }
+    if (expectedVersion !== null && expectedVersion !== current.version) {
+      return errorEnvelope('VERSION_CONFLICT', 409, requestId, {
+        message: `Incident version mismatch (current=${current.version}).`,
+      });
+    }
+    const transitionStmt = env.DB.prepare(
       `UPDATE admin_incidents SET
          state = ?,
          acknowledged_at = CASE WHEN ? = 'ACKNOWLEDGED' THEN CURRENT_TIMESTAMP ELSE acknowledged_at END,
          resolved_at = CASE WHEN ? IN ('RESOLVED', 'CLOSED') THEN CURRENT_TIMESTAMP ELSE resolved_at END,
          version = version + 1
-       WHERE incident_id = ?`,
-    )
-      .bind(state, state, state, incidentId)
-      .run();
-    await appendAdminAudit(env.DB, {
+       WHERE incident_id = ? AND version = ?`,
+    ).bind(state, state, state, incidentId, current.version);
+    const result = await transitionStmt.run();
+    if (!result.success || (result.meta?.changes ?? 0) < 1) {
+      return errorEnvelope('VERSION_CONFLICT', 409, requestId);
+    }
+    const audit = await appendAdminAudit(env.DB, {
       actorId: admin.userId,
       actorRole: admin.roles[0] ?? null,
       capability: 'incidents.manage',
@@ -1123,9 +1428,10 @@ async function handleAdmin(
       action: 'TRANSITION',
       outcome: 'SUCCESS',
       requestId,
-      safeMetadata: { state },
+      safeMetadata: { state, from: current.state, version: current.version + 1 },
     });
-    return successEnvelope({ transitioned: true, state }, requestId);
+    if ('error' in audit) return errorEnvelope('AUDIT_WRITE_FAILED', 503, requestId, { retryable: true });
+    return successEnvelope({ transitioned: true, state, version: current.version + 1 }, requestId);
   }
 
   return errorEnvelope('NOT_FOUND', 404, requestId);

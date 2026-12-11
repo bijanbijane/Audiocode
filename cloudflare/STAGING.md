@@ -20,7 +20,8 @@ dated snapshots below are historical unless explicitly superseded.
 - Platform APIs: `/api/v1/account/*`, `/api/v1/admin/*` on Backend Worker + D1
 - Authority: ADR-AUTH-001 Worker+D1 only (no Fastify/Postgres dual-write)
 - D1 migration: `0005_panels_admin_account`
-- Super Admin bootstrap: Worker secret/var `SYSTEM_ADMIN_BOOTSTRAP_EMAILS`
+- D1 migration (Admin remediation): `0006_admin_remediation_authz` (MFA secrets, bootstrap ledger, audit head) — apply on next Staging backend deploy; see `docs/ops/ADMIN-PANEL-REMEDIATION-CLOSURE-2026-12-11.md`
+- Super Admin bootstrap: Worker secret/var `SYSTEM_ADMIN_BOOTSTRAP_EMAILS` + one-time `POST /api/v1/auth/admin/bootstrap` (no GET side-effect); Admin APIs require verified email + MFA for SUPER_ADMIN
 - Production Workers / Production D1: not modified by panel Staging deploys
 
 ## Latest verified live Staging state — 2026-12-11 (panels)

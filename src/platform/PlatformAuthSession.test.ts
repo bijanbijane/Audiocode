@@ -10,8 +10,10 @@ class MemoryStorage implements SessionStorageLike {
   removeItem(key: string): void { this.values.delete(key); }
 }
 
-function apiWith(response: () => Response): PlatformApiClient {
-  return new PlatformApiClient({ fetchImpl: async () => response() });
+function apiWith(response: (input?: RequestInfo | URL) => Response): PlatformApiClient {
+  return new PlatformApiClient({
+    fetchImpl: async (input) => response(input as RequestInfo | URL),
+  });
 }
 
 test('initializes anonymous when no tab-scoped session exists', () => {
@@ -38,14 +40,18 @@ test('discards malformed persisted session data', () => {
 
 test('login persists only the API-issued session and logout clears it', async () => {
   const storage = new MemoryStorage();
-  const manager = new PlatformAuthSessionManager({
-    storage,
-    api: apiWith(() => new Response(JSON.stringify({ userId: 'usr_1', accessToken: 'server-jwt' }), { status: 200 })),
+  const api = apiWith((input) => {
+    if (String(input).includes('/auth/logout')) {
+      return new Response(JSON.stringify({ revoked: true, jti: 'jti_1' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ userId: 'usr_1', accessToken: 'server-jwt' }), { status: 200 });
   });
+  const manager = new PlatformAuthSessionManager({ storage, api });
   const session = await manager.login(' editor@example.com ', 'correct horse battery');
   assert.deepEqual(session, { userId: 'usr_1', accessToken: 'server-jwt' });
   assert.equal(JSON.parse(storage.getItem('audiocode.platform.session.v1')!).accessToken, 'server-jwt');
-  manager.logout();
+  const logoutResult = await manager.logout();
+  assert.equal(logoutResult.revoked, true);
   assert.equal(storage.getItem('audiocode.platform.session.v1'), null);
   assert.equal(manager.getSnapshot().status, 'anonymous');
 });

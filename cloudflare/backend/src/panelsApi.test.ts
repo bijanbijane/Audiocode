@@ -25,11 +25,21 @@ function createMemoryDb() {
     admin_incidents: [],
     analytics_daily_rollups: [],
     revoked_jtis: [],
+    auth_lifecycle_tokens: [],
+    admin_audit_head: [{ singleton: 1, last_event_id: null, last_integrity_hash: null }],
+    admin_bootstrap_grants: [],
+    user_mfa_secrets: [],
   };
 
   function matchesWhere(row: Row, where: string, values: unknown[]): boolean {
     if (!where.trim()) return true;
     // Very small subset sufficient for these contract tests.
+    if (where.includes('jti = ?')) {
+      return row.jti === values[0];
+    }
+    if (where.includes('user_id = ?') && where.includes("status = 'ACTIVE'") && where.includes('role =')) {
+      return row.user_id === values[0] && row.status === 'ACTIVE' && row.role === values[1];
+    }
     if (where.includes('user_id = ?') && where.includes("status = 'ACTIVE'")) {
       return row.user_id === values[0] && row.status === 'ACTIVE';
     }
@@ -90,9 +100,39 @@ function createMemoryDb() {
                 email,
                 password_hash,
                 status: 'ACTIVE',
+                email_verified: 0,
+                token_version: 1,
+                mfa_enabled: 0,
                 created_at: new Date().toISOString(),
                 updated_at: new Date().toISOString(),
               });
+              return { success: true, meta: { changes: 1 } };
+            }
+            if (table === 'auth_lifecycle_tokens' || table === 'revoked_jtis' || table === 'admin_bootstrap_grants' || table === 'user_mfa_secrets') {
+              const row: Row = {};
+              // Best-effort column mapping for contract tests.
+              if (table === 'revoked_jtis') {
+                Object.assign(row, { jti: values[0], user_id: values[1], expires_at: values[2] });
+              } else if (table === 'auth_lifecycle_tokens') {
+                Object.assign(row, {
+                  token_hash: values[0],
+                  user_id: values[1],
+                  purpose: values[2],
+                  expires_at: values[3],
+                  consumed_at: null,
+                });
+              } else if (table === 'user_mfa_secrets') {
+                Object.assign(row, { user_id: values[0], secret_base32: values[1] });
+              } else {
+                Object.assign(row, {
+                  grant_id: values[0],
+                  user_id: values[1],
+                  email: values[2],
+                  nonce_hash: values[3],
+                  status: values[4] ?? 'CONSUMED',
+                });
+              }
+              tables[table].push(row);
               return { success: true, meta: { changes: 1 } };
             }
             if (table === 'system_admin_memberships') {
@@ -100,10 +140,14 @@ function createMemoryDb() {
                 membership_id: values[0],
                 user_id: values[1],
                 role: values[2],
-                capabilities_json: values[3] ?? '[]',
-                scope: 'GLOBAL',
+                capabilities_json: typeof values[3] === 'string' && values[3].startsWith('[') ? values[3] : '[]',
+                scope: typeof values[3] === 'string' && !values[3].startsWith('[')
+                  ? values[3]
+                  : typeof values[4] === 'string' && ['GLOBAL', 'STAGING', 'PRODUCTION'].includes(values[4])
+                    ? values[4]
+                    : 'GLOBAL',
                 status: 'ACTIVE',
-                granted_by: values[4] ?? null,
+                granted_by: values[values.length - 1] ?? null,
                 granted_at: new Date().toISOString(),
                 expires_at: null,
                 revoked_at: null,
@@ -171,20 +215,38 @@ function createMemoryDb() {
           }
 
           if (/^UPDATE/i.test(query)) {
+            if (table === 'admin_audit_head') {
+              const head = tables.admin_audit_head[0];
+              if (!head) return { success: true, meta: { changes: 0 } };
+              if (query.includes('last_integrity_hash IS NULL') && head.last_integrity_hash != null) {
+                return { success: true, meta: { changes: 0 } };
+              }
+              if (query.includes('AND last_integrity_hash = ?') && head.last_integrity_hash !== values[2]) {
+                return { success: true, meta: { changes: 0 } };
+              }
+              head.last_event_id = values[0];
+              head.last_integrity_hash = values[1];
+              head.updated_at = new Date().toISOString();
+              return { success: true, meta: { changes: 1 } };
+            }
             const whereIdx = query.toUpperCase().indexOf(' WHERE ');
             const where = whereIdx >= 0 ? query.slice(whereIdx + 7) : '';
-            // naive: mark revoked_at for device seats
+            let changes = 0;
             for (const row of tables[table]) {
               if (matchesWhere(row, where, values.slice(-2))) {
                 if (query.includes('revoked_at')) row.revoked_at = values[0];
+                if (query.includes("status = 'REVOKED'")) row.status = 'REVOKED';
                 if (query.includes('display_name')) {
                   row.display_name = values[0] ?? row.display_name;
                   row.locale = values[1] ?? row.locale;
                   row.timezone = values[2] ?? row.timezone;
                 }
+                if (query.includes('email_verified')) row.email_verified = 1;
+                if (query.includes('mfa_enabled')) row.mfa_enabled = 1;
+                changes += 1;
               }
             }
-            return { success: true, meta: { changes: 1 } };
+            return { success: true, meta: { changes } };
           }
 
           // SELECT via run().results fallback
@@ -212,7 +274,30 @@ function createMemoryDb() {
           const where = whereIdx >= 0 ? query.slice(whereIdx + 7).split(/ORDER BY|LIMIT/i)[0] : '';
           const row = tables[table].find((item) => matchesWhere(item, where, values)) ?? null;
           if (row && query.includes('FROM users WHERE user_id')) {
-            return { user_id: row.user_id, status: row.status, email: row.email, created_at: row.created_at, updated_at: row.updated_at } as T;
+            return {
+              user_id: row.user_id,
+              status: row.status,
+              email: row.email,
+              created_at: row.created_at,
+              updated_at: row.updated_at,
+              token_version: row.token_version ?? 1,
+              email_verified: row.email_verified ?? 0,
+              mfa_enabled: row.mfa_enabled ?? 0,
+            } as T;
+          }
+          if (query.includes('FROM revoked_jtis')) {
+            const jti = values[0];
+            const expiresAt = values[1];
+            const found = tables.revoked_jtis.find(
+              (item) => item.jti === jti && String(item.expires_at) > String(expiresAt),
+            );
+            return (found ? { jti: found.jti } : null) as T | null;
+          }
+          if (query.includes('admin_audit_head')) {
+            const head = tables.admin_audit_head[0];
+            return (head
+              ? { last_event_id: head.last_event_id, last_integrity_hash: head.last_integrity_hash }
+              : null) as T | null;
           }
           return row as T | null;
         },
@@ -237,8 +322,12 @@ function createMemoryDb() {
       };
       return api;
     },
-    async batch() {
-      return [];
+    async batch(statements: Array<{ run(): Promise<{ success: boolean; meta?: { changes?: number }; results?: unknown[] }> }>) {
+      const results = [];
+      for (const statement of statements) {
+        results.push(await statement.run());
+      }
+      return results;
     },
   };
 }
@@ -278,8 +367,35 @@ function makeEnv(db = createMemoryDb()): { env: Env; db: ReturnType<typeof creat
     ED25519_KEY_ID: 'test-ed25519-v1',
     ED25519_KEY_VERSION: '1',
     SYSTEM_ADMIN_BOOTSTRAP_EMAILS: 'admin@example.com',
+    ENVIRONMENT: 'staging',
   };
   return { env, db, privatePem };
+}
+
+function seedVerifiedSuperAdmin(db: ReturnType<typeof createMemoryDb>, userId = 'usr_admin', email = 'admin@example.com') {
+  db.tables.users.push({
+    user_id: userId,
+    email,
+    password_hash: 'x',
+    status: 'ACTIVE',
+    email_verified: 1,
+    token_version: 1,
+    mfa_enabled: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+  db.tables.system_admin_memberships.push({
+    membership_id: `sam_${userId}`,
+    user_id: userId,
+    role: 'SUPER_ADMIN',
+    capabilities_json: '[]',
+    scope: 'STAGING',
+    status: 'ACTIVE',
+    granted_by: userId,
+    granted_at: new Date().toISOString(),
+    expires_at: null,
+    revoked_at: null,
+  });
 }
 
 test('account overview requires auth and returns self-scoped payload', async () => {
@@ -289,6 +405,9 @@ test('account overview requires auth and returns self-scoped payload', async () 
     email: 'user@example.com',
     password_hash: 'x',
     status: 'ACTIVE',
+    email_verified: 1,
+    token_version: 1,
+    mfa_enabled: 0,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
@@ -317,6 +436,9 @@ test('ordinary user is denied admin overview (TST-002)', async () => {
     email: 'user@example.com',
     password_hash: 'x',
     status: 'ACTIVE',
+    email_verified: 1,
+    token_version: 1,
+    mfa_enabled: 0,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
@@ -330,16 +452,33 @@ test('ordinary user is denied admin overview (TST-002)', async () => {
   assert.equal(response.status, 403);
 });
 
-test('bootstrap admin can read admin overview', async () => {
+test('T-ADM-001: allowlist email without membership cannot auto-bootstrap via GET', async () => {
   const { env, db, privatePem } = makeEnv();
   db.tables.users.push({
     user_id: 'usr_admin',
     email: 'admin@example.com',
     password_hash: 'x',
     status: 'ACTIVE',
+    email_verified: 1,
+    token_version: 1,
+    mfa_enabled: 1,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
+  const token = signedToken(privatePem, 'usr_admin', 'admin@example.com');
+  const response = await worker.fetch(
+    new Request('https://worker.test/api/v1/admin/overview', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    env,
+  );
+  assert.equal(response.status, 403);
+  assert.equal(db.tables.system_admin_memberships.length, 0);
+});
+
+test('verified MFA super admin can read admin overview', async () => {
+  const { env, db, privatePem } = makeEnv();
+  seedVerifiedSuperAdmin(db);
   const token = signedToken(privatePem, 'usr_admin', 'admin@example.com');
   const response = await worker.fetch(
     new Request('https://worker.test/api/v1/admin/overview', {
@@ -353,16 +492,41 @@ test('bootstrap admin can read admin overview', async () => {
   assert.ok(body.data.roles.includes('SUPER_ADMIN'));
 });
 
+test('T-ADM-002: unverified super admin membership is gated', async () => {
+  const { env, db, privatePem } = makeEnv();
+  seedVerifiedSuperAdmin(db);
+  db.tables.users[0].email_verified = 0;
+  const token = signedToken(privatePem, 'usr_admin', 'admin@example.com');
+  const response = await worker.fetch(
+    new Request('https://worker.test/api/v1/admin/overview', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    env,
+  );
+  assert.equal(response.status, 403);
+  const body = await response.json() as { error: { code: string } };
+  assert.equal(body.error.code, 'EMAIL_VERIFICATION_REQUIRED');
+});
+
+test('T-ADM-007: super admin without MFA is denied', async () => {
+  const { env, db, privatePem } = makeEnv();
+  seedVerifiedSuperAdmin(db);
+  db.tables.users[0].mfa_enabled = 0;
+  const token = signedToken(privatePem, 'usr_admin', 'admin@example.com');
+  const response = await worker.fetch(
+    new Request('https://worker.test/api/v1/admin/overview', {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    env,
+  );
+  assert.equal(response.status, 403);
+  const body = await response.json() as { error: { code: string } };
+  assert.equal(body.error.code, 'MFA_REQUIRED');
+});
+
 test('infrastructure health is read-only and marks missing services unavailable', async () => {
   const { env, db, privatePem } = makeEnv();
-  db.tables.users.push({
-    user_id: 'usr_admin',
-    email: 'admin@example.com',
-    password_hash: 'x',
-    status: 'ACTIVE',
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  });
+  seedVerifiedSuperAdmin(db);
   const token = signedToken(privatePem, 'usr_admin', 'admin@example.com');
   const response = await worker.fetch(
     new Request('https://worker.test/api/v1/admin/infrastructure/health', {
@@ -376,4 +540,24 @@ test('infrastructure health is read-only and marks missing services unavailable'
   };
   assert.equal(body.data.r2, 'NOT_PROVISIONED');
   assert.equal(body.data.controls.deploy, false);
+});
+
+test('grant create rejects missing/invalid scope (no GLOBAL coercion)', async () => {
+  const { env, db, privatePem } = makeEnv();
+  seedVerifiedSuperAdmin(db);
+  const token = signedToken(privatePem, 'usr_admin', 'admin@example.com');
+  const response = await worker.fetch(
+    new Request('https://worker.test/api/v1/admin/access/grant-requests', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetUserId: 'usr_target',
+        proposedRole: 'ANALYST',
+        action: 'GRANT',
+        reason: 'need analyst access',
+      }),
+    }),
+    env,
+  );
+  assert.equal(response.status, 400);
 });

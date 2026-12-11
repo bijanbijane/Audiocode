@@ -12,6 +12,7 @@ import {
   type ParsedPanelRoute,
 } from './panelRoutes';
 import { FreshnessBadge, JsonPreview, PanelCard, PanelStateBlock } from './PanelPrimitives';
+import { AdminOperationalPages } from './admin/AdminPages';
 
 function useLocale(): 'fa' | 'en' {
   const [locale, setLocale] = useState<'fa' | 'en'>(() =>
@@ -85,7 +86,7 @@ function ShellNav({
             href={item.href}
             className={
               active
-                ? 'rounded-lg bg-[var(--avp-primary)]/15 px-3 py-2 text-sm font-medium text-[var(--avp-text)]'
+                ? 'rounded-lg bg-[var(--avp-brand)]/15 px-3 py-2 text-sm font-medium text-[var(--avp-text)]'
                 : 'rounded-lg px-3 py-2 text-sm text-[var(--avp-text-secondary)] hover:bg-[var(--avp-bg)]'
             }
             aria-current={active ? 'page' : undefined}
@@ -340,133 +341,13 @@ function AccountPage({
   );
 }
 
-function AdminPage({
-  page,
-  resourceId,
-  isFa,
-  openAuth,
-}: {
+function AdminPage(props: {
   page: AdminPageId;
   resourceId: string | null;
   isFa: boolean;
   openAuth: () => void;
 }) {
-  const [refreshKey, setRefreshKey] = useState(0);
-  const path = useMemo(() => {
-    if (page === 'login') return null;
-    switch (page) {
-      case 'overview':
-        return '/api/v1/admin/overview';
-      case 'users':
-        return '/api/v1/admin/users?limit=50';
-      case 'user-detail':
-        return resourceId ? `/api/v1/admin/users/${encodeURIComponent(resourceId)}` : null;
-      case 'billing':
-        return '/api/v1/admin/billing/summary';
-      case 'analytics':
-        return '/api/v1/admin/analytics/series';
-      case 'shahab':
-        return '/api/v1/admin/shahab/health';
-      case 'infrastructure':
-        return '/api/v1/admin/infrastructure/health';
-      case 'security':
-        return '/api/v1/admin/security/events';
-      case 'access':
-        return '/api/v1/admin/access/memberships';
-      case 'audit':
-        return '/api/v1/admin/audit-events';
-      case 'support':
-        return '/api/v1/admin/support-cases';
-      case 'incidents':
-        return resourceId ? `/api/v1/admin/incidents/${encodeURIComponent(resourceId)}` : null;
-      default:
-        return null;
-    }
-  }, [page, resourceId]);
-
-  const { loading, error, data, freshness, sourceAsOf } = usePanelData<unknown>(path, refreshKey);
-
-  if (page === 'login') {
-    return (
-      <PanelCard title={isFa ? 'ورود ادمین' : 'Admin sign-in'}>
-        <p className="mb-4 text-[var(--avp-text-secondary)]">
-          {isFa
-            ? 'ادمین با همان هویت Cloudflare Worker وارد می‌شود؛ نقش از membership سمت سرور خوانده می‌شود نه از توکن دستی.'
-            : 'Admins sign in with the Cloudflare Worker identity; roles come from server-side memberships, not a manual bearer token.'}
-        </p>
-        <button type="button" className="avp-btn avp-btn-primary" onClick={openAuth}>
-          {isFa ? 'ورود' : 'Sign in'}
-        </button>
-      </PanelCard>
-    );
-  }
-
-  if (page === 'incidents' && !resourceId) {
-    return (
-      <PanelCard title={isFa ? 'حوادث' : 'Incidents'}>
-        <PanelStateBlock
-          state="empty"
-          isFa={isFa}
-          message={
-            isFa
-              ? 'شناسه حادثه را از مسیر /admin/incidents/:id باز کنید. ایجاد حادثه فقط از API مدیریتی مجاز است.'
-              : 'Open an incident via /admin/incidents/:id. Creation is API-governed only.'
-          }
-        />
-      </PanelCard>
-    );
-  }
-
-  if (error?.status === 401 || error?.code === 'UNAUTHENTICATED') {
-    return (
-      <div className="space-y-4">
-        <PanelStateBlock state="unauthenticated" isFa={isFa} />
-        <a className="avp-btn avp-btn-primary" href={adminPath('login')}>
-          {isFa ? 'صفحه ورود ادمین' : 'Admin login page'}
-        </a>
-      </div>
-    );
-  }
-  if (loading) return <PanelStateBlock state="loading" isFa={isFa} />;
-  if (error?.status === 403) {
-    return (
-      <PanelStateBlock
-        state="denied"
-        isFa={isFa}
-        message={
-          isFa
-            ? 'این حساب System Admin نیست. نقش سازمان به دسترسی سراسری تبدیل نمی‌شود.'
-            : 'This account is not a System Admin. Organization roles never imply platform administration.'
-        }
-      />
-    );
-  }
-  if (error) return <PanelStateBlock state="error" isFa={isFa} message={error.message} />;
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <FreshnessBadge freshness={freshness} sourceAsOf={sourceAsOf} isFa={isFa} />
-        <button type="button" className="avp-btn" onClick={() => setRefreshKey((n) => n + 1)}>
-          {isFa ? 'بازخوانی' : 'Refresh'}
-        </button>
-      </div>
-      <PanelCard title={page}>
-        {data ? <JsonPreview value={data} /> : <PanelStateBlock state="empty" isFa={isFa} />}
-        {page === 'users' && data && Array.isArray((data as unknown[])) ? (
-          <ul className="mt-4 space-y-2">
-            {(data as Array<{ userId: string; email: string }>).map((user) => (
-              <li key={user.userId}>
-                <a className="text-[var(--avp-primary)] underline" href={adminPath('user-detail', user.userId)}>
-                  {user.email}
-                </a>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </PanelCard>
-    </div>
-  );
+  return <AdminOperationalPages {...props} />;
 }
 
 export const PanelAppRoot: React.FC<{ route?: ParsedPanelRoute }> = ({ route: routeProp }) => {
@@ -544,7 +425,7 @@ export const PanelAppRoot: React.FC<{ route?: ParsedPanelRoute }> = ({ route: ro
               </a>
             )}
             {account?.snapshot.status === 'authenticated' ? (
-              <button type="button" className="avp-btn" onClick={() => account.logout()}>
+              <button type="button" className="avp-btn" onClick={() => void account.logout()}>
                 {isFa ? 'خروج' : 'Sign out'}
               </button>
             ) : (

@@ -37,14 +37,17 @@ test('session store rejects expired or mismatched JWT identity and clears storag
   assert.equal(storage.getItem('audiocode.platform.session.v1'), null);
 });
 
-test('session store handles malformed storage and unavailable storage safely', () => {
+test('session store handles malformed storage and memory-primary null storage safely', () => {
   const storage = new MemoryStorage();
   const store = new PlatformSessionStore(storage);
   storage.setItem('audiocode.platform.session.v1', '{invalid');
   assert.equal(store.load(), null);
   assert.equal(new PlatformSessionStore(null).load(), null);
-  assert.equal(new PlatformSessionStore(null).save({
+  // AC-05-010 / AUD-ADM-016: memory is primary — save succeeds without durable storage.
+  const memoryOnly = new PlatformSessionStore(null);
+  assert.equal(memoryOnly.save({
     userId: 'usr_1',
     accessToken: token('usr_1', 2_000_000_000),
-  }), false);
+  }), true);
+  assert.equal(memoryOnly.load()?.userId, 'usr_1');
 });

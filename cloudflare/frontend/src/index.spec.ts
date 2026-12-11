@@ -130,6 +130,8 @@ describe('Cloudflare frontend Worker routing', () => {
     expect(isKnownAppHtmlPath('/account/devices')).toBe(true);
     expect(isKnownAppHtmlPath('/admin')).toBe(true);
     expect(isKnownAppHtmlPath('/admin/users')).toBe(true);
+    expect(isKnownAppHtmlPath('/admin/not-a-real-page')).toBe(false);
+    expect(isKnownAppHtmlPath('/account/unknown-segment')).toBe(false);
     expect(isKnownAppHtmlPath('/marketing')).toBe(false);
   });
 
