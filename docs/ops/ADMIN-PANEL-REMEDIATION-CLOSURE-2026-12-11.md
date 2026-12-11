@@ -36,6 +36,12 @@ bun test src/platform/PlatformSessionStore.test.ts src/platform/PlatformAuthSess
 cd cloudflare/frontend && bun test src/index.spec.ts
 ```
 
+## Delivery status
+
+- Branch pushed: `origin/cursor/admin-panel-remediation` @ `c8e288e` (based on `30a0fe9`)
+- PR creation via integration token: **BLOCKED** (`Resource not accessible by integration`). Open manually: https://github.com/bijanbijane/Audiocode/pull/new/cursor/admin-panel-remediation
+- Staging deploy validation: **BLOCKED** until merge to `main` triggers `.github/workflows/audiocode-staging-deploy.yml`
+
 ## Staging post-merge checklist
 
 1. Apply D1 migration `0006_admin_remediation_authz` on Staging DB.
