@@ -92,6 +92,10 @@ import {
   buildSoftDeleteEngine03RenderPlan,
 } from './engine/word-deletion/SoftDeleteRenderSegments';
 import { preserveImportSourceIdentityOnAsset } from './engine/word-deletion/SoftDeleteSourceIntegrity';
+import {
+  cloneWordDeletionDecisions,
+  remigrateSoftDeleteDecisionsAfterCut,
+} from './engine/word-deletion/SoftDeleteDecisionRemigration';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -2361,6 +2365,31 @@ export default function App() {
       );
     }
 
+    const beforeSoftDeleteDecisions = cloneWordDeletionDecisions(wordDeletionDecisions);
+    const remigrated = remigrateSoftDeleteDecisionsAfterCut({
+      decisions: beforeSoftDeleteDecisions,
+      afterTokens: nextTokens,
+    });
+    const afterSoftDeleteDecisions = remigrated.changed
+      ? remigrated.decisions
+      : beforeSoftDeleteDecisions;
+    let afterSoftDeleteSnapshotDigest = wordDeletionSnapshotDigest ?? undefined;
+    if (remigrated.changed) {
+      wordDeletionServiceRef.current?.replaceDecisions(afterSoftDeleteDecisions);
+      try {
+        const snapshot = wordDeletionServiceRef.current?.createSnapshot(nextTokens);
+        if (snapshot) {
+          setWordDeletionSnapshot(snapshot);
+          setWordDeletionSnapshotId(snapshot.snapshotId);
+          setWordDeletionSnapshotDigest(snapshot.integrityDigest);
+          afterSoftDeleteSnapshotDigest = snapshot.integrityDigest;
+        }
+      } catch {
+        // Projection may still fail if service binding is stale; decisions are remigrated either way.
+      }
+      setWordDeletionDecisions([...afterSoftDeleteDecisions]);
+    }
+
     historyRef.current.commitTransaction({
       coalescingKey: '',
       type:
@@ -2375,6 +2404,10 @@ export default function App() {
       beforeRecommendations: recommendations,
       afterRecommendations: nextRecs,
       affectedRecommendationId: params.affectedRecommendationId,
+      beforeWordDeletionDecisions: beforeSoftDeleteDecisions,
+      afterWordDeletionDecisions: [...afterSoftDeleteDecisions],
+      beforeWordDeletionSnapshotDigest: wordDeletionSnapshotDigest ?? undefined,
+      afterWordDeletionSnapshotDigest: afterSoftDeleteSnapshotDigest,
     });
 
     setTracks(nextTracks);
@@ -2397,6 +2430,13 @@ export default function App() {
     setRecommendations(nextRecs);
     persistDirtyCheckpointForCurrentState(nextTracks);
     clampPlaybackAndSelectionToTracks(nextTracks);
+    if (remigrated.changed) {
+      resyncActivePlayback({
+        tracks: nextTracks,
+        tokens: nextTokens,
+        wordDeletionDecisions: afterSoftDeleteDecisions,
+      });
+    }
     setHistoryTick((v) => v + 1);
     return true;
   };
@@ -5050,6 +5090,28 @@ export default function App() {
         setWordDeletionSnapshotId(undoResult.snapshot.snapshotId);
         setWordDeletionSnapshot(undoResult.snapshot);
       }
+    } else if (tx.beforeWordDeletionDecisions) {
+      const restoredDecisions = cloneWordDeletionDecisions(
+        tx.beforeWordDeletionDecisions as WordDeletionDecision[],
+      );
+      wordDeletionServiceRef.current?.replaceDecisions(restoredDecisions);
+      setWordDeletionDecisions(restoredDecisions);
+      if (tx.beforeWordDeletionSnapshotDigest !== undefined) {
+        setWordDeletionSnapshotDigest(tx.beforeWordDeletionSnapshotDigest ?? null);
+      }
+      if (tx.beforeTokens) {
+        try {
+          const snapshot = wordDeletionServiceRef.current?.createSnapshot(tx.beforeTokens);
+          if (snapshot) {
+            setWordDeletionSnapshot(snapshot);
+            setWordDeletionSnapshotId(snapshot.snapshotId);
+            setWordDeletionSnapshotDigest(snapshot.integrityDigest);
+          }
+        } catch {
+          setWordDeletionSnapshot(null);
+          setWordDeletionSnapshotId(null);
+        }
+      }
     }
     transportRef.current?.stop();
     setIsPlaying(false);
@@ -5107,6 +5169,28 @@ export default function App() {
         setWordDeletionSnapshotDigest(redoResult.snapshot.integrityDigest);
         setWordDeletionSnapshotId(redoResult.snapshot.snapshotId);
         setWordDeletionSnapshot(redoResult.snapshot);
+      }
+    } else if (tx.afterWordDeletionDecisions) {
+      const restoredDecisions = cloneWordDeletionDecisions(
+        tx.afterWordDeletionDecisions as WordDeletionDecision[],
+      );
+      wordDeletionServiceRef.current?.replaceDecisions(restoredDecisions);
+      setWordDeletionDecisions(restoredDecisions);
+      if (tx.afterWordDeletionSnapshotDigest !== undefined) {
+        setWordDeletionSnapshotDigest(tx.afterWordDeletionSnapshotDigest ?? null);
+      }
+      if (tx.afterTokens) {
+        try {
+          const snapshot = wordDeletionServiceRef.current?.createSnapshot(tx.afterTokens);
+          if (snapshot) {
+            setWordDeletionSnapshot(snapshot);
+            setWordDeletionSnapshotId(snapshot.snapshotId);
+            setWordDeletionSnapshotDigest(snapshot.integrityDigest);
+          }
+        } catch {
+          setWordDeletionSnapshot(null);
+          setWordDeletionSnapshotId(null);
+        }
       }
     }
     transportRef.current?.stop();
@@ -5706,6 +5790,7 @@ export default function App() {
     const beforeTracksSnapshot = cloneTracks(tracks);
     const beforeTokensSnapshot = cloneTokens(tokens);
     const beforeRecsSnapshot = cloneRecommendations(recommendations);
+    const beforeSoftDeleteDecisions = cloneWordDeletionDecisions(wordDeletionDecisions);
 
     // Execute approved items in DESCENDING start timestamp order inside one undoable transaction
     let curTracks = cloneTracks(tracks);
@@ -5743,6 +5828,30 @@ export default function App() {
       return;
     }
 
+    const remigrated = remigrateSoftDeleteDecisionsAfterCut({
+      decisions: beforeSoftDeleteDecisions,
+      afterTokens: curTokens,
+    });
+    const afterSoftDeleteDecisions = remigrated.changed
+      ? remigrated.decisions
+      : beforeSoftDeleteDecisions;
+    let afterSoftDeleteSnapshotDigest = wordDeletionSnapshotDigest ?? undefined;
+    if (remigrated.changed) {
+      wordDeletionServiceRef.current?.replaceDecisions(afterSoftDeleteDecisions);
+      try {
+        const snapshot = wordDeletionServiceRef.current?.createSnapshot(curTokens);
+        if (snapshot) {
+          setWordDeletionSnapshot(snapshot);
+          setWordDeletionSnapshotId(snapshot.snapshotId);
+          setWordDeletionSnapshotDigest(snapshot.integrityDigest);
+          afterSoftDeleteSnapshotDigest = snapshot.integrityDigest;
+        }
+      } catch {
+        // Decisions remigrated even if snapshot rebuild fails.
+      }
+      setWordDeletionDecisions([...afterSoftDeleteDecisions]);
+    }
+
     historyRef.current.commitTransaction({
       coalescingKey: '',
       type: 'sync-locked-ripple-cut',
@@ -5753,6 +5862,10 @@ export default function App() {
       afterTokens: curTokens,
       beforeRecommendations: beforeRecsSnapshot,
       afterRecommendations: curRecs,
+      beforeWordDeletionDecisions: beforeSoftDeleteDecisions,
+      afterWordDeletionDecisions: [...afterSoftDeleteDecisions],
+      beforeWordDeletionSnapshotDigest: wordDeletionSnapshotDigest ?? undefined,
+      afterWordDeletionSnapshotDigest: afterSoftDeleteSnapshotDigest,
     });
 
     setTracks(curTracks);
@@ -5938,6 +6051,7 @@ export default function App() {
         pcm,
         sampleRate,
         decisions: wordDeletionDecisions,
+        tokens,
       });
     }
 

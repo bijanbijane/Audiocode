@@ -36,10 +36,20 @@ export function buildSoftDeletePlaybackTracks(params: {
     return cloneTracks(params.tracks as Track[]);
   }
 
+  const tokensProvided = params.tokens !== undefined;
   const tokenById = new Map((params.tokens ?? []).map((token) => [token.id, token]));
 
-  // Later-first on timeline coordinates keeps EDL cuts stable when multiple deletes apply.
-  const ordered = [...active].sort((a, b) => {
+  // When tokens are supplied, only live-token decisions rewrite EDL (never misuse
+  // sourceRange as timeline for orphans). Without tokens, fall back to sourceRange.
+  const actionable = tokensProvided
+    ? active.filter((decision) => tokenById.has(decision.originalTokenId))
+    : active;
+  if (actionable.length === 0) {
+    return cloneTracks(params.tracks as Track[]);
+  }
+
+  // Later-first keeps EDL cuts stable when multiple deletes apply.
+  const ordered = [...actionable].sort((a, b) => {
     const aTok = tokenById.get(a.originalTokenId);
     const bTok = tokenById.get(b.originalTokenId);
     const aStart = aTok ? getTokenTimelineRange(aTok).startFlicks : a.sourceRange.startFlicks;
@@ -70,8 +80,14 @@ export function applySoftDeleteSilenceToPcm(params: {
   readonly pcm: Float32Array;
   readonly sampleRate: number;
   readonly decisions: readonly WordDeletionDecision[];
+  /** When provided, only ACTIVE decisions whose tokens still exist are silenced. */
+  readonly tokens?: readonly PersianWordToken[];
 }): Float32Array {
-  const active = listActiveSoftDeleteDecisions(params.decisions);
+  let active = listActiveSoftDeleteDecisions(params.decisions);
+  if (params.tokens) {
+    const tokenIds = new Set(params.tokens.map((token) => token.id));
+    active = active.filter((decision) => tokenIds.has(decision.originalTokenId));
+  }
   if (active.length === 0 || params.pcm.length === 0) {
     return params.pcm;
   }

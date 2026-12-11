@@ -64,7 +64,16 @@ export function validateProjectionInputs(params: {
       throw new Error('CROSS_SOURCE');
     }
     const token = tokenById.get(decision.originalTokenId);
-    if (!token) throw new Error('UNKNOWN_TOKEN');
+    // SUPERSEDED decisions may outlive hard-cut token removal (soft-delete remigration).
+    if (!token) {
+      if (decision.state === 'SUPERSEDED') {
+        if (!isSafeFlickRange(decision.sourceRange)) {
+          throw new Error('INVALID_RANGE');
+        }
+        continue;
+      }
+      throw new Error('UNKNOWN_TOKEN');
+    }
     const tokenSource = getTokenSourceRange(token);
     const tokenTimeline = getTokenTimelineRange(token);
     if (

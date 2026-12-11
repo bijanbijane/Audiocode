@@ -207,6 +207,13 @@ export interface EditTransaction {
   beforeWordDeletionSnapshotDigest?: string;
   afterWordDeletionSnapshotDigest?: string;
   wordDeletionOperationId?: string;
+  /**
+   * Soft-delete decisions captured around hard cuts / remigration.
+   * Restored on Undo/Redo when present so orphan SUPERSEDED states reverse cleanly.
+   * Typed loosely here to avoid contracts↔word-deletion cycles; App uses WordDeletionDecision[].
+   */
+  beforeWordDeletionDecisions?: readonly object[];
+  afterWordDeletionDecisions?: readonly object[];
 }
 
 export interface EphemeralDspParams {
