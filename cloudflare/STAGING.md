@@ -43,7 +43,7 @@ failed. With `Accept-Encoding: identity`, the body was single-gzip but
 
 ### Deploy provenance
 
-- Exact `origin/main` SHA: *(filled after push)*
+- Exact `origin/main` SHA: 
 - Production Workers / Production D1 / DNS / R2: not modified
 
 ## Previous verified live Staging state — 2026-12-11 (admin remediation)
