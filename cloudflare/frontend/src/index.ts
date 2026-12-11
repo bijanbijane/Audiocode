@@ -67,7 +67,17 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/healthz') {
-      return json({ service: 'audiocode-frontend', status: 'ok' });
+      // AC-13-003 — frontend liveness must not imply backend readiness.
+      return json({
+        contractVersion: 'aud13-health-v1',
+        topology: 'cloudflare-frontend',
+        probe: 'liveness',
+        service: 'audiocode-frontend',
+        status: 'ok',
+        readinessStatus: 'HEALTHY',
+        backendReadinessClaimed: false,
+        notes: 'Frontend liveness only; backend readiness requires cloudflare-backend /healthz.',
+      });
     }
     const isOrtWasmPath = url.pathname.startsWith('/ort/') ||
       (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));

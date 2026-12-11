@@ -2924,7 +2924,13 @@ export default function App() {
     if (!asset) return null;
 
     let pcm = project.pcmSources[primaryAssetId];
+    // AC-13-006 — long-form stays windowed/lazy; full resident PCM only under short-clip ceiling.
+    const SHORT_CLIP_FULL_PCM_MAX_SAMPLES = 16_000 * 120;
     if (!pcm && brokerRef.current && asset.exactSampleCount > 0) {
+      if (asset.exactSampleCount > SHORT_CLIP_FULL_PCM_MAX_SAMPLES) {
+        // Refuse full-asset materialization; Studio windowed playback/readAssetRange remains available.
+        return null;
+      }
       const blockSize = asset.blockSizeSamples ?? Math.max(1, asset.nativeSampleRate * 4);
       pcm = await brokerRef.current.streamReadRange(
         primaryAssetId,

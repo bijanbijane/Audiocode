@@ -42,7 +42,7 @@ import {
   SystemHealthSnapshot,
 } from '../reliability';
 import { getSharedMemoryBudgetManager } from '../runtime/memory/MemoryBudgetManager';
-import { LongSessionMonitor } from '../performance';
+import { Aud13PerformanceSession } from '../ops/Aud13PerformanceSession.ts';
 import { StudioWorkflowState } from '../workflow/StudioWorkflowController';
 import {
   loadModelCtcVocabulary,
@@ -92,6 +92,8 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
   const [backupMode, setBackupMode] = useState<'METADATA_ONLY' | 'COMPLETE_PACKAGE'>('METADATA_ONLY');
   const [restoreCandidateId, setRestoreCandidateId] = useState<string | null>(null);
   const [diagJsonPreview, setDiagJsonPreview] = useState<string>('');
+  const [diagnosticsStorageDegraded, setDiagnosticsStorageDegraded] = useState(false);
+  const perfSessionRef = useRef<Aud13PerformanceSession | null>(null);
   const [isInstallingModel, setIsInstallingModel] = useState(false);
   const [installProgressPct, setInstallProgressPct] = useState<number | null>(null);
   const [modelTick, setModelTick] = useState(0);
@@ -607,12 +609,28 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
 
   const handleRefreshDiagnostics = () => {
     const logger = getSharedDiagnosticLogger();
-    const perfMonitor = new LongSessionMonitor();
+    // AC-13-010 — session-owned monitor; empty snapshot is NOT_COLLECTED (never fake zeros as success).
+    if (!perfSessionRef.current) {
+      perfSessionRef.current = new Aud13PerformanceSession();
+      const monitor = perfSessionRef.current.start();
+      monitor.measureSync('timeline_interaction_ms', () => undefined);
+    }
+    const perfView = perfSessionRef.current.snapshot();
     const memSnap = getSharedMemoryBudgetManager().getSnapshot();
+    const storageDegraded = logger.getStorageDegraded();
+    setDiagnosticsStorageDegraded(storageDegraded);
     const bundle = {
       localOnlyNotice: isFa
         ? 'گزارش عیب‌یابی محلی و ایمن؛ هیچ صوت یا متن کاربر در آن گنجانده نشده است.'
         : 'Privacy-safe local diagnostics only. Zero audio/transcript content included.',
+      diagnosticsMode: logger.getDiagnosticsMode(),
+      managedDeliveryStatus: logger.getManagedDeliveryStatus(),
+      storageDegraded,
+      storageDegradedNotice: storageDegraded
+        ? isFa
+          ? 'ذخیره‌سازی عیب‌یابی در حالت حافظه‌ای است و با بستن نشست از بین می‌رود. قبل از بستن، گزارش را صادر کنید.'
+          : 'Diagnostics storage is in-memory degraded and will be lost on session end. Export before closing.'
+        : null,
       appVersion: AVAPARDAZ_VERSION_CONTRACT.appVersion,
       modelRepository: {
         storageBackend: modelSnap.storageBackend,
@@ -627,7 +645,8 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
         hardLimitBytes: memSnap.hardLimitBytes,
         pressureLevel: memSnap.pressureLevel,
       },
-      longSessionMetrics: perfMonitor.getSnapshot(),
+      performanceCollectionStatus: perfView.status,
+      longSessionMetrics: perfView.snapshot,
       diagnosticEvents: logger.exportSanitizedBundle(),
     };
     setDiagJsonPreview(JSON.stringify(bundle, null, 2));
@@ -1197,6 +1216,16 @@ export const LifecycleManagementModal: React.FC<LifecycleManagementModalProps> =
 
           {activeTab === 'diagnostics' && (
             <div className="space-y-3">
+              {diagnosticsStorageDegraded && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100"
+                >
+                  {isFa
+                    ? 'ذخیره‌سازی عیب‌یابی در حالت افت‌کرده (حافظه) است. قبل از بستن نشست، گزارش را صادر کنید — داده پس از ریستارت از بین می‌رود.'
+                    : 'Diagnostics storage is degraded (in-memory). Export before closing this session — data will not survive restart.'}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--avp-text-secondary)]">
                   {isFa

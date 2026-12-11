@@ -107,6 +107,11 @@ import {
   AudioApiSecurityGuard,
   resolveServerBindHost,
 } from './src/security/AudioApiSecurityGuard.ts';
+import {
+  evaluateAsrAwareReadiness,
+  evaluateLiveness,
+  HEALTH_CONTRACT_VERSION,
+} from './src/ops/Aud13HealthContracts.ts';
 import { createLocalModelArtifactHttpRouter } from './src/lifecycle/LocalModelArtifactHttpRouter.ts';
 import {
   forwardPlatformApiCompatibilityRequest,
@@ -266,11 +271,16 @@ async function startServer() {
 
   // Process liveness only. Do not report local ASR readiness from this endpoint.
   app.get('/healthz', (_req, res) => {
-    res.status(200).json({
+    const live = evaluateLiveness('express-local', true);
+    res.status(live.httpStatus).json({
+      contractVersion: HEALTH_CONTRACT_VERSION,
+      probe: live.probe,
       status: 'LIVE',
+      readinessStatus: live.status,
       service: 'avapardaz-local-audio-runtime',
       localOnlyEnforced: true,
       cloudAsrEnabled: false,
+      notes: live.notes,
     });
   });
 
@@ -644,11 +654,20 @@ async function startServer() {
       ...(neuralRuntime.binaryPath ? [] : ['SHERPA_RUNTIME_BINARY_NOT_INSTALLED']),
       ...(verifiedModelCount > 0 ? [] : ['VERIFIED_LOCAL_MODEL_NOT_INSTALLED']),
     ];
+    // AC-13-003 — ASR readiness uses versioned contract: DEGRADED/NOT_READY is not HTTP 200 for ASR consumers.
+    const asrStatus = neuralRuntime.available ? 'OK' : verifiedModelCount === 0 ? 'NOT_READY' : 'DEGRADED';
+    const readiness = evaluateAsrAwareReadiness({
+      topology: 'express-local',
+      processAlive: true,
+      asrStatus,
+    });
 
-    res.status(200).json({
-      // Keep HTTP liveness at 200, but never report the ASR subsystem as healthy
-      // until an executable runtime and at least one integrity-verified local model exist.
-      status: neuralRuntime.available ? 'OK' : 'DEGRADED',
+    res.status(readiness.httpStatus).json({
+      contractVersion: readiness.contractVersion,
+      probe: readiness.probe,
+      status: asrStatus,
+      readinessStatus: readiness.status,
+      httpStatus: readiness.httpStatus,
       apiStatus: 'LIVE',
       localInferenceProvisioningStatus: neuralRuntime.available ? 'PROVISIONED' : 'NOT_PROVISIONED',
       localInferenceProvisioned: neuralRuntime.available,
@@ -668,6 +687,7 @@ async function startServer() {
       activeCheckpointId: activeCheckpoint.checkpointId,
       globalStep: activeCheckpoint.globalStep,
       releaseStatus: 'PHASE_01_LOCAL_FOUNDATION',
+      notes: readiness.notes,
     });
   });
 

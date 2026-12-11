@@ -448,19 +448,49 @@ export class StudioAsrWorkerRuntimeHost {
         message: 'DETECT_VAD requires pcm16kBuffer.',
       };
     }
-    const sampleCount =
-      typeof msg.pcm16kLength === 'number' && msg.pcm16kLength >= 0
-        ? Math.min(msg.pcm16kLength, Math.floor(msg.pcm16kBuffer.byteLength / 4))
-        : Math.floor(msg.pcm16kBuffer.byteLength / 4);
-    const pcm = new Float32Array(msg.pcm16kBuffer, 0, sampleCount);
-    const vad = await this.engine.detectVoiceActivity(pcm);
-    return {
-      requestId: msg.requestId,
-      jobId: msg.jobId,
-      ok: true,
-      command: 'DETECT_VAD',
-      vad,
-    };
+    // AC-13-015 — register VAD in activeJobAborts so cancel/dispose can stop it.
+    const abortCtrl = new AbortController();
+    this.activeJobAborts.set(msg.jobId, abortCtrl);
+    try {
+      if (abortCtrl.signal.aborted) {
+        return {
+          requestId: msg.requestId,
+          jobId: msg.jobId,
+          ok: false,
+          command: 'DETECT_VAD',
+          errorCode: 'PROCESSING_CANCELLED',
+          message: 'VAD cancelled before start.',
+        };
+      }
+      const sampleCount =
+        typeof msg.pcm16kLength === 'number' && msg.pcm16kLength >= 0
+          ? Math.min(msg.pcm16kLength, Math.floor(msg.pcm16kBuffer.byteLength / 4))
+          : Math.floor(msg.pcm16kBuffer.byteLength / 4);
+      const pcm = new Float32Array(msg.pcm16kBuffer, 0, sampleCount);
+      if (abortCtrl.signal.aborted) {
+        throw Object.assign(new Error('VAD cancelled'), { code: 'PROCESSING_CANCELLED' });
+      }
+      const vad = await this.engine.detectVoiceActivity(pcm);
+      if (abortCtrl.signal.aborted) {
+        return {
+          requestId: msg.requestId,
+          jobId: msg.jobId,
+          ok: false,
+          command: 'DETECT_VAD',
+          errorCode: 'PROCESSING_CANCELLED',
+          message: 'VAD cancelled.',
+        };
+      }
+      return {
+        requestId: msg.requestId,
+        jobId: msg.jobId,
+        ok: true,
+        command: 'DETECT_VAD',
+        vad,
+      };
+    } finally {
+      this.activeJobAborts.delete(msg.jobId);
+    }
   }
 
   private async handleTranscribeWindow(
@@ -489,11 +519,25 @@ export class StudioAsrWorkerRuntimeHost {
     const abortCtrl = new AbortController();
     this.activeJobAborts.set(msg.jobId, abortCtrl);
     try {
+      if (abortCtrl.signal.aborted) {
+        return {
+          requestId: msg.requestId,
+          jobId: msg.jobId,
+          ok: false,
+          command: 'TRANSCRIBE_WINDOW',
+          errorCode: 'PROCESSING_CANCELLED',
+          message: 'Window inference cancelled before start.',
+        };
+      }
       const sampleCount =
         typeof msg.pcm16kLength === 'number' && Number.isFinite(msg.pcm16kLength) && msg.pcm16kLength >= 0
           ? Math.min(Math.floor(msg.pcm16kLength), Math.floor(msg.pcm16kBuffer.byteLength / 4))
           : Math.floor(msg.pcm16kBuffer.byteLength / 4);
       const pcm = new Float32Array(msg.pcm16kBuffer, 0, sampleCount);
+      // AC-13-015 — AbortController is live in activeJobAborts; cancel aborts mid-flight host work.
+      if (abortCtrl.signal.aborted) {
+        throw Object.assign(new Error('Window inference cancelled'), { code: 'PROCESSING_CANCELLED' });
+      }
       const words = await this.engine.transcribeWindow(pcm);
       if (abortCtrl.signal.aborted) {
         return {
@@ -558,9 +602,14 @@ export class StudioAsrWorkerRuntimeHost {
   private async handleDispose(
     msg: StudioAsrWorkerRequestMessage,
   ): Promise<StudioAsrWorkerResponseMessage> {
+    // AC-13-015 — abort active ops, drain until quiesced, then unload.
     this.disposed = true;
     for (const ctrl of this.activeJobAborts.values()) {
       ctrl.abort();
+    }
+    const drainStarted = Date.now();
+    while (this.activeJobAborts.size > 0 && Date.now() - drainStarted < 5_000) {
+      await new Promise((r) => setTimeout(r, 5));
     }
     this.activeJobAborts.clear();
     await this.unloadCurrentModel();

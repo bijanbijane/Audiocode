@@ -5,6 +5,7 @@ import {
   FlickRange,
   Track,
 } from '../contracts/v1_2';
+import { awaitAudioContextRunning } from '../ops/Aud13PlaybackGate.ts';
 import {
   StreamingWavExportEncoder,
   WavSyncAccessTarget,
@@ -600,9 +601,7 @@ export class StudioAudioTransport {
         this.ctx = new AudioCtx();
       }
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
+    // AC-13-016 — do not fire-and-forget resume; callers must await running before PLAYING/RAF.
     return this.ctx;
   }
 
@@ -660,9 +659,10 @@ export class StudioAudioTransport {
 
     const ctx = this.ensureContext(sampleRate);
     let anchorInitialized = false;
-    this.startedAtCtxTime = ctx.currentTime + 0.03;
+    this.startedAtCtxTime = 0;
     this.startOffsetSec = startTimelineSec;
-    this.isPlaying = true;
+    // AC-13-016 — PLAYING/RAF only after AudioContext.state === 'running'.
+    this.isPlaying = false;
     const playbackSessionToken = Symbol('playback');
     this.activeSessionToken = playbackSessionToken;
 
@@ -776,12 +776,6 @@ export class StudioAudioTransport {
         });
     };
 
-    // Prime first two windows immediately
-    scheduleNextWindow();
-    if (hasAllResidentSources || !readAssetRange) {
-      scheduleNextWindow();
-    }
-
     const tick = () => {
       if (!this.isPlaying || !this.ctx || this.activeSessionToken !== playbackSessionToken) return;
       const elapsedTimelineSec = anchorInitialized
@@ -838,7 +832,24 @@ export class StudioAudioTransport {
       this.rafId = requestAnimationFrame(tick);
     };
 
-    this.rafId = requestAnimationFrame(tick);
+    void awaitAudioContextRunning(ctx).then((gate) => {
+      if (this.activeSessionToken !== playbackSessionToken) return;
+      if (!gate.mayStartRaf || ctx.state !== 'running') {
+        this.isPlaying = false;
+        this.stopRaf();
+        onError?.(new Error(gate.errorMessage ?? 'AUDIO_CONTEXT_NOT_RUNNING'));
+        onEnded?.();
+        return;
+      }
+      this.startedAtCtxTime = ctx.currentTime + 0.03;
+      this.isPlaying = true;
+      // Prime first two windows only after context is running.
+      scheduleNextWindow();
+      if (hasAllResidentSources || !readAssetRange) {
+        scheduleNextWindow();
+      }
+      this.rafId = requestAnimationFrame(tick);
+    });
   }
 
   playBuffer(
@@ -855,45 +866,58 @@ export class StudioAudioTransport {
     }
 
     const ctx = this.ensureContext(sampleRate);
-    const audioBuf = ctx.createBuffer(1, pcm.length, sampleRate);
-    audioBuf.copyToChannel(new Float32Array(pcm), 0);
-
-    const src = ctx.createBufferSource();
-    src.buffer = audioBuf;
-    src.connect(ctx.destination);
-
-    this.sourceNode = src;
-    this.activeNodes.add(src);
-    this.startedAtCtxTime = ctx.currentTime;
-    this.startOffsetSec = startTimelineSec;
-    this.isPlaying = true;
-
+    this.isPlaying = false;
+    const sessionToken = Symbol('playBuffer');
+    this.activeSessionToken = sessionToken;
     const totalSec = pcm.length / sampleRate;
 
-    src.onended = () => {
-      this.activeNodes.delete(src);
-      if (this.sourceNode === src) {
+    void awaitAudioContextRunning(ctx).then((gate) => {
+      if (this.activeSessionToken !== sessionToken) return;
+      if (!gate.mayStartRaf || ctx.state !== 'running') {
         this.isPlaying = false;
         this.stopRaf();
         onEnded?.();
-      }
-    };
-
-    src.start(0);
-
-    const tick = () => {
-      if (!this.isPlaying || !this.ctx) return;
-      const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtxTime);
-      if (elapsed >= totalSec) {
-        this.isPlaying = false;
-        this.rafId = null;
-        onTick?.(startTimelineSec + totalSec);
         return;
       }
-      onTick?.(this.startOffsetSec + elapsed);
+
+      const audioBuf = ctx.createBuffer(1, pcm.length, sampleRate);
+      audioBuf.copyToChannel(new Float32Array(pcm), 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ctx.destination);
+
+      this.sourceNode = src;
+      this.activeNodes.add(src);
+      this.startedAtCtxTime = ctx.currentTime;
+      this.startOffsetSec = startTimelineSec;
+      this.isPlaying = true;
+
+      src.onended = () => {
+        this.activeNodes.delete(src);
+        if (this.sourceNode === src) {
+          this.isPlaying = false;
+          this.stopRaf();
+          onEnded?.();
+        }
+      };
+
+      src.start(0);
+
+      const tick = () => {
+        if (!this.isPlaying || !this.ctx || this.activeSessionToken !== sessionToken) return;
+        const elapsed = Math.max(0, this.ctx.currentTime - this.startedAtCtxTime);
+        if (elapsed >= totalSec) {
+          this.isPlaying = false;
+          this.rafId = null;
+          onTick?.(startTimelineSec + totalSec);
+          return;
+        }
+        onTick?.(this.startOffsetSec + elapsed);
+        this.rafId = requestAnimationFrame(tick);
+      };
       this.rafId = requestAnimationFrame(tick);
-    };
-    this.rafId = requestAnimationFrame(tick);
+    });
   }
 
   private stopRaf(): void {

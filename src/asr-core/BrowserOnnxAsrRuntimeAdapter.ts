@@ -481,8 +481,10 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
           modelVersion: this.activeDescriptor.modelVersion,
           architecture: chunkedArch,
           modelSha256: this.activeModelSha256,
-          detectVoiceActivity: (pcm16k) => this.workerClient.detectVoiceActivity(pcm16k),
-          transcribeWindow: (pcm16k) => this.workerClient.transcribeWindow(pcm16k),
+          detectVoiceActivity: (pcm16k) =>
+            this.workerClient.detectVoiceActivity(pcm16k, jobAbort.signal),
+          transcribeWindow: (pcm16k) =>
+            this.workerClient.transcribeWindow(pcm16k, jobAbort.signal),
           estimateWorkingMemoryBytes: (count) => this.workerClient.estimateWorkingMemoryBytes(count),
         },
         this.budget,
@@ -669,8 +671,18 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
   }
 
   public async dispose(): Promise<void> {
-    for (const ctrl of this.activeJobAborts.values()) {
+    // AC-13-015 — cancel active jobs, drain aborts map, then dispose worker (no unload-before-quiesce).
+    for (const [jobId, ctrl] of this.activeJobAborts.entries()) {
       ctrl.abort();
+      try {
+        await this.workerClient.cancelJob(jobId);
+      } catch {
+        /* cancel best-effort */
+      }
+    }
+    const drainStarted = Date.now();
+    while (this.activeJobAborts.size > 0 && Date.now() - drainStarted < 5_000) {
+      await new Promise((r) => setTimeout(r, 5));
     }
     this.activeJobAborts.clear();
     this.activeJobId = null;
