@@ -1,0 +1,47 @@
+import { expect, test } from '@playwright/test';
+
+/**
+ * Regression for Staging white-screen:
+ * TypeError: (0 , fv.promisify) is not a function during main-bundle evaluation
+ * left #root empty. This smoke asserts React mounts and the original error is gone.
+ *
+ * Against Staging: PLAYWRIGHT_BASE_URL=https://audiocode-frontend-staging.bijanbijane-1.workers.dev
+ * Against local Cloudflare assets: serve dist-cloudflare and set PLAYWRIGHT_BASE_URL.
+ */
+test.describe('white-screen regression (promisify/execFile)', () => {
+  test('SPA mounts into #root without Node promisify crash', async ({ page, baseURL }) => {
+    expect(baseURL).toBeTruthy();
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(
+      () => {
+        const root = document.getElementById('root');
+        return Boolean(root && root.childElementCount > 0);
+      },
+      { timeout: 20_000 },
+    );
+
+    const childCount = await page.locator('#root').evaluate((el) => el.childElementCount);
+    expect(childCount).toBeGreaterThan(0);
+
+    const promisifyCrash = pageErrors.filter((msg) =>
+      /promisify\s*\)?\s*is not a function|promisify is not a function/i.test(msg),
+    );
+    expect(promisifyCrash, `pageerrors=${JSON.stringify(pageErrors)}`).toEqual([]);
+
+    // Known app route must also render (not blank SPA shell).
+    await page.goto('/studio', { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(
+      () => {
+        const root = document.getElementById('root');
+        return Boolean(root && root.childElementCount > 0);
+      },
+      { timeout: 20_000 },
+    );
+  });
+});

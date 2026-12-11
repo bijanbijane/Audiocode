@@ -519,17 +519,25 @@ export interface FileBackedCanonicalAudioSource {
   close(finalState?: 'COMPLETED' | 'FAILED' | 'CANCELLED'): Promise<void>;
 }
 
-const DEFAULT_CANONICAL_STAGING_ROOT = path.join(
-  os.tmpdir(),
-  'avapardaz-native-asr-canonical',
-);
+/**
+ * Lazy Node-only staging root. Never call os.tmpdir() at module top level —
+ * Vite's browser stub for node:os has no tmpdir and whitescreens the SPA.
+ */
+function getDefaultCanonicalStagingRoot(): string {
+  if (typeof os.tmpdir !== 'function') {
+    throw new Error(
+      'NATIVE_ASR_STAGING_UNAVAILABLE: os.tmpdir is unavailable in this runtime',
+    );
+  }
+  return path.join(os.tmpdir(), 'avapardaz-native-asr-canonical');
+}
 
 /**
  * Cleans up any orphaned canonical ingestion directories or `.wav`/`.part` files left behind
  * by an unexpected process crash or restart (Section 8 requirement #11).
  */
 export function cleanupOrphanedCanonicalIngestionFiles(
-  stagingRoot = DEFAULT_CANONICAL_STAGING_ROOT,
+  stagingRoot = getDefaultCanonicalStagingRoot(),
   activeJobIds: ReadonlySet<string> = new Set(),
 ): { readonly cleanedCount: number; readonly failureCount: number } {
   if (!fs.existsSync(stagingRoot)) return { cleanedCount: 0, failureCount: 0 };
@@ -642,7 +650,7 @@ export async function createStreamingCanonicalAudioSource(params: {
   readonly onLifecycleState?: (state: NativeAsrIngestionLifecycleState) => void;
 }): Promise<FileBackedCanonicalAudioSource> {
   const memoryTracker = params.memoryTracker ?? new NativeIngestionMemoryTracker();
-  const stagingRoot = path.resolve(params.stagingRootDir ?? DEFAULT_CANONICAL_STAGING_ROOT);
+  const stagingRoot = path.resolve(params.stagingRootDir ?? getDefaultCanonicalStagingRoot());
   const jobId = `canon_${crypto.randomBytes(16).toString('hex')}`;
   const ownerId = params.ownerId?.trim() || 'local-default';
 

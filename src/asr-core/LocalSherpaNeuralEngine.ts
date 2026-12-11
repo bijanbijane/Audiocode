@@ -215,29 +215,54 @@ interface PersistentSherpaPythonWorkerSession {
   readonly pid: number | undefined;
 }
 
-const AVAPARDAZ_HOME = process.env.AVAPARDAZ_HOME?.trim() || path.join(os.homedir(), 'AvaPardaz');
-const DEFAULT_MODEL_SEARCH_DIRS = [
-  process.env.AVAPARDAZ_MODELS_DIR,
-  path.join(os.homedir(), '.avapardaz', 'models'),
-  path.join(AVAPARDAZ_HOME, 'models'),
-  path.resolve(process.cwd(), 'models'),
-  '/tmp/avp-p02-bench/models/extracted',
-].filter((d): d is string => Boolean(d && d.trim().length > 0));
+/**
+ * Lazy Node-only path defaults. Never call os.homedir()/tmpdir() at module scope —
+ * Vite's browser stubs for node:os crash and whitescreen the SPA before React mounts.
+ */
+function getAvapardazHome(): string {
+  const fromEnv = process.env.AVAPARDAZ_HOME?.trim();
+  if (fromEnv) return fromEnv;
+  if (typeof os.homedir !== 'function') {
+    throw new Error('NATIVE_ASR_HOME_UNAVAILABLE: os.homedir is unavailable in this runtime');
+  }
+  return path.join(os.homedir(), 'AvaPardaz');
+}
 
-const DEFAULT_BINARY_CANDIDATES = [
-  process.env.AVAPARDAZ_SHERPA_BIN,
-  // Per-user isolated Python wheel installation (macOS Apple Silicon / Linux / Windows).
-  path.join(os.homedir(), '.avapardaz', 'runtime', 'sherpa-venv', 'bin', process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline'),
-  path.join(os.homedir(), '.avapardaz', 'runtime', 'targets', `${process.platform}-${process.arch}`, 'bin', process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline'),
-  path.join(AVAPARDAZ_HOME, 'runtime', 'targets', `${process.platform}-${process.arch}`, 'bin', process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline'),
-  path.join(AVAPARDAZ_HOME, 'runtime', 'sherpa-venv', 'bin', process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline'),
-  path.join(os.homedir(), '.avapardaz', 'runtime', 'sherpa-venv', 'Scripts', 'sherpa-onnx-offline.exe'),
-  path.join(os.homedir(), '.avapardaz', 'runtime', 'bin', 'sherpa-onnx-offline'),
-  path.join(AVAPARDAZ_HOME, 'runtime', 'bin', process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline'),
-  '/opt/homebrew/bin/sherpa-onnx-offline',
-  '/usr/local/bin/sherpa-onnx-offline',
-  '/tmp/avp-p02-bench/runtime/sherpa-onnx-v2.0.2-linux-x64-shared-no-tts/bin/sherpa-onnx-offline',
-].filter((p): p is string => Boolean(p && p.trim().length > 0));
+function getDefaultModelSearchDirs(): string[] {
+  const home = typeof os.homedir === 'function' ? os.homedir() : null;
+  const avapardazHome = process.env.AVAPARDAZ_HOME?.trim() || (home ? path.join(home, 'AvaPardaz') : null);
+  return [
+    process.env.AVAPARDAZ_MODELS_DIR,
+    home ? path.join(home, '.avapardaz', 'models') : null,
+    avapardazHome ? path.join(avapardazHome, 'models') : null,
+    typeof process.cwd === 'function' ? path.resolve(process.cwd(), 'models') : null,
+    '/tmp/avp-p02-bench/models/extracted',
+  ].filter((d): d is string => Boolean(d && d.trim().length > 0));
+}
+
+function getDefaultBinaryCandidates(): string[] {
+  const home = typeof os.homedir === 'function' ? os.homedir() : null;
+  const avapardazHome = process.env.AVAPARDAZ_HOME?.trim() || (home ? path.join(home, 'AvaPardaz') : null);
+  const exe = process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline';
+  return [
+    process.env.AVAPARDAZ_SHERPA_BIN,
+    // Per-user isolated Python wheel installation (macOS Apple Silicon / Linux / Windows).
+    home ? path.join(home, '.avapardaz', 'runtime', 'sherpa-venv', 'bin', exe) : null,
+    home
+      ? path.join(home, '.avapardaz', 'runtime', 'targets', `${process.platform}-${process.arch}`, 'bin', exe)
+      : null,
+    avapardazHome
+      ? path.join(avapardazHome, 'runtime', 'targets', `${process.platform}-${process.arch}`, 'bin', exe)
+      : null,
+    avapardazHome ? path.join(avapardazHome, 'runtime', 'sherpa-venv', 'bin', exe) : null,
+    home ? path.join(home, '.avapardaz', 'runtime', 'sherpa-venv', 'Scripts', 'sherpa-onnx-offline.exe') : null,
+    home ? path.join(home, '.avapardaz', 'runtime', 'bin', 'sherpa-onnx-offline') : null,
+    avapardazHome ? path.join(avapardazHome, 'runtime', 'bin', exe) : null,
+    '/opt/homebrew/bin/sherpa-onnx-offline',
+    '/usr/local/bin/sherpa-onnx-offline',
+    '/tmp/avp-p02-bench/runtime/sherpa-onnx-v2.0.2-linux-x64-shared-no-tts/bin/sherpa-onnx-offline',
+  ].filter((p): p is string => Boolean(p && p.trim().length > 0));
+}
 
 export const SHENAVA_RIZEH_RUNTIME_RELEASE = {
   runtimeVersion: 'v2.0.2',
@@ -503,7 +528,7 @@ function detectSherpaBinary(): { binaryPath: string | null; libDir: string | nul
     .map((directory) => path.join(directory, executableName));
   const candidates = [
     dynamicConfiguredBinary,
-    ...DEFAULT_BINARY_CANDIDATES,
+    ...getDefaultBinaryCandidates(),
     ...pathCandidates,
   ].filter(
     (p): p is string => Boolean(p && p.trim().length > 0),
@@ -859,9 +884,24 @@ function resolvePersistentSherpaPythonWorker(model: InstalledLocalNeuralModel): 
   const pythonCandidates = configuredPython
     ? [configuredPython]
     : [
-        path.join(os.homedir(), '.avapardaz', 'runtime', 'sherpa-venv', process.platform === 'win32' ? 'Scripts' : 'bin', pythonName),
-        path.join(AVAPARDAZ_HOME, 'runtime', 'sherpa-venv', process.platform === 'win32' ? 'Scripts' : 'bin', pythonName),
-      ];
+        typeof os.homedir === 'function'
+          ? path.join(
+              os.homedir(),
+              '.avapardaz',
+              'runtime',
+              'sherpa-venv',
+              process.platform === 'win32' ? 'Scripts' : 'bin',
+              pythonName,
+            )
+          : null,
+        path.join(
+          getAvapardazHome(),
+          'runtime',
+          'sherpa-venv',
+          process.platform === 'win32' ? 'Scripts' : 'bin',
+          pythonName,
+        ),
+      ].filter((p): p is string => Boolean(p));
   const pythonPath = pythonCandidates.find((candidate) => {
     try { return fs.statSync(candidate).isFile(); } catch { return false; }
   });
@@ -1075,7 +1115,7 @@ export class LocalSherpaNeuralEngine {
     readonly cpuThreads?: number;
     readonly canonicalStagingDir?: string;
   }) {
-    this.modelSearchDirs = options?.modelSearchDirs ?? DEFAULT_MODEL_SEARCH_DIRS;
+    this.modelSearchDirs = options?.modelSearchDirs ?? getDefaultModelSearchDirs();
     const cpuCount = os.cpus()?.length || 4;
     this.defaultCpuThreads = Math.max(1, Math.min(8, options?.cpuThreads ?? Math.min(4, cpuCount)));
     try {

@@ -24,8 +24,6 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-const execFileAsync = promisify(execFile);
-
 /**
  * Exact HTTPS hosts used by GitHub Releases and the official Hugging Face Hub/Xet
  * download path. Keep this explicit; do not use wildcard suffix matching.
@@ -83,6 +81,31 @@ export class ModelSupplyChainError extends Error {
     this.name = 'ModelSupplyChainError';
     this.code = code;
   }
+}
+
+/**
+ * Lazy-bind Node child_process helpers. Never call promisify(execFile) at module
+ * top level — Vite's browser stubs for node:util/node:child_process are empty
+ * objects, and an import-time promisify() throws and whitescreens the SPA.
+ */
+type ExecFileAsync = (
+  file: string,
+  args: readonly string[],
+  options: { readonly timeout: number; readonly maxBuffer: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+let execFileAsyncCached: ExecFileAsync | null = null;
+
+function getExecFileAsync(): ExecFileAsync {
+  if (execFileAsyncCached) return execFileAsyncCached;
+  if (typeof promisify !== 'function' || typeof execFile !== 'function') {
+    throw new ModelSupplyChainError(
+      'SAFE_TAR_EXTRACTOR_UNAVAILABLE',
+      'Node child_process/util APIs are unavailable in this runtime; refusing unsafe tar fallback.',
+    );
+  }
+  execFileAsyncCached = promisify(execFile) as ExecFileAsync;
+  return execFileAsyncCached;
 }
 
 export interface DnsLookupEntry {
@@ -904,7 +927,7 @@ export async function extractTarBz2Safe(
   const stageRoot = fs.mkdtempSync(path.join(destDir, '.avp-tar-stage-'));
 
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await getExecFileAsync()(
       pythonBin,
       [
         '-c',
