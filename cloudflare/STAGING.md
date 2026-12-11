@@ -23,7 +23,26 @@ dated snapshots below are historical unless explicitly superseded.
 - Super Admin bootstrap: Worker secret/var `SYSTEM_ADMIN_BOOTSTRAP_EMAILS`
 - Production Workers / Production D1: not modified by panel Staging deploys
 
-## Latest verified live Staging state — 2026-12-11
+## Latest verified live Staging state — 2026-12-11 (panels)
+
+### Deploy provenance
+
+- Exact `origin/main` SHA: `c978fa3286f2265f62f25c3d4d49cb5a50e11f2e`
+- Build ID: `avp-20261211T132024Z-web` (`gitRef` from release manifest)
+- GitHub Actions run (push to `main` / merge PR #18): `48790910092` — success
+- Frontend release-manifest `gitSha`: `c978fa3286f2265f62f25c3d4d49cb5a50e11f2e`
+- D1 `audiocode-staging-db` migrations include `0005_panels_admin_account`
+- Production Workers / Production D1 / DNS / R2: not modified
+
+### Runtime verification (2026-12-11 panels)
+
+- FE `/healthz` 200; BE `/healthz` `database=connected`
+- FE `/account`, `/account/devices`, `/admin` return SPA HTML 200
+- Unauthenticated `/api/v1/account/overview` and `/api/v1/admin/overview` → 401
+- FE `/platform-api/api/v1/account/overview` → 401 via service binding
+- Automation: `.github/workflows/audiocode-staging-deploy.yml` triggers on `push` to `main`
+
+## Previous verified live Staging state — 2026-12-11
 
 ### Deploy provenance
 
