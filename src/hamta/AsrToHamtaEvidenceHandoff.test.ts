@@ -200,7 +200,7 @@ test('AC-02-002/003: applyHamtaToAsrTokens passes verified evidence into workflo
     audioSha256: 'x',
     sampleRateHz: 16000,
     shahabTokens: tokens,
-    transcriptRevisionId: 'r1',
+    transcriptRevisionId: 'tr_raw_r1',
     ctcEvidence: evidence,
     workflow: {
       async alignTrackWithHamta(params) {
@@ -216,12 +216,16 @@ test('AC-02-002/003: applyHamtaToAsrTokens passes verified evidence into workflo
             alignmentStatus: 'ALIGNED',
             alignmentProvenance: 'HAMTA_CTC_VITERBI_LOGPROBS',
           })),
-          result: null,
+          result: {
+            effectiveGranularity: 'WORD_LEVEL',
+          } as never,
         };
       },
     },
   });
 
   assert.equal(sawEvidence, true);
-  assert.equal(out[0]?.timingValid, true);
+  assert.equal(out.hamta.ok, true);
+  assert.equal(out.hamta.status, 'COMPLETED');
+  assert.equal(out.tokens[0]?.timingValid, true);
 });

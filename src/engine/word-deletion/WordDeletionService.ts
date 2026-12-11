@@ -27,6 +27,7 @@ export type WordDeletionOperationResult =
 export class WordDeletionService {
   private decisions: readonly WordDeletionDecision[];
   private timelineRevision: number;
+  private transcriptRevision: string;
   private deletionDecisionRevision: number;
   private restorationHistoryRevision: number;
   private qualityAssessmentRevision: number;
@@ -38,6 +39,7 @@ export class WordDeletionService {
   ) {
     this.decisions = Object.freeze([...(options.initialDecisions ?? [])]);
     this.timelineRevision = options.timelineRevision;
+    this.transcriptRevision = options.transcriptRevision;
     this.deletionDecisionRevision = options.initialDecisions?.reduce(
       (max, decision) => Math.max(max, decision.decisionRevision),
       0,
@@ -54,6 +56,40 @@ export class WordDeletionService {
 
   public getRevision(): number {
     return this.timelineRevision;
+  }
+
+  /** AC-15-020 — bound transcript revision (TranscriptVersionRecord.versionId). */
+  public getTranscriptRevision(): string {
+    return this.transcriptRevision;
+  }
+
+  /**
+   * AC-15-020 — when ASR/edit advances transcript revision, stale decisions must not
+   * silently apply to ordinal-similar but text-different tokens. Callers may migrate
+   * with confirmation by passing migrateConfirmed=true.
+   */
+  public bindTranscriptRevision(params: {
+    readonly transcriptRevision: string;
+    readonly migrateConfirmed?: boolean;
+  }): { readonly ok: true; readonly staleCleared: boolean } | { readonly ok: false; readonly code: 'STALE_TRANSCRIPT_REVISION' } {
+    const next = params.transcriptRevision.trim();
+    if (!next) {
+      return { ok: false, code: 'STALE_TRANSCRIPT_REVISION' };
+    }
+    if (next === this.transcriptRevision) {
+      return { ok: true, staleCleared: false };
+    }
+    if (this.decisions.length > 0 && !params.migrateConfirmed) {
+      return { ok: false, code: 'STALE_TRANSCRIPT_REVISION' };
+    }
+    this.transcriptRevision = next;
+    if (!params.migrateConfirmed) {
+      this.decisions = Object.freeze([]);
+      this.undoStack.length = 0;
+      this.redoStack.length = 0;
+      return { ok: true, staleCleared: true };
+    }
+    return { ok: true, staleCleared: false };
   }
 
   public replaceDecisions(
@@ -139,7 +175,7 @@ export class WordDeletionService {
             projectId: this.options.projectId,
             sourceAssetId: this.options.sourceAssetId,
             tokenId,
-            transcriptRevision: this.options.transcriptRevision,
+            transcriptRevision: this.transcriptRevision,
             decisionRevision: this.deletionDecisionRevision,
           }),
           projectId: this.options.projectId,
@@ -151,7 +187,7 @@ export class WordDeletionService {
           state: 'ACTIVE',
           createdAtMs: now,
           decisionRevision: this.deletionDecisionRevision,
-          transcriptRevision: this.options.transcriptRevision,
+          transcriptRevision: this.transcriptRevision,
           sourceRange: Object.freeze({ ...token.range }),
           quality: Object.freeze({
             grade: 'UNASSESSED',
@@ -244,7 +280,7 @@ export class WordDeletionService {
       projectId: this.options.projectId,
       sourceAssetId: this.options.sourceAssetId,
       sourceAudioHash: this.options.sourceAudioHash,
-      transcriptRevision: this.options.transcriptRevision,
+      transcriptRevision: this.transcriptRevision,
       timelineRevision: this.timelineRevision,
     });
   }
@@ -258,7 +294,7 @@ export class WordDeletionService {
       projectId: this.options.projectId,
       sourceAssetId: this.options.sourceAssetId,
       sourceAudioHash: this.options.sourceAudioHash,
-      transcriptRevision: this.options.transcriptRevision,
+      transcriptRevision: this.transcriptRevision,
       timelineRevision: this.timelineRevision,
       deletionDecisionRevision: this.deletionDecisionRevision,
       restorationHistoryRevision: this.restorationHistoryRevision,
@@ -273,7 +309,7 @@ export class WordDeletionService {
   public validateSnapshot(snapshot: unknown): boolean {
     return validateWordDeletionSnapshot(snapshot, {
       sourceAudioHash: this.options.sourceAudioHash,
-      transcriptRevision: this.options.transcriptRevision,
+      transcriptRevision: this.transcriptRevision,
       timelineRevision: this.timelineRevision,
     });
   }

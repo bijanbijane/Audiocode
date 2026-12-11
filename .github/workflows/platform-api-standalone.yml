@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'backend/package.json'
+      - 'backend/package-lock.json'
       - 'backend/tsconfig.json'
       - 'backend/src/**'
       - 'backend/db/**'
@@ -24,6 +25,7 @@ on:
     branches: [main]
     paths:
       - 'backend/package.json'
+      - 'backend/package-lock.json'
       - 'backend/tsconfig.json'
       - 'backend/src/**'
       - 'backend/db/**'
@@ -34,31 +36,36 @@ on:
       - 'cloudflare/migrations/**'
       - 'src/platform/PlatformApiClient.ts'
       - 'src/platform/PlatformApiClient.test.ts'
+      - 'src/platform/PlatformSessionStore.ts'
+      - 'src/platform/PlatformSessionStore.test.ts'
+      - 'src/platform/PlatformAccountMenu.tsx'
+      - 'src/App.tsx'
       - '.github/workflows/platform-api-standalone.yml'
 
 permissions:
   contents: read
 
+concurrency:
+  group: platform-api-standalone-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   platform-api:
     name: Install, typecheck, test and build Platform API
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
-      - name: Generate isolated npm lockfile
+      - name: Install exact dependency graph from committed lockfile (AC-12-007)
         run: |
           mkdir -p ci-logs
           set -o pipefail
-          npm install --prefix backend --package-lock-only --ignore-scripts --no-audit --no-fund 2>&1 | tee ci-logs/lock-generation.log
-
-      - name: Install exact dependency graph
-        run: |
-          set -o pipefail
-          npm ci --prefix backend --ignore-scripts --no-audit --no-fund 2>&1 | tee ci-logs/npm-ci.log
+          test -f backend/package-lock.json
+          npm ci --prefix backend --ignore-scripts --no-audit --no-fund --workspaces=false 2>&1 | tee ci-logs/npm-ci.log
 
       - name: TypeScript check
         run: |
@@ -80,20 +87,32 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: platform-api-lock-and-diagnostics
+          name: platform-api-lock-and-diagnostics-${{ github.sha }}
           path: |
             backend/package-lock.json
             ci-logs/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 14
 
   platform-client-contract:
     name: Test browser-safe Platform API client contract
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Run PlatformApiClient privacy and routing tests
-        run: npx --yes tsx@4.21.0 --test src/platform/PlatformApiClient.test.ts src/platform/PlatformSessionStore.test.ts
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          npx --yes tsx@4.21.0 --test src/platform/PlatformApiClient.test.ts src/platform/PlatformSessionStore.test.ts 2>&1 | tee ci-logs/platform-client.log
+      - name: Upload client-contract diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: platform-client-contract-logs-${{ github.sha }}
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14

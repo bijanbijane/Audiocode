@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "path": "B",
+  "updatedAtIso": "2026-12-11T08:00:00Z",
+  "wordLevelPersianAlignmentStatus": "NOT_MEASURED",
+  "alignmentReadyClaim": false,
+  "approvedGoldCorpusPresent": false,
+  "syntheticTestsAreAccuracyProof": false,
+  "productFlags": {
+    "persianWordLevelAlignmentAccuracyVerified": false,
+    "marketingMayClaimAccurateWordTiming": false
+  },
+  "notes": "AC-12-003 Path B: release/claims for word-level Persian alignment remain BLOCKED until a licensed human-reviewed gold corpus and measurable Path A metrics exist. Synthetic PCM/CTC tests are contract/algorithm only."
+}

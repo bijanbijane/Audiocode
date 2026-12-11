@@ -197,7 +197,9 @@ test('HamtaAlignmentEngine: edge cases (empty audio, silence, abbreviations, NaN
   assert.ok(prep.abbreviationCount >= 2);
   assert.ok(prep.numericRiskCount >= 1);
 
-  // Chunked long CTC (>1500 frames) + NaN sanitization + repeated words (`سلام سلام`)
+  // Single-window long CTC (>1500 frames) with only 2 words — does NOT exercise the
+  // multi-window word-partition branch (ctcInputs.length <= 4). Multi-window unequal
+  // density coverage lives in Aud15HamtaIntegrity.test.ts (AC-15-015).
   const vocab = new Map<string, number>([['س', 1], ['ل', 2], ['ا', 3], ['م', 4]]);
   const totalFrames = 1600;
   const frames: Float32Array[] = [];

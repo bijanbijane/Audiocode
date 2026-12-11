@@ -14,6 +14,10 @@ export interface CompanionSourceIdentity {
   readonly fileSizeBytes?: number;
   readonly fileModifiedMs?: number;
   readonly audioSha256?: string;
+  /** AC-15-006 — caller project library id (proj_*), never drop on job result. */
+  readonly projectId?: string;
+  readonly assetId?: string;
+  readonly correlationId?: string;
 }
 
 export interface CompanionJobRecord {

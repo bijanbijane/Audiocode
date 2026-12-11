@@ -11,10 +11,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: avapardaz-quality-gates-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   level1-static-and-build:
     name: Level 1 — Lint, Typecheck & Production Build
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -23,7 +28,10 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
       - name: Install dependencies from frozen bun.lock
-        run: bun install --frozen-lockfile
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          bun install --frozen-lockfile 2>&1 | tee ci-logs/bun-install.log
       - name: Run SHAHAB model identity, registry, Companion readiness and timestamp regressions
         run: bun run tsx --test src/asr-core/__tests__/shahabWordTiming.test.ts src/shahab/ShahabEngineRegistry.test.ts src/asr-core/NativeCompanionAsrRuntimeAdapter.test.ts
       - name: Run FastConformer ONNX tensor contract regressions
@@ -44,16 +52,17 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run real Studio browser E2E
         run: npx playwright test
-      - name: Upload Playwright traces and reports on failure
-        if: failure()
+      - name: Upload Playwright traces and Level-1 diagnostics (AC-12-001)
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: playwright-e2e-failure-artifacts
+          name: avp-level1-diagnostics-${{ github.sha }}
           path: |
+            ci-logs/
             test-results/playwright-artifacts/
             test-results/playwright-report/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 14
       - name: Verify self-hosted ORT WASM assets exist
         run: |
           # Vite serves development assets directly from node_modules and copies

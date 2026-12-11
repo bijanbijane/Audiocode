@@ -1958,7 +1958,8 @@ export class LocalSherpaNeuralEngine {
       await canonicalSource.close(finalIngestionState).catch(() => {});
     }
 
-    // Reconcile overlap boundaries using existing overlap deduplicator
+    // Reconcile overlap boundaries once; product segments use the reconciled structure
+    // so overlapping chunk windows cannot re-enter the canonical transcript.
     const pseudoCoreSegments = segments.map((s) => ({
       segmentId: s.id,
       segmentIndex: s.index,
@@ -1970,7 +1971,14 @@ export class LocalSherpaNeuralEngine {
       languageConfidence: null,
       rawModelOutput: s.text,
       normalizedByProfile: s.normalizedByProfile,
-      words: [],
+      words: s.words.map((w) => ({
+        word: w.word,
+        startSec: w.startSec,
+        endSec: w.endSec,
+        startSample: Math.round(w.startSec * sampleRate),
+        endSample: Math.round(w.endSec * sampleRate),
+        language: s.language,
+      })),
       timestampGranularity: s.timestampGranularity,
       confidenceStatus: 'UNAVAILABLE_UNCALIBRATED' as const,
       calibratedConfidence: null,
@@ -1981,10 +1989,32 @@ export class LocalSherpaNeuralEngine {
       failureReason: null,
     }));
 
-    const { stitchedRawText } = stitchSegmentsWithOverlapDeduplication(pseudoCoreSegments);
+    const { stitchedRawText, stitchedSegments } = stitchSegmentsWithOverlapDeduplication(pseudoCoreSegments);
+    const productSegments: LocalNeuralSegment[] = stitchedSegments
+      .filter((s) => s.status === 'OK')
+      .map((s, idx) => {
+        const text = s.rawModelOutput;
+        const wordTimings = (s.words ?? []).map((w) => ({
+          word: w.word,
+          startSec: w.startSec,
+          endSec: w.endSec,
+        }));
+        return {
+          id: s.segmentId || `seg_${idx}`,
+          index: idx,
+          startSec: s.startSec,
+          endSec: s.endSec,
+          text,
+          normalizedByProfile: buildAllNormalizationProfiles(text),
+          language: s.language,
+          timestampGranularity: wordTimings.length > 0 ? ('WORD' as const) : ('SEGMENT' as const),
+          words: wordTimings,
+        };
+      });
     const dominantLanguage = detectTextLanguageTag(stitchedRawText).language;
     const processingTimeMs = Number((performance.now() - t0).toFixed(2));
     const realTimeFactor = durationSec > 0 ? Number(((processingTimeMs / 1000) / durationSec).toFixed(4)) : 0;
+    const productHasWordTimestamps = productSegments.some((s) => s.words.length > 0);
 
     return {
       modelId: model.modelId,
@@ -1997,8 +2027,8 @@ export class LocalSherpaNeuralEngine {
       dominantLanguage,
       rawText: stitchedRawText,
       normalizedByProfile: buildAllNormalizationProfiles(stitchedRawText),
-      timestampGranularity: hasAnyWordTimestamps ? 'WORD' : 'SEGMENT',
-      segments,
+      timestampGranularity: productHasWordTimestamps || hasAnyWordTimestamps ? 'WORD' : 'SEGMENT',
+      segments: productSegments,
       sampleRateHz: canonicalSource.sourceSampleRateHz,
       channelCount: canonicalSource.sourceChannels,
       audioSha256,

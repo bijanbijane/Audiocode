@@ -34,7 +34,7 @@ import {
 import { sanitizeExportFilename } from '../security/LocalPrivacyPolicy';
 import { flicksToSeconds } from '../engine/timebase';
 import {
-  createMacrotaskHamtaAlignmentWorkerPort,
+  createCooperativeChunkedHamtaAlignmentWorkerPort,
   scheduleHamtaAlignmentJob,
 } from '../hamta/HamtaAlignmentWorkerBoundary';
 import {
@@ -135,13 +135,25 @@ export interface TranscriptSegmentRecord {
   readonly alignmentConfidence: number | null;
 }
 
+export type TranscriptVersionKind =
+  | 'RAW_ASR_IMMUTABLE'
+  | 'USER_CORRECTED'
+  | 'LEGACY_BASELINE_UNAVAILABLE';
+
 export interface TranscriptVersionRecord {
   readonly versionId: string;
   readonly versionNumber: number;
-  readonly kind: 'RAW_ASR_IMMUTABLE' | 'USER_CORRECTED';
+  readonly kind: TranscriptVersionKind;
   readonly createdAtMs: number;
   readonly changeSummary: string;
   readonly segments: readonly TranscriptSegmentRecord[];
+}
+
+export interface PersistedTranscriptLineage {
+  readonly rawTranscriptVersion: TranscriptVersionRecord | null;
+  readonly transcriptVersions: readonly TranscriptVersionRecord[];
+  readonly activeTranscriptVersionId: string | null;
+  readonly baselineAvailability: 'RESTORED' | 'LEGACY_BASELINE_UNAVAILABLE' | 'EMPTY';
 }
 
 export interface LocalRecentProjectSummary {
@@ -483,7 +495,8 @@ export class StudioWorkflowController {
   private readonly renderEngine: AudioRenderEngine;
   private readonly projectStore: LocalProjectIndexStore | null;
   private readonly hamtaEngine: HamtaAlignmentEngine;
-  private readonly hamtaWorkerPort = createMacrotaskHamtaAlignmentWorkerPort();
+  // AC-15-014 — cooperative chunked yields (honest: not off-main-thread).
+  private readonly hamtaWorkerPort = createCooperativeChunkedHamtaAlignmentWorkerPort();
   private readonly listeners = new Set<(next: StudioWorkflowState) => void>();
 
   private activeEventAbort: AbortController | null = null;
@@ -636,6 +649,12 @@ export class StudioWorkflowController {
     readonly projectName: string;
     readonly sourceAudio: SourceAudioMetadataSummary | null;
     readonly initialSegments?: readonly TranscriptSegmentRecord[];
+    /**
+     * Restored transcript version graph from Project Library.
+     * When absent and only working `initialSegments` are supplied, baseline is marked
+     * LEGACY_BASELINE_UNAVAILABLE — never fabricated as RAW_ASR_IMMUTABLE.
+     */
+    readonly transcriptLineage?: PersistedTranscriptLineage | null;
     readonly nowMs?: number;
   }): void {
     this.cancelAllInFlightOperations();
@@ -646,17 +665,53 @@ export class StudioWorkflowController {
         ? Math.trunc(params.nowMs)
         : Date.now();
 
-    const rawVersion: TranscriptVersionRecord | null =
-      params.initialSegments && params.initialSegments.length > 0
+    let rawVersion: TranscriptVersionRecord | null = null;
+    let transcriptVersions: readonly TranscriptVersionRecord[] = [];
+    let activeTranscriptVersionId: string | null = null;
+
+    const lineage = params.transcriptLineage ?? null;
+    if (lineage && lineage.baselineAvailability === 'RESTORED') {
+      rawVersion = lineage.rawTranscriptVersion
         ? Object.freeze({
-            versionId: `tr_raw_${deterministicHexHash(`${params.projectId}:${nowMs}`)}`,
-            versionNumber: 0,
-            kind: 'RAW_ASR_IMMUTABLE' as const,
-            createdAtMs: nowMs,
-            changeSummary: 'نسخه خام اولیه (غیرقابل بازنویسی)',
-            segments: Object.freeze(params.initialSegments.map((s) => Object.freeze({ ...s }))),
+            ...lineage.rawTranscriptVersion,
+            segments: Object.freeze(
+              lineage.rawTranscriptVersion.segments.map((s) => Object.freeze({ ...s })),
+            ),
           })
         : null;
+      transcriptVersions = Object.freeze(
+        lineage.transcriptVersions.map((v) =>
+          Object.freeze({
+            ...v,
+            segments: Object.freeze(v.segments.map((s) => Object.freeze({ ...s }))),
+          }),
+        ),
+      );
+      activeTranscriptVersionId = lineage.activeTranscriptVersionId;
+    } else if (lineage && lineage.baselineAvailability === 'EMPTY') {
+      rawVersion = null;
+      transcriptVersions = [];
+      activeTranscriptVersionId = null;
+    } else if (
+      (lineage && lineage.baselineAvailability === 'LEGACY_BASELINE_UNAVAILABLE') ||
+      (params.initialSegments && params.initialSegments.length > 0 && !lineage)
+    ) {
+      // Working snapshot without a verified raw ASR baseline — never label as RAW_ASR_IMMUTABLE.
+      const frozenSegments = Object.freeze(
+        (params.initialSegments ?? []).map((s) => Object.freeze({ ...s })),
+      );
+      const legacyVersion: TranscriptVersionRecord = Object.freeze({
+        versionId: `tr_legacy_${deterministicHexHash(`${params.projectId}:${nowMs}`)}`,
+        versionNumber: 0,
+        kind: 'LEGACY_BASELINE_UNAVAILABLE' as const,
+        createdAtMs: nowMs,
+        changeSummary: 'پایه ASR خام در دسترس نیست (پروژه قدیمی بدون تاریخچه نسخه)',
+        segments: frozenSegments,
+      });
+      rawVersion = legacyVersion;
+      transcriptVersions = [legacyVersion];
+      activeTranscriptVersionId = legacyVersion.versionId;
+    }
 
     let persistenceState: ProjectPersistenceState = 'IN_MEMORY_ONLY';
     let persistenceNote = 'پروژه در حافظه محلی باز است.';
@@ -694,8 +749,8 @@ export class StudioWorkflowController {
       persistenceNote,
       sourceAudio: params.sourceAudio,
       rawTranscriptVersion: rawVersion,
-      transcriptVersions: rawVersion ? [rawVersion] : [],
-      activeTranscriptVersionId: rawVersion?.versionId ?? null,
+      transcriptVersions,
+      activeTranscriptVersionId,
       speechEventResult: null,
       isAnalyzingEvents: false,
       edlSnapshot: null,
@@ -1349,6 +1404,33 @@ export class StudioWorkflowController {
     return this.hamtaEngine.invalidateCache(reason, undefined, detail);
   }
 
+  /**
+   * AC-15-012 — Commit/resolve authoritative TranscriptVersionRecord before HAMTA.
+   * Alignment child artifacts must bind to this versionId (never Date.now() surrogates).
+   */
+  public ensureTranscriptVersionForAlignment(params: {
+    readonly tokens: readonly PersianWordToken[];
+    readonly changeSummary: string;
+    readonly establishRawIfEmpty?: boolean;
+    readonly speakerByTrackId?: Readonly<Record<string, string>>;
+  }): { readonly versionId: string } | null {
+    const speakerByTrackId =
+      params.speakerByTrackId ??
+      Object.fromEntries(
+        params.tokens.map((t) => [t.trackId, t.speakerName] as const),
+      );
+    const version = this.syncTranscriptFromSegments({
+      segments: buildTranscriptSegmentsFromTokens(params.tokens, speakerByTrackId),
+      changeSummary: params.changeSummary,
+      establishRawIfEmpty: params.establishRawIfEmpty ?? true,
+    });
+    if (!version) {
+      const active = this.getActiveTranscriptVersion();
+      return active ? { versionId: active.versionId } : null;
+    }
+    return { versionId: version.versionId };
+  }
+
   public restoreHamtaMetadata(meta?: {
     readonly lastBackendMode?: string;
     readonly lastEffectiveGranularity?: string;
@@ -1384,6 +1466,8 @@ export class StudioWorkflowController {
       return reconciled;
     }
 
+    // AC-15-010 — cancel in-flight HAMTA + invalidate cache on transcript edit.
+    this.cancelHamtaAlignment();
     this.invalidateHamtaCache('TRANSCRIPT_REVISION_CHANGED', 'کاربر متن واژه را ویرایش کرد.');
     const existingPending = new Set(this.state.hamtaState.pendingRealignmentTokenIds);
     for (const delId of reconciled.deletedTokenIds) {
@@ -1506,16 +1590,29 @@ export class StudioWorkflowController {
             },
           });
         },
-        work: async (signal) => {
+        work: async (signal, report) => {
           if (signal.aborted || isCancelledOrStale()) {
             const err = new Error('HAMTA_ALIGNMENT_CANCELLED');
             (err as Error & { code?: string }).code = 'HAMTA_ALIGNMENT_CANCELLED';
             throw err;
           }
-          return this.hamtaEngine.submitAlignment({
-            ...params.request,
-            abortSignal: signal,
-          });
+          await report(20, 'hamta-cooperative-start');
+          // AC-15-014 — alignAsync yields between CTC windows (not a false off-thread claim).
+          const aligned = await this.hamtaEngine.alignAsync(
+            {
+              ...params.request,
+              abortSignal: signal,
+              onCooperativeChunk: async (chunkIndex, chunkCount) => {
+                await report(
+                  20 + Math.round((70 * (chunkIndex + 1)) / Math.max(1, chunkCount)),
+                  `hamta-ctc-window ${chunkIndex + 1}/${chunkCount}`,
+                );
+              },
+            },
+            { abortSignal: signal, cooperativeChunkYield: true },
+          );
+          await report(95, 'hamta-cooperative-finish');
+          return aligned;
         },
       });
       this.activeHamtaJobId = null;

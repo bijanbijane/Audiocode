@@ -476,7 +476,7 @@ test('HamtaBenchmarkView: renders cleanly via React SSR in Persian without runti
   assert.ok(html.includes('آزمایشگاه') || html.includes('HAMTA'));
 });
 
-test('Studio End-to-End: Audio Import -> Transcript -> HAMTA -> Timeline -> Edit/Undo/Redo -> Autosave/Reload -> Export (SRT/VTT/TextGrid/CTM/JSON)', async () => {
+test('HamtaWorkspaceRegistry synthetic integration (NOT product E2E): script→HAMTA→Map persistence→export shapes', async () => {
   // 1. Real FLEURS WAV without CTC weights: must remain SEGMENT_LEVEL and block TextGrid/CTM
   const fleursPath = path.join(process.cwd(), 'e2e/fixtures/shahab-fleurs-fa-ir-test.wav');
   const fleursBytes = new Uint8Array(fs.readFileSync(fleursPath));

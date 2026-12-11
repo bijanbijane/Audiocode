@@ -68,42 +68,98 @@ export function findBestBoundaryValleySample(
   return bestSample;
 }
 
+/** Persian-aware overlap key: folds Arabic Yeh/Kaf to Persian forms and strips ZWNJ/punct. */
+export function normalizeWordForOverlapMatch(word: string): string {
+  return word
+    .trim()
+    .replace(/\u064A/g, '\u06CC') // ي -> ی
+    .replace(/\u0649/g, '\u06CC') // ى -> ی
+    .replace(/\u0643/g, '\u06A9') // ك -> ک
+    .replace(/[\u200c\s.,،؛؟!?:«»"'()[\]-]+/g, '')
+    .toLowerCase();
+}
+
+function wordsOverlapMatch(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const na = normalizeWordForOverlapMatch(a[i]);
+    const nb = normalizeWordForOverlapMatch(b[i]);
+    if (!na || na !== nb) return false;
+  }
+  return true;
+}
+
 /**
  * Deduplicates trailing/leading overlapping word tokens across stitched overlap windows.
+ * Supports arbitrary overlap lengths (1 / 4 / 6 / 7+) with Persian ي/ی ك/ک normalization.
+ * Returns reconciled stitchedSegments whose rawModelOutput matches the non-overlapping text
+ * so that stitchedRawText === join of reconciled OK segment texts.
  */
 export function stitchSegmentsWithOverlapDeduplication(
   segments: CoreTranscriptionSegment[],
 ): { stitchedRawText: string; stitchedSegments: CoreTranscriptionSegment[] } {
-  const okSegments = segments.filter((s) => s.status === 'OK');
-  if (okSegments.length === 0) {
+  if (segments.length === 0) {
     return { stitchedRawText: '', stitchedSegments: segments };
   }
 
   const stitchedWords: string[] = [];
-  for (let i = 0; i < okSegments.length; i++) {
-    const words = okSegments[i].rawModelOutput.trim().split(/\s+/).filter(Boolean);
-    if (i === 0) {
-      stitchedWords.push(...words);
+  const stitchedSegments: CoreTranscriptionSegment[] = [];
+  let priorOkEmitted = false;
+
+  for (const seg of segments) {
+    if (seg.status !== 'OK') {
+      stitchedSegments.push(seg);
       continue;
     }
 
-    // Check 1..4 word boundary overlap with suffix of stitchedWords
+    const textWords = seg.rawModelOutput.trim().split(/\s+/).filter(Boolean);
     let matchedOverlap = 0;
-    const maxK = Math.min(4, stitchedWords.length, words.length);
-    for (let k = maxK; k >= 1; k--) {
-      const tail = stitchedWords.slice(stitchedWords.length - k).join(' ');
-      const head = words.slice(0, k).join(' ');
-      if (tail === head) {
-        matchedOverlap = k;
-        break;
+
+    if (priorOkEmitted && textWords.length > 0 && stitchedWords.length > 0) {
+      const maxK = Math.min(stitchedWords.length, textWords.length);
+      for (let k = maxK; k >= 1; k--) {
+        const tail = stitchedWords.slice(stitchedWords.length - k);
+        const head = textWords.slice(0, k);
+        if (wordsOverlapMatch(tail, head)) {
+          matchedOverlap = k;
+          break;
+        }
       }
     }
-    stitchedWords.push(...words.slice(matchedOverlap));
+
+    const reconciledWords = textWords.slice(matchedOverlap);
+    stitchedWords.push(...reconciledWords);
+
+    const sourceWordTimings = Array.isArray(seg.words) ? seg.words : [];
+    let reconciledTimings = sourceWordTimings;
+    if (sourceWordTimings.length > 0 && matchedOverlap > 0) {
+      // Prefer dropping by word-text match count when counts align with text tokens;
+      // otherwise drop the same prefix count when timing array length matches text words.
+      if (sourceWordTimings.length === textWords.length) {
+        reconciledTimings = sourceWordTimings.slice(matchedOverlap);
+      } else if (sourceWordTimings.length > matchedOverlap) {
+        reconciledTimings = sourceWordTimings.slice(matchedOverlap);
+      }
+    }
+
+    const reconciledText = reconciledWords.join(' ').trim();
+    stitchedSegments.push({
+      ...seg,
+      rawModelOutput: reconciledText,
+      words: reconciledTimings,
+    });
+    priorOkEmitted = true;
   }
 
+  const okReconciledTexts = stitchedSegments
+    .filter((s) => s.status === 'OK')
+    .map((s) => s.rawModelOutput.trim())
+    .filter((t) => t.length > 0);
+  const stitchedRawText = okReconciledTexts.join(' ').trim();
+
   return {
-    stitchedRawText: stitchedWords.join(' ').trim(),
-    stitchedSegments: segments,
+    stitchedRawText,
+    stitchedSegments,
   };
 }
 
@@ -235,7 +291,7 @@ export class CoreBatchAndLongFormEngine {
       if (curRssMb > peakRssMb) peakRssMb = curRssMb;
     }
 
-    const { stitchedRawText } = stitchSegmentsWithOverlapDeduplication(segments);
+    const { stitchedRawText, stitchedSegments } = stitchSegmentsWithOverlapDeduplication(segments);
     const langInfo = detectTextLanguageTag(stitchedRawText);
     const normalizedByProfile = buildAllNormalizationProfiles(stitchedRawText);
 
@@ -243,7 +299,7 @@ export class CoreBatchAndLongFormEngine {
     const durationSec = Number((pcm16k.length / CORE_SAMPLE_RATE).toFixed(4));
     const realTimeFactor = durationSec > 0 ? Number(((processingTimeMs / 1000) / durationSec).toFixed(4)) : 0;
 
-    const okCount = segments.filter((s) => s.status === 'OK').length;
+    const okCount = stitchedSegments.filter((s) => s.status === 'OK').length;
     const status: CoreTranscriptionResult['status'] =
       failedSegmentRanges.length === 0
         ? 'COMPLETED'
@@ -266,8 +322,8 @@ export class CoreBatchAndLongFormEngine {
       normalizedByProfile,
       confidenceStatus: 'UNAVAILABLE_UNCALIBRATED',
       calibratedConfidence: null,
-      timestampGranularity: segments.some((s) => s.words.length > 0) ? 'WORD' : 'SEGMENT',
-      segments,
+      timestampGranularity: stitchedSegments.some((s) => s.words.length > 0) ? 'WORD' : 'SEGMENT',
+      segments: stitchedSegments,
       failedSegmentRanges,
       ingestWarnings: warnings,
       audioSha256: sha256,

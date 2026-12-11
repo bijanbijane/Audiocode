@@ -2376,6 +2376,7 @@ class ProjectLibraryRepository {
       hasExported?: boolean;
       projectPreferences?: ProjectPreferencesRecord;
       wordDeletionDecisions?: PersistedProjectRecord['wordDeletionDecisions'];
+      transcriptLineage?: PersistedProjectRecord['transcriptLineage'];
       expectedRevision?: number;
     },
   ): Promise<PersistedProjectRecord | null> {
@@ -2432,6 +2433,9 @@ class ProjectLibraryRepository {
               wordDeletionDecisions: patch.wordDeletionDecisions
                 ? structuredClone(patch.wordDeletionDecisions)
                 : existing.wordDeletionDecisions,
+              transcriptLineage: patch.transcriptLineage
+                ? structuredClone(patch.transcriptLineage)
+                : existing.transcriptLineage,
             };
             store.put(updated);
           };
@@ -2475,6 +2479,12 @@ class ProjectLibraryRepository {
         projectPreferences: patch.projectPreferences
           ? structuredClone(patch.projectPreferences)
           : existing.projectPreferences,
+        wordDeletionDecisions: patch.wordDeletionDecisions
+          ? structuredClone(patch.wordDeletionDecisions)
+          : existing.wordDeletionDecisions,
+        transcriptLineage: patch.transcriptLineage
+          ? structuredClone(patch.transcriptLineage)
+          : existing.transcriptLineage,
       };
       this.memProjects.set(projectId, updated);
       return updated;

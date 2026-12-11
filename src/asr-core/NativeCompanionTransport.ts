@@ -46,6 +46,16 @@ export interface NativeCompanionTranscriptionSnapshot {
   }[];
 }
 
+export interface NativeCompanionJobCorrelation {
+  /** Caller Studio / Project Library identity (correlation — not Companion session owner). */
+  readonly projectId?: string;
+  readonly sourceAssetId?: string;
+  readonly sourceAssetSha256?: string;
+  /** Upstream ASR / workflow job id for lineage mapping. */
+  readonly callerJobId?: string;
+  readonly correlationId?: string;
+}
+
 export interface NativeCompanionAudioSourceRequest {
   readonly sampleRate: number;
   readonly totalSamples: number;
@@ -55,6 +65,8 @@ export interface NativeCompanionAudioSourceRequest {
   readonly modelId?: string;
   readonly signal?: AbortSignal;
   readonly onProgress?: (job: NativeCompanionProgressSnapshot) => void;
+  /** Optional caller identity propagated into Companion JOB_SUBMIT / durable jobs. */
+  readonly correlation?: NativeCompanionJobCorrelation;
 }
 
 export interface NativeCompanionTransport {

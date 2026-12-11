@@ -50,9 +50,12 @@ import {
   saveGlobalSettings,
 } from './settings/settingsStore';
 import {
+  buildTranscriptLineageForReopen,
   extractDownsampledWaveformPeaks,
   extractRealWaveformPreviewPeaks,
   type HamtaProjectMetadataRecord,
+  type PersistedProjectRecord,
+  type PersistedTranscriptLineageSnapshot,
   PersistedProjectSummary,
 } from './projects/projectLibraryLogic';
 import { projectLibraryStore } from './projects/projectLibraryStore';
@@ -530,6 +533,8 @@ export default function App() {
     readonly tokens: PersianWordToken[];
     readonly recommendations: SmartRecommendation[];
     readonly projectPreferences: Record<string, unknown>;
+    readonly wordDeletionDecisions?: readonly WordDeletionDecision[];
+    readonly transcriptLineage?: PersistedProjectRecord['transcriptLineage'];
   }> | null>(null);
   const interactionModeControllerRef = useRef(new InteractionModeController());
   const [wordDeletionMode, setWordDeletionMode] = useState<'NAVIGATION' | 'EDIT'>(
@@ -555,6 +560,9 @@ export default function App() {
     useState<CrashRecoveryInspectionResult | null>(null);
   const [projectSessionNonce, setProjectSessionNonce] = useState(0);
   const pendingRestoreHamtaMetadataRef = useRef<HamtaProjectMetadataRecord | null>(null);
+  const pendingRestoreTranscriptLineageRef = useRef<
+    import('./workflow/StudioWorkflowController').PersistedTranscriptLineage | null
+  >(null);
   const asrProjectEpochRef = useRef(0);
   const advanceProjectSession = (preserveActiveAsr = false) => {
     asrProjectEpochRef.current += 1;
@@ -577,10 +585,13 @@ export default function App() {
   const latestProjectRef = useRef<LoadedStudioProject>(project);
   latestProjectRef.current = project;
 
+  // AC-15-019 — durable/edit/lock identity must be Project Library ID (proj_*), never asset-derived.
   const activeProjectId = useMemo(() => {
-    const primaryAssetId = Object.keys(project.assets)[0];
-    return primaryAssetId ? `avapardaz-${primaryAssetId.replace(/[^A-Za-z0-9_-]/g, '_')}` : 'avapardaz-demo-ep42';
-  }, [project.assets]);
+    if (activePersistedProjectId && activePersistedProjectId.trim().length > 0) {
+      return activePersistedProjectId;
+    }
+    return 'avapardaz-unsaved-session';
+  }, [activePersistedProjectId]);
 
   const commitWordDeletionDurably = async (params: {
     readonly operationType: 'WORD_DELETE' | 'WORD_RESTORE' | 'BATCH_DELETE';
@@ -1058,12 +1069,14 @@ export default function App() {
         projectId: activeProjectId,
         sourceAssetId: primaryAsset.id,
         sourceAudioHash: primaryAsset.contentHash,
-        transcriptRevision: `tr_${projectSessionNonce}`,
+        transcriptRevision:
+          ctrl.getState().activeTranscriptVersionId ?? `tr_${projectSessionNonce}`,
         timelineRevision: projectRevisionRef.current,
         initialDecisions: wordDeletionDecisions,
       });
       ctrl.openProject({
-        projectId: primaryAsset.id,
+        // AC-15-019 — workflow project key stays asset for audio binding; durable ID is separate.
+        projectId: activePersistedProjectId ?? primaryAsset.id,
         projectName: currentProject.projectName,
         sourceAudio: {
           sourceAudioId: primaryAsset.id,
@@ -1083,7 +1096,16 @@ export default function App() {
           currentProject.tokens,
           Object.fromEntries(currentProject.tracks.map((tr) => [tr.id, tr.name])),
         ),
+        transcriptLineage: pendingRestoreTranscriptLineageRef.current,
       });
+      pendingRestoreTranscriptLineageRef.current = null;
+      const activeVer = ctrl.getState().activeTranscriptVersionId;
+      if (activeVer && wordDeletionServiceRef.current) {
+        wordDeletionServiceRef.current.bindTranscriptRevision({
+          transcriptRevision: activeVer,
+          migrateConfirmed: true,
+        });
+      }
       const pendingHamtaMeta = pendingRestoreHamtaMetadataRef.current;
       pendingRestoreHamtaMetadataRef.current = null;
       if (pendingHamtaMeta) {
@@ -1355,6 +1377,15 @@ export default function App() {
         );
         pendingRestoreHamtaMetadataRef.current =
           loadedRec.record.projectPreferences?.hamtaMetadata ?? null;
+        // AC-15-017 — restore exact transcript version lineage on reopen (never fabricate RAW).
+        pendingRestoreTranscriptLineageRef.current =
+          buildTranscriptLineageForReopen(loadedRec.record);
+        // AC-15-008 — flush/cancel pending autosave before switching project owner.
+        if (autosaveCoordinatorRef.current) {
+          await autosaveCoordinatorRef.current.beginProjectSwitch({
+            mode: globalSettings.storage.autoSaveProjectEdits ? 'flush' : 'cancel',
+          });
+        }
         setActivePersistedProjectId(loadedRec.record.id);
         setProjectSaveStatus('saved');
         setAppView('studio');
@@ -1376,6 +1407,7 @@ export default function App() {
     [
       globalSettings.playback.loopEnabledByDefault,
       globalSettings.workspace.resetZoomOnProjectOpen,
+      globalSettings.storage.autoSaveProjectEdits,
       navigateRoute,
     ],
   );
@@ -1486,6 +1518,14 @@ export default function App() {
               sampleRateHz: imported.sampleRate,
             });
           }
+          const handoffRevision = workflowRef.current.ensureTranscriptVersionForAlignment({
+            tokens: imported.tokens,
+            changeSummary: 'ورود نمونه HAMTA — نسخه رونوشت برای هم‌ترازی',
+            establishRawIfEmpty: true,
+            speakerByTrackId: Object.fromEntries(
+              imported.tracks.map((tr) => [tr.id, tr.name]),
+            ),
+          });
           const outcome = await workflowRef.current.alignTrackWithHamta({
             trackId: primaryTrack.id,
             speakerName: primaryTrack.speakerLabel,
@@ -1495,7 +1535,10 @@ export default function App() {
               sampleRateHz: imported.sampleRate,
               originalSampleRateHz: primaryAsset.nativeSampleRate,
               transcriptText: initialScript,
-              transcriptRevisionId: `handoff_${Date.now()}`,
+              transcriptRevisionId:
+                handoffRevision?.versionId ??
+                workflowRef.current.getActiveTranscriptVersion()?.versionId ??
+                `tr_raw_handoff_${created.id}`,
               transcriptLayer: 'INDEPENDENT_SCRIPT',
               transcriptOrigin: 'INDEPENDENT_SCRIPT',
               ctcEvidence: ctcEv,
@@ -1701,9 +1744,26 @@ export default function App() {
         readonly tokens: PersianWordToken[];
         readonly recommendations: SmartRecommendation[];
         readonly projectPreferences: Record<string, unknown>;
+        readonly wordDeletionDecisions?: readonly WordDeletionDecision[];
+        readonly transcriptLineage?: PersistedProjectRecord['transcriptLineage'];
       }>(
-        async (mutation) =>
-          projectLibraryStore
+        async (mutation) => {
+          const wf = workflowRef.current?.getState();
+          const hasVerifiedRaw =
+            wf?.rawTranscriptVersion?.kind === 'RAW_ASR_IMMUTABLE';
+          const lineage: PersistedProjectRecord['transcriptLineage'] | undefined = wf
+            ? {
+                rawTranscriptVersion: wf.rawTranscriptVersion,
+                transcriptVersions: [...wf.transcriptVersions],
+                activeTranscriptVersionId: wf.activeTranscriptVersionId,
+                baselineAvailability: hasVerifiedRaw
+                  ? ('RESTORED' as const)
+                  : wf.transcriptVersions.length === 0
+                    ? ('EMPTY' as const)
+                    : ('LEGACY_BASELINE_UNAVAILABLE' as const),
+              }
+            : undefined;
+          return projectLibraryStore
             .saveProjectEdits(mutation.projectId, {
               name: mutation.value.name,
               tracks: mutation.value.tracks,
@@ -1713,9 +1773,12 @@ export default function App() {
                 computeTimelineDurationFlicks(mutation.value.tracks),
               ),
               projectPreferences: mutation.value.projectPreferences as never,
+              wordDeletionDecisions: mutation.value.wordDeletionDecisions,
+              transcriptLineage: lineage ?? mutation.value.transcriptLineage,
               expectedRevision: mutation.expectedRevision,
             })
-            .then((saved) => saved !== null),
+            .then((saved) => saved !== null);
+        },
         (state) => {
           if (state === 'SAVING') setProjectSaveStatus('saving');
           else if (state === 'SAVED') setProjectSaveStatus('saved');
@@ -1757,6 +1820,7 @@ export default function App() {
         tracks,
         tokens,
         recommendations,
+        wordDeletionDecisions,
         projectPreferences: {
           zoomLevel: zoom,
           selectedTrackId: tracks[0]?.id ?? null,
@@ -1815,7 +1879,26 @@ export default function App() {
       segments: buildTranscriptSegmentsFromTokens(nextTokens, speakerByTrackId),
       changeSummary,
       establishRawIfEmpty: options?.establishRawIfEmpty,
+      // AC-15-016 — semantic transcript mutations invalidate dependent EDL.
+      invalidateEdl: Boolean(ctrl.getState().edlSnapshot),
     });
+    // AC-15-020 — bind WordDeletionService to the active TranscriptVersionRecord.
+    const activeVer = ctrl.getState().activeTranscriptVersionId;
+    if (activeVer && wordDeletionServiceRef.current) {
+      const bind = wordDeletionServiceRef.current.bindTranscriptRevision({
+        transcriptRevision: activeVer,
+      });
+      if (!bind.ok) {
+        // Stale decisions vs new revision — clear and rebind (migration requires explicit confirm).
+        wordDeletionServiceRef.current.replaceDecisions([]);
+        wordDeletionServiceRef.current.bindTranscriptRevision({
+          transcriptRevision: activeVer,
+        });
+        setWordDeletionDecisions([]);
+      } else if (bind.staleCleared) {
+        setWordDeletionDecisions([]);
+      }
+    }
   };
 
   const totalDurationFlicks = useMemo(() => computeTimelineDurationFlicks(tracks), [tracks]);
@@ -2954,7 +3037,8 @@ export default function App() {
     sampleRateHz: number;
     originalSampleRateHz?: number;
     shahabTokens: PersianWordToken[];
-    transcriptRevisionId: string;
+    transcriptRevisionId?: string;
+    transcriptChangeSummary?: string;
     ctcEvidence?: CtcLogProbEvidence | null;
     audioSampleCount?: number;
     audioSha256?: string;
@@ -2974,12 +3058,37 @@ export default function App() {
       | 'NATIVE_LOCAL_ASR'
       | 'USER_CORRECTED'
       | 'INDEPENDENT_SCRIPT';
-  }): Promise<PersianWordToken[]> => {
+    browserWindowCount?: number | null;
+  }) => {
     const { applyHamtaToAsrTokens: applyHamta } = await import('./studio/applyHamtaToAsrTokens');
+    const ctrl = workflowRef.current!;
     return applyHamta({
       ...params,
-      workflow: workflowRef.current!,
+      workflow: {
+        alignTrackWithHamta: (p) => ctrl.alignTrackWithHamta(p),
+        ensureTranscriptVersionForAlignment: (p) =>
+          ctrl.ensureTranscriptVersionForAlignment({
+            tokens: p.tokens,
+            changeSummary: p.changeSummary,
+            establishRawIfEmpty: p.establishRawIfEmpty,
+            speakerByTrackId: Object.fromEntries(tracks.map((tr) => [tr.id, tr.name])),
+          }),
+      },
     });
+  };
+
+  const describeHamtaCombinedStatus = (hamta: {
+    readonly ok: boolean;
+    readonly status: string;
+    readonly cancelled: boolean;
+    readonly degraded?: boolean;
+  }): string => {
+    // AC-15-009 — never claim ASR+HAMTA complete unless both accepted.
+    if (hamta.cancelled || hamta.status === 'CANCELLED') return 'هم‌ترازی همتا لغو شد';
+    if (hamta.status === 'FAILED' || !hamta.ok) return 'هم‌ترازی همتا ناموفق بود';
+    if (hamta.status === 'DEGRADED' || hamta.degraded) return 'هم‌ترازی همتا با کیفیت کاهش‌یافته';
+    if (hamta.status === 'COMPLETED') return 'هم‌ترازی همتا کامل شد';
+    return `وضعیت همتا: ${hamta.status}`;
   };
 
   const handleLoadExternalCtcOnnx = async (onnxFile: File, tokensFile: File) => {
@@ -3103,6 +3212,17 @@ export default function App() {
     }
 
     const previousTrackTokens = tokens.filter((t) => t.trackId === targetTrack.id);
+    // AC-15-012 — bind HAMTA to authoritative TranscriptVersionRecord id.
+    const alignRevision =
+      workflowRef.current!.ensureTranscriptVersionForAlignment({
+        tokens: previousTrackTokens.length > 0 ? previousTrackTokens : tokens,
+        changeSummary: 'متن مستقل برای هم‌ترازی همتا',
+        establishRawIfEmpty: true,
+        speakerByTrackId: Object.fromEntries(tracks.map((tr) => [tr.id, tr.name])),
+      }) ?? workflowRef.current!.getActiveTranscriptVersion();
+    const alignRevisionId =
+      (alignRevision && 'versionId' in alignRevision ? alignRevision.versionId : null) ??
+      `tr_raw_ui_align_${workflowRef.current!.getState().projectId}`;
     const alignOutcome = await workflowRef.current!.alignTrackWithHamta({
       trackId: targetTrack.id,
       speakerName: targetTrack.speakerLabel,
@@ -3114,7 +3234,7 @@ export default function App() {
         sampleRateHz: project.sampleRate,
         originalSampleRateHz: asset.nativeSampleRate,
         transcriptText: customPersianScript,
-        transcriptRevisionId: `ui_align_${Date.now()}`,
+        transcriptRevisionId: alignRevisionId,
         transcriptLayer: tokens.length > 0 ? 'USER_CORRECTED' : 'INDEPENDENT_SCRIPT',
         transcriptOrigin: tokens.length > 0 ? 'USER_CORRECTED' : 'INDEPENDENT_SCRIPT',
         ctcEvidence: resolvedCtcEvidence,
@@ -3442,19 +3562,32 @@ export default function App() {
           return;
         }
 
-        const alignedAsrTokens = await applyHamtaToAsrTokens({
+        const hamtaApply = await applyHamtaToAsrTokens({
           audioId: resolved.asset.id,
           pcm: resolved.pcm,
           sampleRateHz: project.sampleRate,
           originalSampleRateHz: resolved.asset.nativeSampleRate,
           shahabTokens: nextTokens,
-          transcriptRevisionId: `shahab_studio_${Date.now()}`,
+          transcriptChangeSummary: `Shahab studio ASR (${response.transcript.modelId})`,
           asrRuntimeProvider: 'SHAHAB_SERVER',
           asrModelId: response.transcript.modelId,
           asrModelVersion: response.transcript.modelVersion,
           transcriptOrigin: 'SHAHAB_ASR',
         });
         if (!isCurrentAsrRequest()) return;
+        const hamtaStatusLine = describeHamtaCombinedStatus(hamtaApply.hamta);
+        // AC-15-009/010 — cancelled/stale HAMTA must not overwrite newer transcript edits.
+        if (hamtaApply.hamta.cancelled) {
+          workflowRef.current?.setAsrState({
+            state: 'TRANSCRIPTION_COMPLETED',
+            modelId: response.transcript.modelId,
+            modelVersion: response.transcript.modelVersion,
+            message: `رونویسی شهاب انجام شد؛ ${hamtaStatusLine}.`,
+          });
+          setStatusNotice(`رونویسی شهاب کامل شد؛ ${hamtaStatusLine}`);
+          return;
+        }
+        const alignedAsrTokens = hamtaApply.hamta.ok ? hamtaApply.tokens : nextTokens;
 
         const beforeTokensSnapshot = cloneTokens(tokens);
         historyRef.current.commitTransaction({
@@ -3472,15 +3605,20 @@ export default function App() {
         syncWorkflowTranscript(alignedAsrTokens, `رونویسی محلی شهاب (${response.transcript.modelId})`);
         setHistoryTick((v) => v + 1);
 
+        const combinedOk = hamtaApply.hamta.ok && hamtaApply.hamta.status === 'COMPLETED';
         workflowRef.current?.setAsrState({
           state: 'TRANSCRIPTION_COMPLETED',
           modelId: response.transcript.modelId,
           modelVersion: response.transcript.modelVersion,
-          message: `رونویسی با موتور شهاب و ممیزی همتا انجام شد (${alignedAsrTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`,
+          message: combinedOk
+            ? `رونویسی با موتور شهاب و ممیزی همتا انجام شد (${alignedAsrTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`
+            : `رونویسی شهاب انجام شد؛ ${hamtaStatusLine} (${alignedAsrTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`,
         });
         setAsrInlineFeedback(null);
         setStatusNotice(
-          `رونویسی موتور شهاب کامل شد (${alignedAsrTokens.length} واژه | ${response.transcript.modelId} | RTF=${response.metrics.realTimeFactor})`,
+          combinedOk
+            ? `رونویسی موتور شهاب و همتا کامل شد (${alignedAsrTokens.length} واژه | ${response.transcript.modelId} | RTF=${response.metrics.realTimeFactor})`
+            : `رونویسی شهاب کامل شد؛ ${hamtaStatusLine} (${alignedAsrTokens.length} واژه | ${response.transcript.modelId})`,
         );
         return;
       } catch (err) {
@@ -3655,7 +3793,12 @@ export default function App() {
 
     try {
       // AC-02-002: ASR+HAMTA orchestration lives in studio/runStudioLocalAsr (not App).
-      const { outcome, alignedTokens: alignedAsrTokens } = await runStudioLocalAsrAndAlign({
+      const {
+        outcome,
+        alignedTokens: alignedAsrTokens,
+        hamta: hamtaStatus,
+        evidenceCapability: asrEvidenceCapability,
+      } = await runStudioLocalAsrAndAlign({
         workflowService,
         runRequest: {
           jobId,
@@ -3690,6 +3833,7 @@ export default function App() {
         pcm: pcmData,
         sampleRateHz: project.sampleRate,
         originalSampleRateHz: resolved.asset.nativeSampleRate,
+        audioSha256: workflowState.sourceAudio?.sourceAudioHash ?? resolved.asset.contentHash,
         hamtaWorkflow: workflowRef.current!,
       });
 
@@ -3752,6 +3896,27 @@ export default function App() {
 
       if (!isCurrentAsrRequest()) return;
 
+      const hamtaStatusLine = hamtaStatus
+        ? describeHamtaCombinedStatus(hamtaStatus)
+        : 'هم‌ترازی همتا اجرا نشد';
+      const evidenceLine =
+        asrEvidenceCapability && !asrEvidenceCapability.hasVerifiedFrameEvidence
+          ? ` شواهد هم‌ترازی: ${asrEvidenceCapability.capability}/${asrEvidenceCapability.trustLabel}.`
+          : '';
+      // AC-15-009/010 — cancelled/stale alignment must not overwrite newer edits.
+      if (hamtaStatus?.cancelled) {
+        workflowRef.current?.setAsrState({
+          state: 'TRANSCRIPTION_COMPLETED',
+          modelId: result.modelId,
+          modelVersion: result.modelVersion,
+          message: `رونویسی محلی با ${result.modelId} انجام شد؛ ${hamtaStatusLine}.${evidenceLine}`,
+        });
+        setStatusNotice(`رونویسی محلی کامل شد؛ ${hamtaStatusLine}`);
+        return;
+      }
+
+      const tokensToCommit =
+        hamtaStatus?.ok ? alignedAsrTokens : nextTokens;
       const beforeTokensSnapshot = cloneTokens(tokens);
       historyRef.current.commitTransaction({
         coalescingKey: '',
@@ -3760,23 +3925,28 @@ export default function App() {
         beforeTracks: tracks,
         afterTracks: tracks,
         beforeTokens: beforeTokensSnapshot,
-        afterTokens: alignedAsrTokens,
+        afterTokens: tokensToCommit,
         beforeRecommendations: recommendations,
         afterRecommendations: recommendations,
       });
-      setTokens(alignedAsrTokens);
-      syncWorkflowTranscript(alignedAsrTokens, `رونویسی محلی با ${result.modelId}`);
+      setTokens(tokensToCommit);
+      syncWorkflowTranscript(tokensToCommit, `رونویسی محلی با ${result.modelId}`);
       setHistoryTick((v) => v + 1);
 
+      const combinedOk = Boolean(hamtaStatus?.ok && hamtaStatus.status === 'COMPLETED');
       workflowRef.current?.setAsrState({
         state: 'TRANSCRIPTION_COMPLETED',
         modelId: result.modelId,
         modelVersion: result.modelVersion,
-        message: `رونویسی محلی با ${result.modelId} (${result.runtimeTarget}) و ممیزی همتا انجام شد (${alignedAsrTokens.length} واژه | RTF=${result.realTimeFactor}).`,
+        message: combinedOk
+          ? `رونویسی محلی با ${result.modelId} (${result.runtimeTarget}) و ممیزی همتا انجام شد (${tokensToCommit.length} واژه | RTF=${result.realTimeFactor}).`
+          : `رونویسی محلی با ${result.modelId} انجام شد؛ ${hamtaStatusLine} (${tokensToCommit.length} واژه | RTF=${result.realTimeFactor}).`,
       });
       setAsrInlineFeedback(null);
       setStatusNotice(
-        `رونویسی ۱۰۰٪ محلی کامل شد (${alignedAsrTokens.length} واژه | ${result.modelId} | ${result.runtimeTarget} | RTF=${result.realTimeFactor})`,
+        combinedOk
+          ? `رونویسی ۱۰۰٪ محلی و همتا کامل شد (${tokensToCommit.length} واژه | ${result.modelId} | ${result.runtimeTarget} | RTF=${result.realTimeFactor})`
+          : `رونویسی محلی کامل شد؛ ${hamtaStatusLine} (${tokensToCommit.length} واژه | ${result.modelId})`,
       );
     } finally {
       await browserAdapter.dispose().catch(() => {});
@@ -3923,7 +4093,7 @@ export default function App() {
 
         await refreshShahabRuntimeStatus(false);
 
-        const alignedSampleTokens =
+        const hamtaSample =
           nextTokens.length > 0
             ? await applyHamtaToAsrTokens({
                 audioId: primaryAsset.id,
@@ -3931,23 +4101,34 @@ export default function App() {
                 sampleRateHz: loaded.sampleRate,
                 originalSampleRateHz: primaryAsset.nativeSampleRate,
                 shahabTokens: nextTokens,
-                transcriptRevisionId: `shahab_sample_${Date.now()}`,
+                transcriptChangeSummary: `Shahab sample ASR`,
                 asrRuntimeProvider: 'SHAHAB_SERVER',
                 asrModelId: response.transcript.modelId,
                 asrModelVersion: response.transcript.modelVersion,
                 transcriptOrigin: 'SHAHAB_ASR',
               })
-            : nextTokens;
+            : null;
+        const alignedSampleTokens = hamtaSample ? hamtaSample.tokens : nextTokens;
         setTokens(alignedSampleTokens);
         syncWorkflowTranscript(alignedSampleTokens, `رونویسی شهاب روی نمونه صوتی فارسی (${response.transcript.modelId})`);
+        const sampleCombinedOk = Boolean(
+          hamtaSample?.hamta.ok && hamtaSample.hamta.status === 'COMPLETED',
+        );
+        const sampleHamtaLine = hamtaSample
+          ? describeHamtaCombinedStatus(hamtaSample.hamta)
+          : 'هم‌ترازی همتا اجرا نشد';
         workflowRef.current?.setAsrState({
           state: nextTokens.length > 0 ? 'TRANSCRIPTION_COMPLETED' : 'NO_SPEECH_DETECTED',
           modelId: response.transcript.modelId,
           modelVersion: response.transcript.modelVersion,
-          message: `رونویسی شهاب و بررسی هم‌ترازی همتا انجام شد (${nextTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`,
+          message: sampleCombinedOk
+            ? `رونویسی شهاب و بررسی هم‌ترازی همتا انجام شد (${alignedSampleTokens.length} واژه | RTF=${response.metrics.realTimeFactor}).`
+            : `رونویسی شهاب انجام شد؛ ${sampleHamtaLine} (${alignedSampleTokens.length} واژه).`,
         });
         setStatusNotice(
-          `رونویسی موتور شهاب کامل شد (${nextTokens.length} واژه | ${response.transcript.modelId} | RTF=${response.metrics.realTimeFactor})`,
+          sampleCombinedOk
+            ? `رونویسی موتور شهاب و همتا کامل شد (${alignedSampleTokens.length} واژه | ${response.transcript.modelId})`
+            : `رونویسی شهاب کامل شد؛ ${sampleHamtaLine} (${alignedSampleTokens.length} واژه | ${response.transcript.modelId})`,
         );
       } else {
         if (!modelManagerRef.current.getSnapshot().initialized) {
@@ -4023,7 +4204,7 @@ export default function App() {
 
         const nextTokens = outcome.tokens;
         const sampleCtcEvidence = outcome.ctcEvidence ?? null;
-        const alignedSampleTokens =
+        const hamtaLocalSample =
           nextTokens.length > 0
             ? await applyHamtaToAsrTokens({
                 audioId: primaryAsset.id,
@@ -4040,7 +4221,8 @@ export default function App() {
                 sampleRateHz: loaded.sampleRate,
                 originalSampleRateHz: primaryAsset.nativeSampleRate,
                 shahabTokens: nextTokens,
-                transcriptRevisionId: `shahab_local_${Date.now()}`,
+                transcriptChangeSummary: `Shahab local sample ASR`,
+                audioSha256: primaryAsset.contentHash,
                 ctcEvidence: sampleCtcEvidence,
                 runtimeTarget: outcome.runtimeTarget,
                 asrRuntimeProvider:
@@ -4050,17 +4232,28 @@ export default function App() {
                 asrModelId: outcome.result?.modelId,
                 asrModelVersion: outcome.result?.modelVersion,
               })
-            : nextTokens;
+            : null;
+        const alignedSampleTokens = hamtaLocalSample ? hamtaLocalSample.tokens : nextTokens;
         setTokens(alignedSampleTokens);
         syncWorkflowTranscript(alignedSampleTokens, `رونویسی محلی روی نمونه فارسی (${outcome.result.modelId})`);
+        const localSampleOk = Boolean(
+          hamtaLocalSample?.hamta.ok && hamtaLocalSample.hamta.status === 'COMPLETED',
+        );
+        const localSampleHamtaLine = hamtaLocalSample
+          ? describeHamtaCombinedStatus(hamtaLocalSample.hamta)
+          : 'هم‌ترازی همتا اجرا نشد';
         workflowRef.current?.setAsrState({
           state: nextTokens.length > 0 ? 'TRANSCRIPTION_COMPLETED' : 'NO_SPEECH_DETECTED',
           modelId: outcome.result.modelId,
           modelVersion: outcome.result.modelVersion,
-          message: `رونویسی محلی انجام شد (${nextTokens.length} واژه | RTF=${outcome.result.realTimeFactor}).`,
+          message: localSampleOk
+            ? `رونویسی محلی و همتا انجام شد (${alignedSampleTokens.length} واژه | RTF=${outcome.result.realTimeFactor}).`
+            : `رونویسی محلی انجام شد؛ ${localSampleHamtaLine} (${alignedSampleTokens.length} واژه).`,
         });
         setStatusNotice(
-          `رونویسی نمونه فارسی کامل شد (${nextTokens.length} واژه | ${outcome.result.modelId} | RTF=${outcome.result.realTimeFactor})`,
+          localSampleOk
+            ? `رونویسی نمونه فارسی و همتا کامل شد (${alignedSampleTokens.length} واژه | ${outcome.result.modelId})`
+            : `رونویسی نمونه فارسی کامل شد؛ ${localSampleHamtaLine} (${alignedSampleTokens.length} واژه | ${outcome.result.modelId})`,
         );
       }
     } catch (err) {

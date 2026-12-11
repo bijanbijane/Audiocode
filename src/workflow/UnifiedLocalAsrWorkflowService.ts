@@ -258,11 +258,15 @@ export class UnifiedLocalAsrWorkflowService {
           index: seg.index ?? idx,
           startSec: seg.startSec,
           endSec: seg.endSec,
-          text: seg.normalizedText || seg.rawText,
+          // Preserve raw vs normalized distinctly — never prefer normalized into the sole text/word surface.
+          text: seg.rawText,
+          rawText: seg.rawText,
+          normalizedText: seg.normalizedText,
           language: seg.language,
           timestampGranularity: seg.timestampGranularity,
           words: seg.words.map((w) => ({
-            word: w.normalizedWord || w.word,
+            word: w.word,
+            normalizedWord: w.normalizedWord,
             startSec: w.startSec,
             endSec: w.endSec,
             confidence: w.confidence,

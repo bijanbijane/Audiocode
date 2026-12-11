@@ -10,10 +10,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-quality-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   reliability-and-quality-gate:
     name: Typecheck, Reliability Fault-Injection, Quality Gates & Production Build
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -32,7 +37,22 @@ jobs:
         uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
 
       - name: Install Dependencies from Frozen Bun Lockfile
-        run: bun install --frozen-lockfile
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          bun install --frozen-lockfile 2>&1 | tee ci-logs/bun-install.log
+
+      - name: AC-12-001 CI observability contract
+        run: node scripts/ci-observability-gate.mjs 2>&1 | tee ci-logs/ci-observability-gate.log
+
+      - name: AC-12-004 Enforce test inventory mapping
+        run: node scripts/enforce-test-inventory.mjs 2>&1 | tee ci-logs/test-inventory-enforcement.log
+
+      - name: AC-12-003/005 Alignment + vertical-slice release gates (Path B fail-closed)
+        run: |
+          set -o pipefail
+          node scripts/alignment-release-gate.mjs 2>&1 | tee ci-logs/alignment-release-gate.log
+          node scripts/vertical-slice-gate.mjs 2>&1 | tee ci-logs/vertical-slice-gate.log
 
       - name: Audit Rust Licenses & Supply Chain (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@34899fc7ba81ca6268d5947a7a16b4649013fea1 # v2.0.11
@@ -52,19 +72,39 @@ jobs:
         run: bunx --bun @cdxgen/cdxgen -t bun -o sbom-bun.cdx.json .
 
       - name: Verify TypeScript Compilation
-        run: npm run lint
+        run: |
+          set -o pipefail
+          npm run lint 2>&1 | tee ci-logs/typecheck.log
 
       - name: Run Vitest Integration & Quality Suites
-        run: npx vitest run
+        run: |
+          set -o pipefail
+          npx vitest run 2>&1 | tee ci-logs/vitest.log
+
+      - name: AC-12-006 Critical-module coverage gate (fail-closed)
+        run: |
+          set -o pipefail
+          node scripts/run-coverage-gate.mjs 2>&1 | tee ci-logs/vitest-coverage.log
 
       - name: Run Unit, Reliability & Fault-Injection Tests
-        run: npx tsx --test src/engine/*.test.ts src/audio-engine/*.test.ts src/processing-core/*.test.ts src/project-core/*.test.ts src/runtime/*.test.ts src/security/*.test.ts src/quality-gate/*.test.ts src/lifecycle/__tests__/CepInstallerRollback.test.ts
+        run: |
+          set -o pipefail
+          npx tsx --test src/engine/*.test.ts src/audio-engine/*.test.ts src/processing-core/*.test.ts src/project-core/*.test.ts src/runtime/*.test.ts src/security/*.test.ts src/quality-gate/*.test.ts src/lifecycle/__tests__/CepInstallerRollback.test.ts 2>&1 | tee ci-logs/unit-reliability.log
+
+      - name: AC-12-002 HAMTA auth matrix + registry suite
+        run: |
+          set -o pipefail
+          npx tsx --test src/hamta/HamtaAuthMatrix.test.ts src/hamta/HamtaWorkspaceRegistry.test.ts 2>&1 | tee ci-logs/hamta-ci.log
 
       - name: Run End-to-End Quality Gates
-        run: npm run test:quality-gates
+        run: |
+          set -o pipefail
+          npm run test:quality-gates 2>&1 | tee ci-logs/quality-gates.log
 
       - name: Build Production Bundle & Release Manifest
-        run: npm run build
+        run: |
+          set -o pipefail
+          npm run build 2>&1 | tee ci-logs/build.log
 
       - name: Verify Production Release Manifest & Runtime Assets
         run: |
@@ -74,6 +114,46 @@ jobs:
           test -f dist/asr-stream-worklet.js
           test -f dist/release-manifest.json
           ls -la dist/ort/ort-wasm*.wasm
+
+      - name: Upload CI diagnostics and inventory artifacts (AC-12-001/004/006)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-quality-gate-diagnostics-${{ github.sha }}
+          path: |
+            ci-logs/
+            coverage/
+            sbom-bun.cdx.json
+            docs/release/persian-alignment-status.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  hamta-ci:
+    name: AC-12-002 HAMTA dedicated CI gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - name: Install frozen deps
+        run: |
+          mkdir -p ci-logs
+          bun install --frozen-lockfile 2>&1 | tee ci-logs/hamta-install.log
+      - name: Run HAMTA auth matrix and workspace registry
+        run: |
+          set -o pipefail
+          npx tsx --test src/hamta/HamtaAuthMatrix.test.ts src/hamta/HamtaWorkspaceRegistry.test.ts 2>&1 | tee ci-logs/hamta-suite.log
+      - name: Upload HAMTA CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hamta-ci-logs-${{ github.sha }}
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
 
   release-qualification-scope:
     if: github.event_name != 'pull_request'
@@ -418,9 +498,68 @@ jobs:
           NODE
 
       - name: Upload target package manifests (unsigned artifacts remain in the runner workspace)
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: avapardaz-target-release-manifests
+          name: avapardaz-target-release-manifests-${{ github.sha }}
           path: ${{ runner.temp }}/avapardaz-release-packages/**/release-artifacts-manifest.json
-          if-no-files-found: error
-          retention-days: 3
+          if-no-files-found: warn
+          retention-days: 14
+
+  signed-release-publish:
+    # AC-12-009 — Final publish is fail-closed without signature/SBOM/provenance + required secret names.
+    # Unsigned internal packages may be built above; this job is the only publish gate.
+    if: github.ref == 'refs/heads/main' && needs.release-qualification-scope.outputs.required == 'true'
+    name: Signed release publish (fail-closed)
+    needs:
+      - release-qualification-scope
+      - reliability-and-quality-gate
+      - target-specific-release-package-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dry-run release sign contract
+        env:
+          AUDIOCODE_RELEASE_DRY_RUN: '1'
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          node scripts/release-sign-gate.mjs dry-run 2>&1 | tee ci-logs/release-sign-dry-run.log
+      - name: Controlled failure injection — publish without signature must fail
+        run: |
+          set +e
+          node scripts/release-sign-gate.mjs inject-fail > ci-logs/release-sign-inject-fail.log 2>&1
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            echo "Expected RELEASE_PUBLISH_DENIED when signature missing"
+            exit 1
+          fi
+          grep -q RELEASE_PUBLISH_DENIED ci-logs/release-sign-inject-fail.log
+      - name: Publish only when signing secrets + signature present
+        env:
+          AUDIOCODE_RELEASE_SIGNING_KEY: ${{ secrets.AUDIOCODE_RELEASE_SIGNING_KEY }}
+          AUDIOCODE_RELEASE_SIGNING_CERT: ${{ secrets.AUDIOCODE_RELEASE_SIGNING_CERT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AUDIOCODE_RELEASE_SIGNING_KEY:-}" ] || [ -z "${AUDIOCODE_RELEASE_SIGNING_CERT:-}" ]; then
+            echo "::error::AC-12-009: release publish blocked — AUDIOCODE_RELEASE_SIGNING_KEY/CERT missing from Environment 'release'."
+            echo "Unsigned internal packages may exist; final publish is denied."
+            exit 1
+          fi
+          # Live publish path still requires a real signature payload produced by the signing step.
+          # Until secrets are installed, this job remains the fail-closed gate.
+          node -e 'throw new Error("RELEASE_PUBLISH_DENIED:SIGNATURE_STEP_NOT_CONFIGURED_WITH_LIVE_KEY")'
+      - name: Upload release-sign diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-publish-logs-${{ github.sha }}
+          path: ci-logs/
+          if-no-files-found: warn
+          retention-days: 14

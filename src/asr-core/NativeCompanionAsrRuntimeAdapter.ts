@@ -72,7 +72,8 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
 
   private activeModelId: string | null = null;
   private activeModelVersion: string | null = null;
-  private activeModelSha256: string = '0'.repeat(64);
+  /** Empty until a verified non-zero 64-hex digest is loaded; never a zero-filled placeholder. */
+  private activeModelSha256: string = '';
   private activeJobId: string | null = null;
   private inferenceVerified = false;
   private lastErrorCode: AsrRuntimeHealthReport['lastErrorCode'] = null;
@@ -312,6 +313,13 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
           modelId: request.modelDescriptor?.modelId ?? this.activeModelId ?? undefined,
           languageHint: request.languageHint ?? 'fa',
           signal: jobAbort.signal,
+          correlation: {
+            projectId: request.projectId,
+            sourceAssetId: request.sourceAssetId,
+            sourceAssetSha256: request.sourceAssetSha256,
+            callerJobId: request.jobId,
+            correlationId: request.jobId,
+          },
           onProgress: (job) => {
             request.onProgress?.({
               jobId: request.jobId,
@@ -344,7 +352,8 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
           modelId: companionRes.modelId,
           architecture: mappedArchitecture,
           quantization: mappedQuantization,
-          offlineVerified: true,
+          // AC-15-005 — intermediate nativeResult flag; canonical offlineVerified gated on digest later.
+          offlineVerified: isRealModelSha256Hex(this.activeModelSha256) as true,
           durationSec: companionRes.durationSec,
           processingTimeMs: companionRes.processingTimeMs,
           realTimeFactor: companionRes.realTimeFactor,
@@ -406,7 +415,7 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
           modelId: companionRes.modelId,
           architecture: mappedArchitecture,
           quantization: mappedQuantization,
-          offlineVerified: true,
+          offlineVerified: isRealModelSha256Hex(this.activeModelSha256) as true,
           durationSec: companionRes.durationSec,
           processingTimeMs: companionRes.processingTimeMs,
           realTimeFactor: companionRes.realTimeFactor,
@@ -445,14 +454,27 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
         });
       }
 
+      const modelVersion =
+        request.modelDescriptor?.modelVersion?.trim() || this.activeModelVersion?.trim() || '';
+      const modelSha256Hex =
+        request.modelDescriptor?.verifiedSha256Hex?.trim().toLowerCase() ||
+        this.activeModelSha256.trim().toLowerCase() ||
+        '';
+      assertNativeModelProvenance({
+        modelVersion,
+        modelSha256Hex,
+        runtimeTarget: this.runtimeTarget,
+        jobId: request.jobId,
+      });
+
       const canonical = normalizeNativeResultToCanonical({
         jobId: request.jobId,
         runtimeTarget: this.runtimeTarget,
         runtimeName: this.runtimeName,
         nativeResult,
         durationSec,
-        modelVersion: request.modelDescriptor?.modelVersion ?? this.activeModelVersion ?? nativeResult.quantization,
-        modelSha256Hex: request.modelDescriptor?.verifiedSha256Hex ?? this.activeModelSha256,
+        modelVersion,
+        modelSha256Hex,
         processingTimeMs: Math.max(1, Math.round(performance.now() - startedMs)),
         peakMemoryBytes: this.budget.getSnapshot().highWaterMarkBytes,
       });
@@ -527,6 +549,52 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
   }
 }
 
+const QUANTIZATION_AS_VERSION_RE = /^(INT8|FP32|INT4|FP16|UINT8|BF16)$/i;
+const REAL_SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+/** True only for a non-empty, non-zero-filled 64-hex digest. */
+export function isRealModelSha256Hex(value: string | null | undefined): boolean {
+  const sha = (value ?? '').trim().toLowerCase();
+  return REAL_SHA256_HEX_RE.test(sha) && !/^0+$/.test(sha);
+}
+
+/** True when the candidate version string is a quantization label, not a model revision. */
+export function isQuantizationModelVersionLabel(value: string | null | undefined): boolean {
+  return QUANTIZATION_AS_VERSION_RE.test((value ?? '').trim());
+}
+
+/**
+ * Refuses quantization-as-version and empty/zero SHA. offlineVerified requires a real digest.
+ * Throws AsrRuntimeError MODEL_PROVENANCE_UNAVAILABLE when provenance cannot be verified.
+ */
+export function assertNativeModelProvenance(params: {
+  readonly modelVersion: string;
+  readonly modelSha256Hex: string;
+  readonly runtimeTarget: 'NATIVE_COMPANION_CPU';
+  readonly jobId?: string;
+}): void {
+  const version = params.modelVersion.trim();
+  const sha = params.modelSha256Hex.trim().toLowerCase();
+  if (!version || isQuantizationModelVersionLabel(version)) {
+    throw new AsrRuntimeError({
+      code: 'MODEL_PROVENANCE_UNAVAILABLE',
+      message:
+        'Native ASR modelVersion must be an immutable artifact revision; quantization labels (INT8/FP32/…) are refused.',
+      runtimeTarget: params.runtimeTarget,
+      jobId: params.jobId,
+    });
+  }
+  if (!isRealModelSha256Hex(sha)) {
+    throw new AsrRuntimeError({
+      code: 'MODEL_PROVENANCE_UNAVAILABLE',
+      message:
+        'Native ASR modelSha256Hex must be a verified non-zero 64-hex digest; empty or zero-filled digests are refused.',
+      runtimeTarget: params.runtimeTarget,
+      jobId: params.jobId,
+    });
+  }
+}
+
 /**
  * Normalizes a Native Companion `LocalNeuralTranscriptionResult` into the exact canonical
  * `AvapardazTranscriptResult` v2.0.0 schema so Browser and Native outputs are structurally identical.
@@ -542,8 +610,16 @@ export function normalizeNativeResultToCanonical(params: {
   readonly processingTimeMs: number;
   readonly peakMemoryBytes: number;
 }): AvapardazTranscriptResult {
+  assertNativeModelProvenance({
+    modelVersion: params.modelVersion,
+    modelSha256Hex: params.modelSha256Hex,
+    runtimeTarget: params.runtimeTarget,
+    jobId: params.jobId,
+  });
+
   const { nativeResult, durationSec } = params;
   const total16k = Math.max(0, Math.round(durationSec * 16_000));
+  const offlineVerified = isRealModelSha256Hex(params.modelSha256Hex);
 
   const segments: AvapardazTranscriptSegment[] = [];
   let prevSegEndSample = 0;
@@ -559,8 +635,12 @@ export function normalizeNativeResultToCanonical(params: {
     const words: AvapardazWordSpan[] = [];
     let prevWordEnd = startSample16k;
     for (const w of seg.words ?? []) {
-      const ws = Math.max(prevWordEnd, Math.min(endSample16k, Math.round(w.startSec * 16_000)));
-      const we = Math.max(ws, Math.min(endSample16k, Math.round(w.endSec * 16_000)));
+      const rawStartSample = Math.round(w.startSec * 16_000);
+      const rawEndSample = Math.round(w.endSec * 16_000);
+      // Clamp to segment bounds without inventing duration for clipped/zero/negative spans.
+      const ws = Math.max(prevWordEnd, Math.min(endSample16k, rawStartSample));
+      const weUnclamped = Math.min(endSample16k, rawEndSample);
+      const we = weUnclamped >= ws ? weUnclamped : ws;
       prevWordEnd = we;
       words.push({
         word: w.word,
@@ -599,8 +679,15 @@ export function normalizeNativeResultToCanonical(params: {
     });
   }
 
-  const rawText = segments.map((s) => s.rawText).join(' ').trim();
-  const normalizedText = segments.map((s) => s.normalizedText).join(' ').trim();
+  // Prefer the engine's already-reconciled top-level rawText when present so overlap
+  // cannot re-enter via segment re-join; fall back to segment join for legacy payloads.
+  const joinedRaw = segments.map((s) => s.rawText).join(' ').trim();
+  const rawText = (nativeResult.rawText || '').trim() || joinedRaw;
+  const normalizedText =
+    (nativeResult.normalizedByProfile?.['MIXED-NORM-V1'] || '').trim() ||
+    segments.map((s) => s.normalizedText).join(' ').trim() ||
+    normalizeWithProfile(rawText, 'MIXED-NORM-V1') ||
+    rawText;
   const realTimeFactor =
     durationSec > 0 ? Number(((params.processingTimeMs / 1000) / durationSec).toFixed(4)) : 0;
 
@@ -611,11 +698,11 @@ export function normalizeNativeResultToCanonical(params: {
     runtimeName: params.runtimeName,
     executionProvider: 'cpu',
     modelId: nativeResult.modelId,
-    modelVersion: params.modelVersion,
-    modelSha256Hex: params.modelSha256Hex,
+    modelVersion: params.modelVersion.trim(),
+    modelSha256Hex: params.modelSha256Hex.trim().toLowerCase(),
     architecture: nativeResult.architecture,
     normalizationVersion: PERSIAN_NORMALIZATION_CONTRACT_VERSION,
-    offlineVerified: true,
+    offlineVerified,
     sampleRateHz: 16000,
     durationSec: Number(durationSec.toFixed(6)),
     processingTimeMs: params.processingTimeMs,

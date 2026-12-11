@@ -779,6 +779,22 @@ export class CompanionWebClient {
           filename: safeFilename,
           languageHint: params.languageHint ?? 'auto',
           modelId: params.modelId,
+          // AC-15-006 — propagate caller project/asset/correlation into Companion jobs.
+          ...(params.correlation?.projectId
+            ? { projectId: params.correlation.projectId }
+            : {}),
+          ...(params.correlation?.sourceAssetId
+            ? { sourceAssetId: params.correlation.sourceAssetId }
+            : {}),
+          ...(params.correlation?.sourceAssetSha256
+            ? { sourceAssetSha256: params.correlation.sourceAssetSha256 }
+            : {}),
+          ...(params.correlation?.callerJobId
+            ? { callerJobId: params.correlation.callerJobId }
+            : {}),
+          ...(params.correlation?.correlationId
+            ? { correlationId: params.correlation.correlationId }
+            : {}),
         },
         params.signal,
       );

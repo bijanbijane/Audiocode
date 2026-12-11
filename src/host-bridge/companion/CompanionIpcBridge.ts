@@ -529,8 +529,29 @@ export class CompanionIpcBridge {
       if (audioSourceCount !== 1) {
         return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT requires exactly one audio source.' };
       }
-      if (p.ownerId !== undefined || p.projectId !== undefined) {
-        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'Owner and project identity must come from the authenticated IPC session.' };
+      // Session ownership must never be client-forged. Caller project/asset correlation
+      // (projectId / sourceAssetId / sourceAssetSha256 / callerJobId) is allowed for lineage.
+      if (p.ownerId !== undefined) {
+        return {
+          ok: false,
+          code: 'IPC_INVALID_PAYLOAD',
+          message: 'Owner identity must come from the authenticated IPC session.',
+        };
+      }
+      if (p.projectId !== undefined && (typeof p.projectId !== 'string' || p.projectId.trim().length === 0 || p.projectId.length > 256)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT projectId must be a non-empty string when provided.' };
+      }
+      if (p.sourceAssetId !== undefined && (typeof p.sourceAssetId !== 'string' || p.sourceAssetId.trim().length === 0 || p.sourceAssetId.length > 256)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT sourceAssetId must be a non-empty string when provided.' };
+      }
+      if (p.sourceAssetSha256 !== undefined && (typeof p.sourceAssetSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(p.sourceAssetSha256))) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT sourceAssetSha256 must be a 64-char hex digest when provided.' };
+      }
+      if (p.callerJobId !== undefined && (typeof p.callerJobId !== 'string' || p.callerJobId.trim().length === 0 || p.callerJobId.length > 256)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT callerJobId must be a non-empty string when provided.' };
+      }
+      if (p.correlationId !== undefined && (typeof p.correlationId !== 'string' || p.correlationId.trim().length === 0 || p.correlationId.length > 256)) {
+        return { ok: false, code: 'IPC_INVALID_PAYLOAD', message: 'JOB_SUBMIT correlationId must be a non-empty string when provided.' };
       }
       if (p.maxChunkDurationSec !== undefined &&
         (typeof p.maxChunkDurationSec !== 'number' || !Number.isFinite(p.maxChunkDurationSec) || p.maxChunkDurationSec < 10 || p.maxChunkDurationSec > 30)) {

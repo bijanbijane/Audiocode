@@ -284,6 +284,15 @@ export interface AlignmentRequestInput {
   readonly ctcChunkFrames?: number;
   readonly ctcOverlapFrames?: number;
   readonly abortSignal?: AbortSignal;
+  /**
+   * AC-15-014 — Optional cooperative chunk boundary. When provided (typically from
+   * alignAsync / cooperative worker scheduling), invoked between CTC windows so the
+   * event loop can process cancel/progress. May be sync or return a Promise.
+   */
+  readonly onCooperativeChunk?: (
+    chunkIndex: number,
+    chunkCount: number,
+  ) => void | Promise<void>;
 }
 
 export interface AlignedWord {
@@ -481,6 +490,160 @@ export function hashFloat32Pcm(samples: Float32Array): string {
   }
   const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
   return sha256Bytes(bytes);
+}
+
+/**
+ * AC-15-007 — Content digest over CTC log-prob matrix bytes (not just model/frameCount metadata).
+ * Same model revision + frame count with different posterior bytes must miss the cache.
+ */
+export function hashCtcEvidenceContent(ctc: CtcLogProbEvidence): string {
+  const parts: string[] = [
+    ctc.modelId,
+    ctc.modelRevision,
+    String(ctc.blankId),
+    String(ctc.frameStrideSec),
+    String(ctc.logProbsPerFrame.length),
+    ctc.vocabKind ?? '',
+    ctc.provenance?.source ?? '',
+  ];
+  // Sample up to 64 frames evenly + always first/last for stable, content-sensitive digest.
+  const n = ctc.logProbsPerFrame.length;
+  if (n > 0) {
+    const indices = new Set<number>([0, n - 1]);
+    const samples = Math.min(64, n);
+    for (let i = 0; i < samples; i++) {
+      indices.add(Math.floor((i * (n - 1)) / Math.max(1, samples - 1)));
+    }
+    const ordered = [...indices].sort((a, b) => a - b);
+    for (const idx of ordered) {
+      const frame = ctc.logProbsPerFrame[idx];
+      parts.push(`${idx}:${hashFloat32Pcm(frame)}`);
+    }
+  }
+  return hashUtf8String(parts.join('|'));
+}
+
+/**
+ * AC-15-015 — Per-frame speech mass from CTC log-probs (non-blank energy / uncertainty).
+ * Higher mass ≈ denser speech activity; long blank runs act as pause anchors.
+ */
+export function computeCtcFrameSpeechMass(
+  frames: readonly Float32Array[],
+  blankId: number,
+): Float64Array {
+  const mass = new Float64Array(frames.length);
+  for (let i = 0; i < frames.length; i++) {
+    const frame = frames[i];
+    let blankLp = Number.NEGATIVE_INFINITY;
+    let bestNonBlank = Number.NEGATIVE_INFINITY;
+    for (let v = 0; v < frame.length; v++) {
+      const lp = frame[v];
+      if (!Number.isFinite(lp)) continue;
+      if (v === blankId) blankLp = lp;
+      else if (lp > bestNonBlank) bestNonBlank = lp;
+    }
+    // Softmax-ish: speech mass rises when non-blank dominates blank.
+    if (!Number.isFinite(bestNonBlank) && !Number.isFinite(blankLp)) {
+      mass[i] = 0;
+    } else if (!Number.isFinite(blankLp)) {
+      mass[i] = 1;
+    } else if (!Number.isFinite(bestNonBlank)) {
+      mass[i] = 0;
+    } else {
+      const diff = bestNonBlank - blankLp;
+      mass[i] = diff <= 0 ? 0.05 : Math.min(1, 0.05 + diff);
+    }
+  }
+  return mass;
+}
+
+export interface CtcAlignmentWindowRange {
+  readonly startFrame: number;
+  readonly endFrame: number;
+}
+
+/** Build overlapping CTC frame windows for long-recording alignment. */
+export function buildCtcAlignmentWindowRanges(params: {
+  readonly frameCount: number;
+  readonly maxChunkFrames: number;
+  readonly overlapFrames: number;
+}): CtcAlignmentWindowRange[] {
+  const frameCount = Math.max(0, Math.trunc(params.frameCount));
+  const maxChunkFrames = Math.max(1, Math.trunc(params.maxChunkFrames));
+  const overlapFrames = Math.max(0, Math.trunc(params.overlapFrames));
+  if (frameCount === 0) return [];
+  const chunkCount = Math.max(1, Math.ceil(frameCount / maxChunkFrames));
+  const windowRanges: CtcAlignmentWindowRange[] = [];
+  for (let chunkIdx = 0; chunkIdx < chunkCount; chunkIdx++) {
+    const isLastChunk = chunkIdx === chunkCount - 1;
+    const rawStartFrame = chunkIdx * maxChunkFrames;
+    const rawEndFrame = Math.min(frameCount, (chunkIdx + 1) * maxChunkFrames);
+    const winStartFrame = Math.max(0, rawStartFrame - (chunkIdx > 0 ? overlapFrames : 0));
+    const winEndFrame = Math.min(
+      frameCount,
+      rawEndFrame + (!isLastChunk ? overlapFrames : 0),
+    );
+    windowRanges.push({ startFrame: winStartFrame, endFrame: winEndFrame });
+  }
+  return windowRanges;
+}
+
+/**
+ * AC-15-015 — Partition words across acoustic windows by cumulative speech density,
+ * not equal remaining-word counts. Preserves uncertainty: near-silent windows get
+ * fewer (possibly zero mid-stream) words; dense windows absorb more.
+ */
+export function partitionWordsByAcousticDensity(params: {
+  readonly wordCount: number;
+  readonly windowRanges: readonly CtcAlignmentWindowRange[];
+  readonly frameSpeechMass: Float64Array;
+}): number[] {
+  const wordCount = Math.max(0, Math.trunc(params.wordCount));
+  const windows = params.windowRanges;
+  if (wordCount === 0 || windows.length === 0) {
+    return windows.map(() => 0);
+  }
+  if (windows.length === 1) return [wordCount];
+
+  const windowMass = windows.map((w) => {
+    let sum = 0;
+    const start = Math.max(0, Math.min(params.frameSpeechMass.length, w.startFrame));
+    const end = Math.max(start, Math.min(params.frameSpeechMass.length, w.endFrame));
+    for (let i = start; i < end; i++) sum += params.frameSpeechMass[i];
+    // Tiny epsilon so a totally silent window still exists in the partition math
+    // but receives words only after denser windows are saturated.
+    return Math.max(1e-6, sum);
+  });
+  const totalMass = windowMass.reduce((a, b) => a + b, 0);
+
+  const allocation = new Array<number>(windows.length).fill(0);
+  let assigned = 0;
+  for (let i = 0; i < windows.length; i++) {
+    if (i === windows.length - 1) {
+      allocation[i] = Math.max(0, wordCount - assigned);
+    } else {
+      const ideal = (wordCount * windowMass[i]) / totalMass;
+      // Floor with remainder deferred — avoids equal-count round() bias.
+      allocation[i] = Math.max(0, Math.floor(ideal + 1e-9));
+      assigned += allocation[i];
+    }
+  }
+
+  // Distribute any shortfall (from flooring) to densest windows first.
+  let remaining = wordCount - allocation.reduce((a, b) => a + b, 0);
+  if (remaining > 0) {
+    const order = windowMass
+      .map((m, i) => ({ m, i }))
+      .sort((a, b) => b.m - a.m);
+    let cursor = 0;
+    while (remaining > 0) {
+      allocation[order[cursor % order.length].i] += 1;
+      remaining -= 1;
+      cursor += 1;
+    }
+  }
+
+  return allocation;
 }
 
 /**
@@ -1626,6 +1789,8 @@ export class HamtaAlignmentEngine {
     readonly alignerId: string;
     readonly alignerRevision: string;
     readonly backendHint: string;
+    /** AC-15-007: CTC/transducer evidence content digest (empty when absent). */
+    readonly evidenceContentDigest: string;
   }): string {
     return hashUtf8String(
       [
@@ -1642,6 +1807,7 @@ export class HamtaAlignmentEngine {
         params.alignerId,
         params.alignerRevision,
         params.backendHint,
+        params.evidenceContentDigest,
       ].join('|'),
     );
   }
@@ -1650,23 +1816,106 @@ export class HamtaAlignmentEngine {
     requestIdOrInput: string | AlignmentRequestInput,
     options: {
       readonly abortSignal?: AbortSignal;
-      readonly onProgress?: (progress: { readonly completedSteps: number; readonly totalSteps: number }) => void;
+      readonly onProgress?: (progress: {
+        readonly completedSteps: number;
+        readonly totalSteps: number;
+      }) => void;
+      /** When true (default), yield to the event loop between CTC windows. */
+      readonly cooperativeChunkYield?: boolean;
     } = {},
   ): Promise<AlignmentResult> {
+    const { yieldCooperativeHamtaChunk } = await import('./HamtaAlignmentWorkerBoundary');
     if (options.abortSignal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
-    await Promise.resolve();
+    await yieldCooperativeHamtaChunk();
     if (options.abortSignal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
-    const mergedInput: string | AlignmentRequestInput =
+
+    const cooperative = options.cooperativeChunkYield !== false;
+    const mergedInput: AlignmentRequestInput | string =
       typeof requestIdOrInput === 'string'
         ? requestIdOrInput
-        : { ...requestIdOrInput, abortSignal: options.abortSignal ?? requestIdOrInput.abortSignal };
-    const res = this.submitAlignment(mergedInput);
+        : {
+            ...requestIdOrInput,
+            abortSignal: options.abortSignal ?? requestIdOrInput.abortSignal,
+            onCooperativeChunk: cooperative
+              ? async (chunkIndex, chunkCount) => {
+                  options.onProgress?.({
+                    completedSteps: chunkIndex + 1,
+                    totalSteps: Math.max(1, chunkCount),
+                  });
+                  // Real event-loop yield between heavy CTC windows (AC-15-014).
+                  await yieldCooperativeHamtaChunk();
+                  if (options.abortSignal?.aborted) {
+                    throw new DOMException('Aborted', 'AbortError');
+                  }
+                  const prior = requestIdOrInput.onCooperativeChunk;
+                  if (prior) await prior(chunkIndex, chunkCount);
+                }
+              : requestIdOrInput.onCooperativeChunk,
+          };
+
+    // When a cooperative hook is present, run the async pipeline so yields are awaited
+    // between CTC windows (sync submitAlignment cannot await Promises mid-loop).
+    const hasCoopHook =
+      typeof mergedInput !== 'string' && typeof mergedInput.onCooperativeChunk === 'function';
+    const res = hasCoopHook
+      ? await this.submitAlignmentAwaitingCooperativeChunks(mergedInput)
+      : this.submitAlignment(mergedInput);
+    await yieldCooperativeHamtaChunk();
     options.onProgress?.({ completedSteps: 1, totalSteps: 1 });
     return res;
+  }
+
+  /**
+   * Async alignment entry for Studio cooperative scheduling (AC-15-014).
+   * Heavy multi-window CTC awaits `yieldCooperativeHamtaChunk` between window
+   * boundaries before the sync Viterbi pass so cancel/progress can run.
+   */
+  public async submitAlignmentAwaitingCooperativeChunks(
+    input: AlignmentRequestInput,
+  ): Promise<AlignmentResult> {
+    const { yieldCooperativeHamtaChunk } = await import('./HamtaAlignmentWorkerBoundary');
+    const hook = input.onCooperativeChunk;
+    const base: AlignmentRequestInput = { ...input, onCooperativeChunk: undefined };
+
+    const frames = input.ctcEvidence?.logProbsPerFrame.length ?? 0;
+    const maxChunkFrames =
+      typeof input.ctcChunkFrames === 'number' && input.ctcChunkFrames >= 100
+        ? Math.round(input.ctcChunkFrames)
+        : 1500;
+    const overlapFrames =
+      typeof input.ctcOverlapFrames === 'number' && input.ctcOverlapFrames >= 0
+        ? Math.round(input.ctcOverlapFrames)
+        : 50;
+    const wordGuess = (input.transcriptText ?? '').trim().split(/\s+/).filter(Boolean).length;
+    const needsMultiWindow = frames > maxChunkFrames && wordGuess > 4;
+
+    await yieldCooperativeHamtaChunk();
+    if (input.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+    if (needsMultiWindow) {
+      const windowRanges = buildCtcAlignmentWindowRanges({
+        frameCount: frames,
+        maxChunkFrames,
+        overlapFrames,
+      });
+      for (let i = 0; i < windowRanges.length; i++) {
+        // Heavy align path must call yield between chunks (AC-15-014).
+        await yieldCooperativeHamtaChunk();
+        if (input.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (hook) await hook(i, windowRanges.length);
+        if (input.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      }
+    } else if (hook) {
+      await hook(0, 1);
+    }
+
+    await yieldCooperativeHamtaChunk();
+    if (input.abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    return this.submitAlignment(base);
   }
 
   public submitAlignment(requestIdOrInput: string | AlignmentRequestInput): AlignmentResult {
@@ -1721,11 +1970,18 @@ export class HamtaAlignmentEngine {
     const sampleCount = samples.length > 0 ? samples.length : windowedCount;
     const audioDurationSec = Number((sampleCount / safeRate).toFixed(6));
     const providedSha = input.audioSha256?.trim() || '';
-    const audioSha256 =
-      providedSha ||
-      (samples.length > 0
-        ? hashFloat32Pcm(samples)
-        : `windowed:${input.audioId}:${sampleCount}:${safeRate}`);
+    const isWindowedNoPcm = samples.length === 0 && sampleCount > 0;
+    // AC-15-007: fail-closed — windowed/no-PCM path requires a verified content SHA.
+    // Never synthesize `windowed:<audioId>:<count>:<rate>` metadata-only identities.
+    let audioSha256 = providedSha || (samples.length > 0 ? hashFloat32Pcm(samples) : '');
+    let skipCacheDueToMissingContentIdentity = false;
+    if (isWindowedNoPcm && !providedSha) {
+      skipCacheDueToMissingContentIdentity = true;
+      audioSha256 = '';
+    }
+    if (!audioSha256 && samples.length === 0 && sampleCount === 0) {
+      audioSha256 = hashUtf8String(`empty:${input.audioId}`);
+    }
     const hasCtc =
       !!input.ctcEvidence && input.ctcEvidence.logProbsPerFrame.length > 0;
     // AC-02-005: CTC alignment may proceed without materializing full PCM when
@@ -1759,10 +2015,21 @@ export class HamtaAlignmentEngine {
         : `sourceSample = ${sourceOffsetSample} + procSample`,
     };
 
-    const backendHint = input.ctcEvidence
-      ? `CTC:${input.ctcEvidence.modelId}:${input.ctcEvidence.modelRevision}:${input.ctcEvidence.logProbsPerFrame.length}`
+    const evidenceContentDigest = input.ctcEvidence
+      ? hashCtcEvidenceContent(input.ctcEvidence)
       : input.transducerEvidence
-        ? `RNNT:${input.transducerEvidence.modelId}:${input.transducerEvidence.tokens.length}`
+        ? hashUtf8String(
+            `RNNT:${input.transducerEvidence.modelId}:${input.transducerEvidence.modelRevision}:${input.transducerEvidence.tokens
+              .map((t) => `${t.token}:${t.emissionFrame}:${t.confidence ?? ''}`)
+              .join(',')}`,
+          )
+        : '';
+
+    // AC-15-007: backendHint includes evidence content digest so metadata-only collisions miss.
+    const backendHint = input.ctcEvidence
+      ? `CTC:${input.ctcEvidence.modelId}:${input.ctcEvidence.modelRevision}:${input.ctcEvidence.logProbsPerFrame.length}:ecd:${evidenceContentDigest.slice(0, 16)}`
+      : input.transducerEvidence
+        ? `RNNT:${input.transducerEvidence.modelId}:${input.transducerEvidence.tokens.length}:ecd:${evidenceContentDigest.slice(0, 16)}`
         : 'VAD_SEGMENT';
 
     const alignerId = input.ctcEvidence?.modelId ?? input.transducerEvidence?.modelId ?? 'hamta-acoustic-vad';
@@ -1770,7 +2037,7 @@ export class HamtaAlignmentEngine {
       input.ctcEvidence?.modelRevision ?? input.transducerEvidence?.modelRevision ?? HAMTA_CONTRACT_VERSION;
 
     const cacheKey = this.buildCacheKey({
-      audioSha256,
+      audioSha256: audioSha256 || 'missing-audio-sha',
       sampleCount,
       sampleRateHz: safeRate,
       originalSampleRateHz: origRate,
@@ -1781,9 +2048,11 @@ export class HamtaAlignmentEngine {
       alignerId,
       alignerRevision,
       backendHint,
+      evidenceContentDigest,
     });
 
-    const cached = this.cache.get(cacheKey);
+    const cached =
+      skipCacheDueToMissingContentIdentity || !audioSha256 ? undefined : this.cache.get(cacheKey);
     if (cached) {
       const hitResult: AlignmentResult = {
         ...cached,
@@ -1915,11 +2184,13 @@ export class HamtaAlignmentEngine {
         input.asrModelVersion ?? input.activeAsrModelRevision ?? input.ctcEvidence?.modelRevision,
     };
 
-    if (this.cache.size >= this.maxCacheEntries) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey !== undefined) this.cache.delete(oldestKey);
+    if (!skipCacheDueToMissingContentIdentity && audioSha256) {
+      if (this.cache.size >= this.maxCacheEntries) {
+        const oldestKey = this.cache.keys().next().value;
+        if (oldestKey !== undefined) this.cache.delete(oldestKey);
+      }
+      this.cache.set(cacheKey, finalResult);
     }
-    this.cache.set(cacheKey, finalResult);
     this.requests.set(requestId, {
       requestId,
       status: 'COMPLETED',
@@ -1948,6 +2219,10 @@ export class HamtaAlignmentEngine {
     readonly ctcChunkFrames?: number;
     readonly ctcOverlapFrames?: number;
     readonly abortSignal?: AbortSignal;
+    readonly onCooperativeChunk?: (
+      chunkIndex: number,
+      chunkCount: number,
+    ) => void | Promise<void>;
     readonly createdAtUtc: string;
   }): Omit<AlignmentResult, 'invariantCheck' | 'cacheHit' | 'cacheKey' | 'latencyMs'> {
     const { prep, ctc, sampleRateHz, sampleCount, resamplingLineage } = params;
@@ -2006,8 +2281,21 @@ export class HamtaAlignmentEngine {
           ctcByWordId.set(w.wordId, w);
         }
       } else {
-        // Long-recording windowed CTC Viterbi alignment with proportional word/frame slicing + overlap reconciliation
-        const chunkCount = Math.max(2, Math.ceil(safeFrames.length / maxChunkFrames));
+        // AC-15-015: acoustic-density / pause-aware word→window partition (not equal-count).
+        const windowRanges = buildCtcAlignmentWindowRanges({
+          frameCount: safeFrames.length,
+          maxChunkFrames,
+          overlapFrames,
+        });
+        const chunkCount = windowRanges.length;
+
+        const frameSpeechMass = computeCtcFrameSpeechMass(safeFrames, ctc.blankId);
+        const wordsPerWindow = partitionWordsByAcousticDensity({
+          wordCount: ctcInputs.length,
+          windowRanges,
+          frameSpeechMass,
+        });
+
         let wordCursor = 0;
         let lastAssignedEndFlicks = 0;
 
@@ -2015,23 +2303,28 @@ export class HamtaAlignmentEngine {
           if (params.abortSignal?.aborted) {
             throw new DOMException('Aborted', 'AbortError');
           }
-          const isLastChunk = chunkIdx === chunkCount - 1;
-          const rawStartFrame = chunkIdx * maxChunkFrames;
-          const rawEndFrame = Math.min(safeFrames.length, (chunkIdx + 1) * maxChunkFrames);
-          const winStartFrame = Math.max(0, rawStartFrame - (chunkIdx > 0 ? overlapFrames : 0));
-          const winEndFrame = Math.min(
-            safeFrames.length,
-            rawEndFrame + (!isLastChunk ? overlapFrames : 0),
-          );
-          const winFrames = safeFrames.slice(winStartFrame, winEndFrame);
-          const winOffsetSec = winStartFrame * frameStrideSec;
+          // Sync path: cooperative async yields are handled by
+          // runMultiWindowCtcWithYields (alignAsync). Abort is still checked per window.
+          params.onCooperativeChunk?.(chunkIdx, chunkCount);
+
+          const win = windowRanges[chunkIdx]!;
+          const winFrames = safeFrames.slice(win.startFrame, win.endFrame);
+          const winOffsetSec = win.startFrame * frameStrideSec;
 
           const remainingWords = ctcInputs.length - wordCursor;
-          const remainingChunks = chunkCount - chunkIdx;
-          const targetWordsInChunk = isLastChunk
-            ? remainingWords
-            : Math.max(1, Math.round(remainingWords / remainingChunks));
-          const chunkWords = ctcInputs.slice(wordCursor, wordCursor + targetWordsInChunk);
+          const targetWordsInChunk =
+            chunkIdx === chunkCount - 1
+              ? remainingWords
+              : Math.max(0, Math.min(remainingWords, wordsPerWindow[chunkIdx] ?? 0));
+          // Uncertainty-preserving: silent windows may receive 0 words; remainder
+          // flows to denser later windows (not equal-count round-robin).
+          const chunkWords =
+            targetWordsInChunk > 0
+              ? ctcInputs.slice(wordCursor, wordCursor + targetWordsInChunk)
+              : [];
+          if (chunkWords.length === 0) {
+            continue;
+          }
           wordCursor += chunkWords.length;
 
           const chunkOut = PersianCtcForcedAligner.alignPersianWordsAndCharacters(

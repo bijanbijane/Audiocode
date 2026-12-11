@@ -91,6 +91,18 @@ export class AutosaveCoordinator<T> {
     }
   }
 
+  /**
+   * Clears any armed timer and drops the pending mutation without persisting.
+   * Use only with explicit unsaved-work semantics at a project-switch barrier.
+   */
+  public cancelPendingMutation(): void {
+    this.cancel();
+    this.pending = null;
+    this.firstScheduledAtMs = null;
+    this.retryCount = 0;
+    this.setState('CLEAN');
+  }
+
   public async flush(): Promise<boolean> {
     this.cancel();
     if (!this.pending) {
@@ -98,6 +110,23 @@ export class AutosaveCoordinator<T> {
       return true;
     }
     return this.executeSave();
+  }
+
+  /**
+   * Explicit project-switch barrier: either flush+await the pending project mutation,
+   * or cancel it with deliberate unsaved semantics. After this returns, schedules for
+   * a different projectId are allowed.
+   */
+  public async beginProjectSwitch(params: {
+    readonly mode: 'flush' | 'cancel';
+  }): Promise<{ readonly flushed: boolean; readonly cancelled: boolean }> {
+    if (params.mode === 'cancel') {
+      const hadPending = this.pending !== null;
+      this.cancelPendingMutation();
+      return { flushed: false, cancelled: hadPending };
+    }
+    const flushed = await this.flush();
+    return { flushed, cancelled: false };
   }
 
   private arm(): void {

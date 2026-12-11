@@ -746,6 +746,12 @@ export class LocalCompanionService {
     readonly uploadId?: string;
     readonly transferId?: string;
     readonly ownerId: string;
+    /** Caller Studio / Project Library identity for durable job correlation. */
+    readonly projectId?: string;
+    readonly sourceAssetId?: string;
+    readonly sourceAssetSha256?: string;
+    readonly callerJobId?: string;
+    readonly correlationId?: string;
     readonly filename?: string;
     readonly sourceIdentity?: CompanionSourceIdentity;
     readonly maxChunkDurationSec?: number;
@@ -945,11 +951,41 @@ export class LocalCompanionService {
       errorMessage: null,
     };
 
+    // AC-15-006 — preserve caller project/asset/correlation identity (never hardcode when provided).
+    const callerProjectId =
+      (typeof params.projectId === 'string' && params.projectId.trim()) ||
+      (typeof params.sourceIdentity?.projectId === 'string' && params.sourceIdentity.projectId.trim()) ||
+      'companion-local';
+    const callerAssetId =
+      (typeof params.sourceAssetId === 'string' && params.sourceAssetId.trim()) ||
+      (typeof params.sourceIdentity?.assetId === 'string' && params.sourceIdentity.assetId.trim()) ||
+      undefined;
+    const callerCorrelationId =
+      (typeof params.correlationId === 'string' && params.correlationId.trim()) ||
+      (typeof params.callerJobId === 'string' && params.callerJobId.trim()) ||
+      (typeof params.sourceIdentity?.correlationId === 'string' &&
+        params.sourceIdentity.correlationId.trim()) ||
+      undefined;
+    if (typeof params.sourceAssetSha256 === 'string' && params.sourceAssetSha256.trim()) {
+      mergedSourceIdentity = {
+        ...mergedSourceIdentity,
+        audioSha256: params.sourceAssetSha256.trim(),
+      };
+    }
+    const preservedSourceIdentity: CompanionSourceIdentity = {
+      ...(mergedSourceIdentity ?? {}),
+      projectId: callerProjectId,
+      ...(callerAssetId ? { assetId: callerAssetId } : {}),
+      ...(callerCorrelationId ? { correlationId: callerCorrelationId } : {}),
+    };
     const entry: InternalJobEntry = {
-      record: initialRecord,
+      record: {
+        ...initialRecord,
+        sourceIdentity: preservedSourceIdentity,
+      },
       abortController,
       ownerId: params.ownerId.trim(),
-      projectId: 'companion-local',
+      projectId: callerProjectId,
     };
     this.jobs.set(jobId, entry);
     try {
@@ -1021,6 +1057,16 @@ export class LocalCompanionService {
 
         if (entry.record.status === 'CANCELLED') {
           finalTransferState = 'CANCELLED';
+          // Late return after cancel: ensure CANCELLED is durable before exit.
+          entry.record = {
+            ...entry.record,
+            status: 'CANCELLED',
+            errorCode: entry.record.errorCode ?? 'TRANSCRIPTION_CANCELLED',
+            errorMessage:
+              entry.record.errorMessage ?? 'Transcription job cancelled by user.',
+            updatedAtIso: new Date().toISOString(),
+          };
+          this.persistDurableJobs();
           return;
         }
         entry.record = {
@@ -1107,7 +1153,7 @@ export class LocalCompanionService {
     const entry = this.jobs.get(jobId);
     if (!entry || entry.ownerId !== ownerId) return { ok: false };
     if (entry.record.status === 'RUNNING' || entry.record.status === 'QUEUED') {
-      entry.abortController.abort();
+      // AC-15-011 — durable terminal CANCELLED before capacity release / ACK.
       entry.record = {
         ...entry.record,
         status: 'CANCELLED',
@@ -1115,6 +1161,8 @@ export class LocalCompanionService {
         errorMessage: 'Transcription job cancelled by user.',
         updatedAtIso: new Date().toISOString(),
       };
+      this.persistDurableJobs();
+      entry.abortController.abort();
       this.syncLifecycleState();
     }
     return { ok: true, job: entry.record };
@@ -1354,6 +1402,12 @@ export class LocalCompanionService {
             uploadId: typeof p.uploadId === 'string' ? p.uploadId : undefined,
             transferId: typeof p.transferId === 'string' ? p.transferId : undefined,
             ownerId: sessionOwnerId,
+            projectId: typeof p.projectId === 'string' ? p.projectId : undefined,
+            sourceAssetId: typeof p.sourceAssetId === 'string' ? p.sourceAssetId : undefined,
+            sourceAssetSha256:
+              typeof p.sourceAssetSha256 === 'string' ? p.sourceAssetSha256 : undefined,
+            callerJobId: typeof p.callerJobId === 'string' ? p.callerJobId : undefined,
+            correlationId: typeof p.correlationId === 'string' ? p.correlationId : undefined,
             filename: typeof p.filename === 'string' ? p.filename : undefined,
             sourceIdentity,
             maxChunkDurationSec: typeof p.maxChunkDurationSec === 'number' ? p.maxChunkDurationSec : undefined,

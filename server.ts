@@ -355,7 +355,7 @@ async function startServer() {
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
 
-  // AC-02-006/007: mount primary domain routers via composition registrar.
+  // AC-02-006/007 + AC-10-001/AC-12-002: domain routers with AuthN/AuthZ on HAMTA benchmark.
   mountExpressDomainRouters(
     app,
     createExpressDomainRegistry([
@@ -377,14 +377,18 @@ async function startServer() {
         authoritative: true,
         router: smartEditRouter,
       },
-      {
-        family: 'HAMTA_BENCHMARK',
-        owner: 'HamtaBenchmarkHttpRouter',
-        mountPath: '/api/v1/benchmark/hamta',
-        authoritative: true,
-        router: createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry),
-      },
     ]),
+  );
+  app.use(
+    '/api/v1/benchmark/hamta',
+    audioApiSecurityGuard.middleware({
+      requireAuth: true,
+      requireReplayProtection: true,
+      requiredScope: 'asr-core:admin',
+      rateLimitBucket: 'hamta-mutation',
+      rateLimitMax: 40,
+    }),
+    createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry),
   );
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.

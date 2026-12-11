@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "description": "AC-12-004 approved exclusions. Every exclusion needs owner, reason, and ISO expiry. Unclassified tests fail closed.",
+  "exclusions": [
+    {
+      "path": "src/engine/longFileStress.test.ts",
+      "owner": "runtime-owners",
+      "reason": "Long-running stress; owned by stress job (test:stress / dedicated CI).",
+      "expiry": "2027-06-01",
+      "ciJob": "stress-suite"
+    },
+    {
+      "path": "src/asr-core/__tests__/Phase1CANativeAsrStreamingIngestion.test.ts",
+      "owner": "asr-owners",
+      "reason": "Native streaming stress; owned by stress job.",
+      "expiry": "2027-06-01",
+      "ciJob": "stress-suite"
+    },
+    {
+      "path": "src/intelligence/SandboxHttpAccessGuard.test.ts",
+      "owner": "security-owners",
+      "reason": "Requires sandbox network fixtures; owned by security job.",
+      "expiry": "2027-06-01",
+      "ciJob": "security-sandbox"
+    },
+    {
+      "path": "src/platform/SpeechIntelligenceSandboxHttp.integration.test.ts",
+      "owner": "platform-owners",
+      "reason": "Sandbox HTTP integration; owned by security-sandbox job.",
+      "expiry": "2027-06-01",
+      "ciJob": "security-sandbox"
+    },
+    {
+      "path": "src/platform/__tests__/PlatformControlPlaneGateway.test.ts",
+      "owner": "platform-owners",
+      "reason": "Control-plane gateway; owned by platform-api / dedicated suite.",
+      "expiry": "2027-06-01",
+      "ciJob": "platform-control-plane"
+    },
+    {
+      "path": "src/platform/__tests__/PlatformControlPlaneHttpRouter.test.ts",
+      "owner": "platform-owners",
+      "reason": "Control-plane HTTP router; owned by platform-control-plane job.",
+      "expiry": "2027-06-01",
+      "ciJob": "platform-control-plane"
+    },
+    {
+      "path": "src/platform/__tests__/PlatformWebhookSecurity.test.ts",
+      "owner": "platform-owners",
+      "reason": "Webhook security; owned by platform-control-plane job.",
+      "expiry": "2027-06-01",
+      "ciJob": "platform-control-plane"
+    }
+  ]
+}

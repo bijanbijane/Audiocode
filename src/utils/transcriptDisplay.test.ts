@@ -126,5 +126,10 @@ test('buildCompanionTranscriptTokens handles segment-only Whisper output and zer
   assert.equal(whisperSeg.length, 2);
   assert.equal(whisperSeg[0].detectedLanguage, 'FA');
   assert.equal(whisperSeg[1].detectedLanguage, 'EN');
-  assert.equal(whisperSeg[0].alignmentSource, 'AcousticSnap');
+  assert.equal(whisperSeg[0].alignmentSource, 'Estimated');
+  assert.equal(whisperSeg[0].timingValid, false);
+  assert.equal(whisperSeg[0].alignmentGranularity, 'SEGMENT_LEVEL');
+  assert.equal(whisperSeg[1].alignmentSource, 'Estimated');
+  assert.equal(whisperSeg[1].timingValid, false);
+  assert.notEqual(whisperSeg[0].alignmentSource, 'AcousticSnap');
 });

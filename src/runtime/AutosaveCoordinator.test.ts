@@ -79,6 +79,37 @@ test('Project switch cannot redirect pending autosave to another project', () =>
   );
 });
 
+test('beginProjectSwitch flush barrier then allows a different project schedule', async () => {
+  const saved: string[] = [];
+  const coordinator = new AutosaveCoordinator<{ value: number }>(
+    async (mutation) => {
+      saved.push(mutation.projectId);
+      return true;
+    },
+    () => {},
+    { debounceMs: 60_000, nowMs: () => 100 },
+  );
+  coordinator.schedule({
+    projectId: 'proj-1',
+    expectedRevision: 1,
+    changeId: 'change-1',
+    value: { value: 1 },
+  });
+  const result = await coordinator.beginProjectSwitch({ mode: 'flush' });
+  assert.equal(result.flushed, true);
+  assert.deepEqual(saved, ['proj-1']);
+  coordinator.schedule({
+    projectId: 'proj-2',
+    expectedRevision: 1,
+    changeId: 'change-2',
+    value: { value: 2 },
+  });
+  assert.equal(coordinator.getPendingMutation()?.projectId, 'proj-2');
+  const cancelled = await coordinator.beginProjectSwitch({ mode: 'cancel' });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(coordinator.getPendingMutation(), null);
+});
+
 test('Conflict failures preserve pending work and report conflict', async () => {
   const states: AutosaveState[] = [];
   const coordinator = new AutosaveCoordinator<{ value: number }>(

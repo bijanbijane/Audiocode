@@ -129,10 +129,13 @@ test('AC-02-002: Studio ASR orchestration lives outside App and preserves proven
     pcm: new Float32Array(16000),
     sampleRateHz: 16000,
     hamtaWorkflow: {
+      ensureTranscriptVersionForAlignment: () => ({ versionId: 'tr_raw_test1' }),
       alignTrackWithHamta: async ({ request }) => {
         sawProvider = request.asrRuntimeProvider;
         assert.equal(request.transcriptOrigin, 'BROWSER_LOCAL_ASR');
+        assert.equal(request.transcriptRevisionId, 'tr_raw_test1');
         assert.ok(request.ctcEvidence);
+        assert.equal(request.audioSha256, 'b'.repeat(64));
         return {
           ok: true,
           tokens: [
@@ -155,7 +158,7 @@ test('AC-02-002: Studio ASR orchestration lives outside App and preserves proven
               rawPreserved: true,
             },
           ] as never,
-          result: null,
+          result: { effectiveGranularity: 'WORD_LEVEL' } as never,
         };
       },
     },
@@ -165,4 +168,7 @@ test('AC-02-002: Studio ASR orchestration lives outside App and preserves proven
   assert.equal(sawProvider, 'BROWSER_ONNX');
   assert.equal(result.alignedTokens.length, 1);
   assert.equal(result.ctcEvidence?.provenance?.source, 'ASR_FRAME_LOGPROBS');
+  assert.equal(result.hamta?.ok, true);
+  assert.equal(result.hamta?.status, 'COMPLETED');
+  assert.equal(result.transcriptRevisionId, 'tr_raw_test1');
 });
