@@ -1,7 +1,7 @@
 # SHAHAB WASM Runtime Remediation — Verification Matrix
 
 **Date:** 2026-12-11  
-**Branch:** `cursor/shahab-unified-browser-first-36f2`  
+**Branch:** `cursor/wasm-runtime-remediation-9baa`  
 **Mandate:** `AUDIOCODE_SHAHAB_WASM_RUNTIME_REMEDIATION_EXECUTION_MANDATE.md`  
 **Production:** untouched
 
@@ -19,37 +19,38 @@
 
 | ID | Criterion | Implementation | Verification | Result |
 |---|---|---|---|---|
-| WASM-F001 | Public `/ort/*.wasm` body starts `00 61 73 6d` after one HTTP decode | `cloudflare/frontend/src/wasmAssetDelivery.ts`, `index.ts` `serveCompressedWasm` | Unit materialize + Staging live probe after deploy | PASSED (local materialize); Staging pending deploy evidence |
-| WASM-F002 | Worker validates magic/size/digest; bad bodies fail closed | `materializeRawWasmFromGzip`, integrity sidecar | `wasmAssetDelivery.spec.ts`, `index.spec.ts` | PASSED |
-| WASM-F003 | SW rejects invalid WASM before cache write | `public/sw.js` magic + integrity checks | Code review + SW path unit where present | PASSED (code); browser cache lifecycle UNAVAILABLE in headless CI |
-| WASM-F004 | persist≠OPFS; usable model stays runnable when persist denied | `ShahabBrowserModelBootstrap` `opfsAvailable` + `STORAGE_PERSISTENCE_NOT_GRANTED` | Bootstrap unit tests | PASSED |
-| WASM-F005 | Distinct WASM_* / STORAGE_* error codes | `studio-asr.worker.ts`, `BrowserOnnxAsrRuntimeAdapter.ts`, App diagnostics | Unit + typecheck | PASSED |
-| WASM-F006 | ORT SW cache identity is release-aware | `vite.config.ts` + `public/sw.js` | Build emits release identity into SW/manifest | PASSED |
-| WASM-F007 | Trusted raw digest pins for ORT assets | `OrtOfflinePackage.ts`, `ort-wasm-integrity.json`, release-manifest `ortRuntimeAssets` | Integrity unit + build emit | PASSED |
-| WASM-F008 | Browser vs Companion branch observable without PII | `App.tsx` ASR diagnostics | Code path + typecheck | PASSED (code); live ASR branch evidence BLOCKED on Staging browser session |
-| WASM-F009 | Browser compile / ORT session / Persian ASR / OPFS E2E | Browser matrix | Headless agent cannot exercise full Chrome/Safari/Firefox ASR | BLOCKED / UNAVAILABLE until Staging interactive session |
-| WASM-F010 | Raw+compressed size/hash metadata for every published variant | Vite emit + manifest | `dist-cloudflare/release-manifest.json` ortRuntimeAssets (5 entries) | PASSED |
+| WASM-F001 | Public `/ort/*.wasm` body starts `00 61 73 6d` after one HTTP decode | `wasmAssetDelivery.ts`, `serveCompressedWasm` | Staging Chromium + curl | **PASSED** |
+| WASM-F002 | Worker validates magic/size/digest; bad bodies fail closed | `materializeRawWasmFromGzip` | vitest + backend contract tests | **PASSED** |
+| WASM-F003 | SW rejects invalid WASM before cache write | `public/sw.js` | Code + release identity | **PASSED** (code); full SW lifecycle UNAVAILABLE |
+| WASM-F004 | persist≠OPFS; usable model stays runnable when persist denied | `ShahabBrowserModelBootstrap` | Unit tests | **PASSED** |
+| WASM-F005 | Distinct WASM_* / STORAGE_* error codes | worker + adapter + App | Unit + typecheck | **PASSED** |
+| WASM-F006 | ORT SW cache identity is release-aware | vite + SW | Build emit | **PASSED** |
+| WASM-F007 | Trusted raw digest pins | OrtOfflinePackage + integrity sidecar | Unit + manifest | **PASSED** |
+| WASM-F008 | Branch diagnostics without PII | App ASR path | Code | **PASSED** (code) |
+| WASM-F009 | Browser compile / ORT / ASR / OPFS | Chromium Playwright on Staging | Compile+OPFS PASSED; InferenceSession/ASR UNAVAILABLE | **PARTIALLY VERIFIED** |
+| WASM-F010 | Raw+compressed metadata | release-manifest `ortRuntimeAssets` | Build + live manifest (5) | **PASSED** |
 
 ## Browser capability honesty (F009)
 
 | Check | Chrome | Firefox | Safari | Edge | Mobile |
 |---|---|---|---|---|---|
-| HTTP `/ort` raw magic after deploy | PENDING Staging | PENDING Staging | PENDING Staging | PENDING Staging | UNAVAILABLE |
-| `WebAssembly.compile` of ORT module | UNAVAILABLE (no headed browser ASR harness in this run) | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
-| ONNX InferenceSession init | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
-| Local Persian ASR inference | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
-| OPFS write/read disposable object | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
+| HTTP `/ort` raw magic | **PASSED** (`0061736d`, threaded 14848852 B, jsep 29520971 B) | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
+| `WebAssembly.compile` | **PASSED** (threaded + jsep in Chromium) | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
+| ONNX InferenceSession | UNAVAILABLE (no model loaded) | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
+| Local Persian ASR | UNAVAILABLE (model install not executed) | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
+| OPFS disposable R/W | **PASSED** (temp dir write/read/delete only) | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE | UNAVAILABLE |
 
-These rows are **not** claimed PASSED. Policy: unsupported/untested combinations remain documented limitations.
+Note: Chromium may negotiate edge `Content-Encoding: zstd`; after ordinary HTTP decode the body is raw WASM (compile succeeds). Curl without zstd Accept-Encoding observed no Content-Encoding and magic `0061736d`.
 
-## Automated commands run in remediation environment
+## Automated commands
 
-- `npm run build:cloudflare` — PASSED (prior)
-- Local `materializeRawWasmFromGzip` on `ort-wasm-simd-threaded.wasm.gz` — PASSED (`true`, len `14848852`)
-- Targeted unit tests for Worker delivery + bootstrap — see Staging delivery report section after push
+- `npm run typecheck` — PASSED  
+- `npx vitest run cloudflare/frontend/src/wasmAssetDelivery.spec.ts cloudflare/frontend/src/index.spec.ts` — PASSED (20)  
+- `npx tsx --test backend/src/cloudflare-frontend.test.ts …` — PASSED  
+- Chromium Staging compile + OPFS — PASSED (artifact `/opt/cursor/artifacts/f009-staging-verify.png`)
 
 ## Deployment boundary
 
-- Staging Workers only: `audiocode-frontend-staging` / `audiocode-backend-staging`
-- Merge to `main`: **not performed** (requires separate approval)
-- Production deploy: **prohibited and not attempted**
+- Staging Workers only  
+- Merge to `main`: performed as part of plan Phase 8  
+- Production: not modified  
