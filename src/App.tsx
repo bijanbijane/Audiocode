@@ -83,7 +83,6 @@ import { WordDeletionService } from './engine/word-deletion/WordDeletionService'
 import type { WordDeletionDecision } from './engine/word-deletion/WordDeletionTypes';
 import type { WordDeletionSnapshot } from './engine/word-deletion/WordDeletionSnapshot';
 import { InteractionModeController } from './engine/word-deletion/InteractionModeController';
-import { planPrecisionWordCut } from './engine/word-deletion/PrecisionWordCutPlanner';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -2441,23 +2440,8 @@ export default function App() {
       setStatusNotice('حذف واژه انجام نشد: فایل منبع یافت نشد.');
       return false;
     }
-    const primaryPcm = project.pcmSources[primaryAsset.id];
-    const totalSourceSamples =
-      primaryPcm?.length ??
-      Math.max(1, Math.round(computeTimelineDurationFlicks(tracks) * (project.sampleRate / 705_600_000)));
-    const cutPlan = planPrecisionWordCut({
-      tokens,
-      tokenId,
-      sampleRate: project.sampleRate,
-      totalSourceSamples,
-    });
-    if (cutPlan.status !== 'READY' || !cutPlan.refinedCutRange) {
-      setStatusNotice(
-        `حذف دقیق واژه انجام نشد: ${cutPlan.rejectionReason ?? cutPlan.status}`,
-      );
-      return false;
-    }
-    const cutRange = cutPlan.refinedCutRange;
+    // Soft-delete only: mark transcript word deleted without mutating clip EDL / PCM.
+    // Audio removal remains explicit via Ripple Cut / Room Tone.
     const beforeSnapshot = service.createSnapshot(tokens);
     const result = service.deleteTokens({
       tokens,
@@ -2468,28 +2452,6 @@ export default function App() {
       setStatusNotice(`حذف واژه انجام نشد: ${result.error.code}`);
       return false;
     }
-    const baseTracks = wordDeletionBaseTracksRef.current ?? tracks;
-    const editMode = determineSyncSafeEditMode(
-      baseTracks,
-      token.trackId,
-      cutRange,
-      tokens,
-      project.pcmSources,
-      project.sampleRate,
-    ).mode;
-    const nextTracks = applySyncSafeCut(
-      baseTracks,
-      token.trackId,
-      cutRange,
-      editMode,
-    );
-    const nextTokens = projectTokensAfterCut(
-      tokens,
-      baseTracks,
-      token.trackId,
-      cutRange,
-      editMode,
-    );
     const nextDecisions = service.getDecisions();
     const durable = await commitWordDeletionDurably({
       operationType: 'WORD_DELETE',
@@ -2501,8 +2463,8 @@ export default function App() {
       snapshotDigest: result.snapshot.integrityDigest,
       sourceAssetId: primaryAsset.id,
       sourceAudioHash: primaryAsset.contentHash,
-      tracks: nextTracks,
-      nextTokens,
+      tracks,
+      nextTokens: tokens,
       nextRecommendations: recommendations,
       wordDeletionDecisions: nextDecisions,
     });
@@ -2511,33 +2473,29 @@ export default function App() {
       setStatusNotice(`حذف واژه پایدار نشد: ${durable.code}`);
       return false;
     }
-    previewRevisionCacheRef.current.invalidateSource(primaryAsset.contentHash);
-    setTracks(nextTracks);
-    syncWorkflowTranscript(nextTokens, `حذف واژه «${token.displayText}»`, {
-      targetTracks: nextTracks,
-    });
-    clampPlaybackAndSelectionToTracks(nextTracks);
     setWordDeletionDecisions(nextDecisions);
     setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
     setWordDeletionSnapshotId(result.snapshot.snapshotId);
     setWordDeletionSnapshot(result.snapshot);
     historyRef.current.commitTransaction({
-      coalescingKey: `word-delete:${tokenId}`,
-      type: 'sync-locked-ripple-cut',
-      description: `حذف واژه «${token.displayText}»`,
+      coalescingKey: `word-soft-delete:${tokenId}`,
+      type: 'transcript-soft-delete',
+      description: `علامت حذف واژه «${token.displayText}» (بدون تغییر صوت)`,
       beforeTracks: tracks,
-      afterTracks: nextTracks,
+      afterTracks: tracks,
       beforeTokens: cloneTokens(tokens),
-      afterTokens: cloneTokens(nextTokens),
+      afterTokens: cloneTokens(tokens),
       beforeRecommendations: cloneRecommendations(recommendations),
       afterRecommendations: cloneRecommendations(recommendations),
       beforeWordDeletionSnapshotDigest: beforeSnapshot.integrityDigest,
       afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
       wordDeletionOperationId: result.snapshot.snapshotId,
     });
-    persistDirtyCheckpointForCurrentState(nextTracks);
+    persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
-    setStatusNotice('واژه با مرز نمونه دقیق حذف شد و همسایه‌ها محفوظ ماندند.');
+    setStatusNotice(
+      'واژه در رونویسی علامت حذف شد؛ صوت و بازهٔ مبدأ بدون تغییر ماند. برای حذف صوت از برش Ripple یا Room Tone استفاده کنید.',
+    );
     return true;
   };
 
@@ -2563,6 +2521,11 @@ export default function App() {
     }
     const service = wordDeletionServiceRef.current;
     if (!service) return false;
+    // Soft-restore only: flip deletion decision. Token identity/range and clip EDL stay put.
+    if (!tokens.some((candidate) => candidate.id === tokenId)) {
+      setStatusNotice('بازگردانی واژه انجام نشد: شناسه واژه در رونویسی موجود نیست.');
+      return false;
+    }
     const beforeSnapshot = service.createSnapshot(tokens);
     const result = service.restoreTokens({
       tokens,
@@ -2572,23 +2535,6 @@ export default function App() {
     if (!result.ok) {
       setStatusNotice(`بازگرداندن واژه انجام نشد: ${result.error.code}`);
       return false;
-    }
-    let restoredTracks = cloneTracks(wordDeletionBaseTracksRef.current ?? tracks);
-    for (const decision of service.getDecisions()) {
-      if (decision.state !== 'ACTIVE') continue;
-      restoredTracks = applySyncSafeCut(
-        restoredTracks,
-        decision.trackId,
-        decision.sourceRange,
-        determineSyncSafeEditMode(
-          restoredTracks,
-          decision.trackId,
-          decision.sourceRange,
-          tokens,
-          project.pcmSources,
-          project.sampleRate,
-        ).mode,
-      );
     }
     const primaryAsset = Object.values(project.assets)[0];
     if (!primaryAsset) {
@@ -2606,7 +2552,7 @@ export default function App() {
       snapshotDigest: result.snapshot.integrityDigest,
       sourceAssetId: primaryAsset.id,
       sourceAudioHash: primaryAsset.contentHash,
-      tracks: restoredTracks,
+      tracks,
       nextTokens: tokens,
       nextRecommendations: recommendations,
       wordDeletionDecisions: nextDecisions,
@@ -2616,22 +2562,18 @@ export default function App() {
       setStatusNotice(`بازگردانی واژه پایدار نشد: ${durable.code}`);
       return false;
     }
-    previewRevisionCacheRef.current.invalidateSource(primaryAsset.contentHash);
-    setTracks(cloneTracks(restoredTracks));
-    syncWorkflowTranscript(tokens, `بازگرداندن واژه «${tokens.find((token) => token.id === tokenId)?.displayText ?? tokenId}»`, {
-      targetTracks: restoredTracks,
-    });
-    clampPlaybackAndSelectionToTracks(restoredTracks);
-    setWordDeletionDecisions(service.getDecisions());
+    setWordDeletionDecisions(nextDecisions);
     setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
     setWordDeletionSnapshotId(result.snapshot.snapshotId);
     setWordDeletionSnapshot(result.snapshot);
+    const restoredLabel =
+      tokens.find((token) => token.id === tokenId)?.displayText ?? tokenId;
     historyRef.current.commitTransaction({
-      coalescingKey: `word-restore:${tokenId}`,
-      type: 'restore-clip',
-      description: `بازگرداندن واژه «${tokens.find((token) => token.id === tokenId)?.displayText ?? tokenId}»`,
+      coalescingKey: `word-soft-restore:${tokenId}`,
+      type: 'transcript-soft-delete',
+      description: `بازگرداندن علامت حذف واژه «${restoredLabel}»`,
       beforeTracks: tracks,
-      afterTracks: restoredTracks,
+      afterTracks: tracks,
       beforeTokens: cloneTokens(tokens),
       afterTokens: cloneTokens(tokens),
       beforeRecommendations: cloneRecommendations(recommendations),
@@ -2640,9 +2582,9 @@ export default function App() {
       afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
       wordDeletionOperationId: result.snapshot.snapshotId,
     });
-    persistDirtyCheckpointForCurrentState(restoredTracks);
+    persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
-    setStatusNotice('واژه بازگردانده شد.');
+    setStatusNotice('علامت حذف واژه برداشته شد؛ صوت بدون تغییر ماند.');
     return true;
   };
 
@@ -2658,6 +2600,10 @@ export default function App() {
       setStatusNotice(`حذف دسته‌ای مجاز نیست: ${permission.reason}`);
       return false;
     }
+    if (isReadOnlyLocked) {
+      setStatusNotice('ویرایش غیرفعال است: پروژه بدون قفل انحصاری در حالت فقط‌خواندنی قرار دارد.');
+      return false;
+    }
     const service = wordDeletionServiceRef.current;
     if (!service || tokenIds.length === 0) return false;
 
@@ -2666,27 +2612,8 @@ export default function App() {
       setStatusNotice('حذف دسته‌ای انجام نشد: فایل منبع یافت نشد.');
       return false;
     }
-    const primaryPcm = project.pcmSources[primaryAsset.id];
-    const totalSourceSamples =
-      primaryPcm?.length ??
-      Math.max(1, Math.round(computeTimelineDurationFlicks(tracks) * (project.sampleRate / 705_600_000)));
 
-    const cutPlans = tokenIds.map((tokenId) =>
-      planPrecisionWordCut({
-        tokens,
-        tokenId,
-        sampleRate: project.sampleRate,
-        totalSourceSamples,
-      }),
-    );
-    const failedPlan = cutPlans.find((plan) => plan.status !== 'READY' || !plan.refinedCutRange);
-    if (failedPlan) {
-      setStatusNotice(
-        `حذف دسته‌ای دقیق انجام نشد: ${failedPlan.rejectionReason ?? failedPlan.status}`,
-      );
-      return false;
-    }
-
+    // Soft-delete batch: decisions only — no clip EDL / token projection mutation.
     const beforeSnapshot = service.createSnapshot(tokens);
     const result = service.deleteTokens({
       tokens,
@@ -2697,33 +2624,6 @@ export default function App() {
       setStatusNotice(`حذف دسته‌ای انجام نشد: ${result.error.code}`);
       return false;
     }
-
-    // Apply cuts from later timeline positions first so earlier flicks stay stable.
-    const orderedPlans = [...cutPlans].sort(
-      (a, b) => (b.refinedCutRange?.startFlicks ?? 0) - (a.refinedCutRange?.startFlicks ?? 0),
-    );
-    let nextTracks = cloneTracks(wordDeletionBaseTracksRef.current ?? tracks);
-    let nextTokens = cloneTokens(tokens);
-    for (const plan of orderedPlans) {
-      const cutRange = plan.refinedCutRange!;
-      const editMode = determineSyncSafeEditMode(
-        nextTracks,
-        plan.trackId,
-        cutRange,
-        nextTokens,
-        project.pcmSources,
-        project.sampleRate,
-      ).mode;
-      const tracksBefore = nextTracks;
-      nextTracks = applySyncSafeCut(tracksBefore, plan.trackId, cutRange, editMode);
-      nextTokens = projectTokensAfterCut(
-        nextTokens,
-        tracksBefore,
-        plan.trackId,
-        cutRange,
-        editMode,
-      );
-    }
     const nextDecisions = service.getDecisions();
     const durable = await commitWordDeletionDurably({
       operationType: 'BATCH_DELETE',
@@ -2733,8 +2633,8 @@ export default function App() {
       snapshotDigest: result.snapshot.integrityDigest,
       sourceAssetId: primaryAsset.id,
       sourceAudioHash: primaryAsset.contentHash,
-      tracks: nextTracks,
-      nextTokens,
+      tracks,
+      nextTokens: tokens,
       nextRecommendations: recommendations,
       wordDeletionDecisions: nextDecisions,
     });
@@ -2743,32 +2643,29 @@ export default function App() {
       setStatusNotice(`حذف دسته‌ای پایدار نشد: ${durable.code}`);
       return false;
     }
-    previewRevisionCacheRef.current.invalidateSource(primaryAsset.contentHash);
-    setTracks(nextTracks);
     setWordDeletionDecisions(nextDecisions);
     setWordDeletionSnapshotDigest(result.snapshot.integrityDigest);
     setWordDeletionSnapshotId(result.snapshot.snapshotId);
-    syncWorkflowTranscript(nextTokens, `حذف دسته‌ای ${tokenIds.length} واژه`, {
-      targetTracks: nextTracks,
-    });
+    setWordDeletionSnapshot(result.snapshot);
     historyRef.current.commitTransaction({
-      coalescingKey: `word-delete-batch:${tokenIds.join(',')}`,
-      type: 'sync-locked-ripple-cut',
-      description: `حذف دسته‌ای ${tokenIds.length} واژه`,
+      coalescingKey: `word-soft-delete-batch:${tokenIds.join(',')}`,
+      type: 'transcript-soft-delete',
+      description: `علامت حذف ${tokenIds.length} واژه (بدون تغییر صوت)`,
       beforeTracks: tracks,
-      afterTracks: nextTracks,
+      afterTracks: tracks,
       beforeTokens: cloneTokens(tokens),
-      afterTokens: cloneTokens(nextTokens),
+      afterTokens: cloneTokens(tokens),
       beforeRecommendations: cloneRecommendations(recommendations),
       afterRecommendations: cloneRecommendations(recommendations),
       beforeWordDeletionSnapshotDigest: beforeSnapshot.integrityDigest,
       afterWordDeletionSnapshotDigest: result.snapshot.integrityDigest,
       wordDeletionOperationId: result.snapshot.snapshotId,
     });
-    persistDirtyCheckpointForCurrentState(nextTracks);
-    clampPlaybackAndSelectionToTracks(nextTracks);
+    persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
-    setStatusNotice(`${tokenIds.length} واژه با مرز نمونه دقیق حذف شدند.`);
+    setStatusNotice(
+      `${tokenIds.length} واژه در رونویسی علامت حذف شدند؛ صوت بدون تغییر ماند.`,
+    );
     return true;
   };
 

@@ -176,7 +176,9 @@ export type EditOperationType =
   | 'sync-locked-ripple-cut'
   | 'in-place-room-tone-suppression'
   | 'dsp-parameter-change'
-  | 'restore-clip';
+  | 'restore-clip'
+  /** Non-destructive transcript mark/restore; audio clip EDL and PCM unchanged. */
+  | 'transcript-soft-delete';
 
 export interface EditTransaction {
   operationId: string;

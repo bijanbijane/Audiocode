@@ -202,3 +202,22 @@ test('undo and redo restore deletion decisions without projection drift', () => 
   assert.equal(redone.ok, true);
   assert.deepEqual(domain.buildProjection(tokens).deletedTokenIds, ['w1']);
 });
+
+test('soft-delete decision stores stable sourceRange and keeps all tokens addressable', () => {
+  const tokens = [token('w1', 't1', 1, 1.5), token('w2', 't1', 1.5, 2)];
+  const domain = service(tokens);
+  const w1Start = tokens[0].range.startFlicks;
+  const w1End = tokens[0].range.endFlicks;
+
+  assert.equal(domain.deleteTokens({ tokens, tokenIds: ['w1'] }).ok, true);
+  const decision = domain.getDecisions().find((d) => d.originalTokenId === 'w1');
+  assert.ok(decision);
+  assert.equal(decision!.state, 'ACTIVE');
+  assert.equal(decision!.sourceRange.startFlicks, w1Start);
+  assert.equal(decision!.sourceRange.endFlicks, w1End);
+  // Tokens remain in the array with unchanged identity/range (App soft-delete contract).
+  assert.equal(tokens.length, 2);
+  assert.equal(tokens[0].id, 'w1');
+  assert.equal(tokens[0].range.startFlicks, w1Start);
+  assert.deepEqual(domain.buildProjection(tokens).deletedTokenIds, ['w1']);
+});

@@ -1508,8 +1508,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         >
           <span>
             {isFa
-              ? 'حالت ویرایش: تغییر املای واژه فقط در متن انجام می‌شود (صوت دست‌نخورده می‌ماند). برای برش صوتی، واژه را انتخاب و از نوار انتخاب اقدام کنید.'
-              : 'Edit mode: word spelling changes update transcript text only (audio untouched). Use selection bar to cut audio.'}
+              ? 'حالت ویرایش: املا و «علامت حذف متن» فقط روی رونویسی اثر دارند (صوت و بازهٔ مبدأ دست‌نخورده). حذف صوت فقط با برش Ripple یا Room Tone در نوار انتخاب.'
+              : 'Edit mode: spelling and Mark Deleted affect transcript only (audio and source timing untouched). Remove audio only via Ripple Cut or Room Tone on the selection bar.'}
           </span>
         </div>
       )}

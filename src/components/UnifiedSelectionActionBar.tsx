@@ -353,10 +353,15 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
               type="button"
               data-testid="btn-delete-selected-words"
               onClick={() => void onDeleteSelectedWords(selectedTokenIds)}
+              title={
+                isFa
+                  ? 'علامت حذف فقط در رونویسی — صوت و بازهٔ مبدأ بدون تغییر می‌مانند'
+                  : 'Mark deleted in transcript only — audio and source timing stay unchanged'
+              }
               className="avp-btn avp-btn-sm avp-btn-warning-tonal min-h-[44px] sm:min-h-[28px]"
             >
               <Trash2 className="w-3 h-3" aria-hidden="true" />
-              <span>{isFa ? 'علامت حذف واژه' : 'Mark Deleted'}</span>
+              <span>{isFa ? 'علامت حذف متن (بدون صوت)' : 'Mark Deleted (Text Only)'}</span>
             </button>
           )}
 
@@ -365,10 +370,15 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
               type="button"
               data-testid="btn-restore-selected-word"
               onClick={() => void onRestoreWord(selectedTokenIds[0])}
+              title={
+                isFa
+                  ? 'برداشتن علامت حذف از رونویسی — بدون تغییر صوت'
+                  : 'Clear transcript deletion mark — audio unchanged'
+              }
               className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
             >
               <RotateCcw className="w-3 h-3" aria-hidden="true" />
-              <span>{isFa ? 'بازگردانی' : 'Restore'}</span>
+              <span>{isFa ? 'بازگردانی علامت متن' : 'Restore Text Mark'}</span>
             </button>
           )}
 
@@ -376,16 +386,26 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
             type="button"
             data-testid="btn-cut-selected-words"
             onClick={handleRippleCut}
+            title={
+              isFa
+                ? 'برش صوت از تایم‌لاین (Ripple) — مستقل از علامت حذف متن'
+                : 'Cut audio from the timeline (Ripple) — independent of text Mark Deleted'
+            }
             className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[44px] sm:min-h-[28px] rounded-md bg-[var(--avp-danger-solid)] hover:opacity-90 text-[var(--avp-on-brand)] font-semibold cursor-pointer"
           >
             <Scissors className="w-3 h-3" aria-hidden="true" />
-            <span>{isFa ? 'برش صوت و متن (Ripple)' : 'Ripple Cut Audio'}</span>
+            <span>{isFa ? 'برش صوت (Ripple)' : 'Ripple Cut Audio'}</span>
           </button>
 
           <button
             type="button"
             data-testid="btn-roomtone-cut-words"
             onClick={handleRoomTone}
+            title={
+              isFa
+                ? 'جایگزینی بازهٔ صوت با Room Tone — مستقل از علامت حذف متن'
+                : 'Replace audio range with room tone — independent of text Mark Deleted'
+            }
             className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
           >
             <VolumeX className="w-3 h-3" aria-hidden="true" />
