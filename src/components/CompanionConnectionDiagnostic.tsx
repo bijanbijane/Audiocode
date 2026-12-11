@@ -13,9 +13,11 @@ import {
 import {
   DEFAULT_COMPANION_ENDPOINT,
   STANDALONE_COMPANION_ENDPOINT,
+  detectCompanionHostCapability,
   normalizeAndValidateCompanionEndpoint,
   runCompanionConnectionDiagnostic,
   type CompanionConnectionReport,
+  type CompanionHostCapability,
   type DiagnosticStageStatus,
   type OverallConnectionStatus,
 } from '../host-bridge/companion/CompanionDiagnostics';
@@ -127,9 +129,12 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
   const [isChecking, setIsChecking] = useState<boolean>(false);
   const [report, setReport] = useState<CompanionConnectionReport | null>(null);
   const [isExpanded, setIsExpanded] = useState<boolean>(defaultExpanded);
+  const [hostCapability] = useState<CompanionHostCapability>(() => detectCompanionHostCapability());
   const abortRef = useRef<AbortController | null>(null);
   const onReportUpdatedRef = useRef(onReportUpdated);
   onReportUpdatedRef.current = onReportUpdated;
+  const companionUnsupportedOnHost =
+    !hostCapability.sameOriginCompanionSupported && !hostCapability.loopbackCompanionSupported;
 
   useEffect(() => {
     setDraftEndpoint(endpoint);
@@ -156,16 +161,25 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
     }
   }, []);
 
-  // Run an initial live probe against the configured endpoint on mount
+  // Run an initial live probe only when this host can support Companion (AUDIT-001).
   useEffect(() => {
+    if (companionUnsupportedOnHost) {
+      setIsChecking(false);
+      setReport(null);
+      return;
+    }
     void executeProbe(endpoint);
     return () => {
       abortRef.current?.abort();
     };
-  }, [endpoint, executeProbe]);
+  }, [endpoint, executeProbe, companionUnsupportedOnHost]);
 
   const handleSubmitEndpoint = (e: React.FormEvent) => {
     e.preventDefault();
+    if (companionUnsupportedOnHost) {
+      setValidationError(isFa ? hostCapability.summaryFa : hostCapability.summaryEn);
+      return;
+    }
     const check = normalizeAndValidateCompanionEndpoint(draftEndpoint);
     if (!check.valid) {
       setValidationError(isFa ? check.errorMessageFa : check.errorMessageEn);
@@ -182,6 +196,10 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
   };
 
   const handleSelectPreset = (presetUrl: string) => {
+    if (companionUnsupportedOnHost) {
+      setValidationError(isFa ? hostCapability.summaryFa : hostCapability.summaryEn);
+      return;
+    }
     setValidationError(null);
     setDraftEndpoint(presetUrl);
     if (presetUrl !== endpoint) {
@@ -191,10 +209,18 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
     }
   };
 
-  const effectiveStatus: OverallConnectionStatus | 'CHECKING' = isChecking
-    ? 'CHECKING'
-    : (report?.overallStatus ?? 'CHECKING');
-  const statusMeta = getOverallStatusCopy(effectiveStatus, isFa);
+  const effectiveStatus: OverallConnectionStatus | 'CHECKING' = companionUnsupportedOnHost
+    ? 'INVALID_ENDPOINT'
+    : isChecking
+      ? 'CHECKING'
+      : (report?.overallStatus ?? 'CHECKING');
+  const statusMeta = companionUnsupportedOnHost
+    ? {
+        label: isFa ? 'این میزبان پشتیبانی نمی‌کند' : 'Unsupported on this host',
+        textClass: 'text-[var(--avp-warning-text)]',
+        icon: <AlertTriangle className="w-4 h-4 text-[var(--avp-warning)] shrink-0" aria-hidden="true" />,
+      }
+    : getOverallStatusCopy(effectiveStatus, isFa);
 
   const formattedCheckedTime = report
     ? new Date(report.checkedAtIso).toLocaleTimeString(isFa ? 'fa-IR' : 'en-US', {
@@ -264,7 +290,7 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
             type="button"
             data-testid="btn-companion-retest"
             onClick={() => void executeProbe(endpoint)}
-            disabled={isChecking}
+            disabled={isChecking || companionUnsupportedOnHost}
             className="avp-btn avp-btn-sm avp-btn-outline text-xs font-semibold"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -287,6 +313,17 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
           </button>
         </div>
       </div>
+
+      {companionUnsupportedOnHost && (
+        <div
+          role="status"
+          data-testid="companion-host-unsupported-banner"
+          data-host-class={hostCapability.hostClass}
+          className="mx-4 mb-3 px-3 py-2 rounded-md border border-[var(--avp-warning)]/40 bg-[var(--avp-warning-soft)] text-xs text-[var(--avp-warning-text)]"
+        >
+          {isFa ? hostCapability.summaryFa : hostCapability.summaryEn}
+        </div>
+      )}
 
       {/* Expandable Diagnostic Body */}
       {isExpanded && (
@@ -332,29 +369,32 @@ export const CompanionConnectionDiagnostic: React.FC<CompanionConnectionDiagnost
                 {isFa ? 'ذخیره و بررسی' : 'Save & Probe'}
               </button>
 
-              <button
-                type="button"
-                data-testid="btn-companion-preset-same-origin"
-                onClick={() => handleSelectPreset(DEFAULT_COMPANION_ENDPOINT)}
-                className={`avp-btn text-xs transition-colors ${
-                  endpoint === DEFAULT_COMPANION_ENDPOINT
-                    ? 'border-[var(--avp-success)]/60 bg-[var(--avp-success-soft)] text-[var(--avp-success-text)]'
-                    : 'avp-btn-outline'
-                }`}
-              >
-                {isFa ? (
-                  <>
-                    میزبان فعلی (<bdi dir="ltr" className="font-mono">/api/v2/companion</bdi>)
-                  </>
-                ) : (
-                  'Same-Origin (/api/v2/companion)'
-                )}
-              </button>
+              {hostCapability.sameOriginCompanionSupported && (
+                <button
+                  type="button"
+                  data-testid="btn-companion-preset-same-origin"
+                  onClick={() => handleSelectPreset(DEFAULT_COMPANION_ENDPOINT)}
+                  className={`avp-btn text-xs transition-colors ${
+                    endpoint === DEFAULT_COMPANION_ENDPOINT
+                      ? 'border-[var(--avp-success)]/60 bg-[var(--avp-success-soft)] text-[var(--avp-success-text)]'
+                      : 'avp-btn-outline'
+                  }`}
+                >
+                  {isFa ? (
+                    <>
+                      میزبان فعلی (<bdi dir="ltr" className="font-mono">/api/v2/companion</bdi>)
+                    </>
+                  ) : (
+                    'Same-Origin (/api/v2/companion)'
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
                 data-testid="btn-companion-preset-standalone"
                 onClick={() => handleSelectPreset(STANDALONE_COMPANION_ENDPOINT)}
+                disabled={companionUnsupportedOnHost}
                 className={`avp-btn text-xs transition-colors ${
                   endpoint === STANDALONE_COMPANION_ENDPOINT
                     ? 'border-[var(--avp-success)]/60 bg-[var(--avp-success-soft)] text-[var(--avp-success-text)]'

@@ -48,6 +48,12 @@ import {
   isGenuineAcousticWordToken,
   projectTokensAndDurationForApprovedCuts,
 } from '../utils/exportProjection';
+import {
+  DEFAULT_EXPORT_PRESET_ID,
+  EXPORT_PRESETS,
+  getExportPreset,
+  type ExportPresetId,
+} from '../studio/exportPresets';
 
 interface RenderExportModalProps {
   isOpen: boolean;
@@ -266,6 +272,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
     [defaultFormat],
   );
 
+  const [selectedPresetId, setSelectedPresetId] = useState<ExportPresetId>(DEFAULT_EXPORT_PRESET_ID);
   const [encoding, setEncoding] = useState<RenderExportEncoding>(mappedDefaults.encoding);
   const [container, setContainer] = useState<RenderExportContainer>(mappedDefaults.container);
   const [targetSampleRate, setTargetSampleRate] = useState<SampleRate>(
@@ -275,6 +282,19 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   const [enableLimiter, setEnableLimiter] = useState<boolean>(true);
   const [showAdvancedMastering, setShowAdvancedMastering] = useState(false);
   const [exportResultDirty, setExportResultDirty] = useState(false);
+
+  const applyExportPreset = (presetId: ExportPresetId) => {
+    const preset = getExportPreset(presetId);
+    setSelectedPresetId(presetId);
+    setEncoding(preset.encoding);
+    setContainer(preset.container);
+    if (preset.sampleRateHint) {
+      setTargetSampleRate(preset.sampleRateHint);
+    } else {
+      setTargetSampleRate(defaultSampleRate ?? projectSampleRate);
+    }
+    setExportResultDirty(true);
+  };
 
   const sanitizedDefaultName = useMemo(
     () => sanitizeExportFileName(projectTitle, defaultFilenamePrefix),
@@ -291,13 +311,18 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
   }, [sanitizedDefaultName]);
 
   useEffect(() => {
-    setEncoding(mappedDefaults.encoding);
-    setContainer(mappedDefaults.container);
-  }, [mappedDefaults]);
-
-  useEffect(() => {
-    setTargetSampleRate(defaultSampleRate ?? projectSampleRate);
-  }, [defaultSampleRate, projectSampleRate]);
+    // R2 preset-first: opening the modal always starts on the default safe preset.
+    if (!isOpen) return;
+    setSelectedPresetId(DEFAULT_EXPORT_PRESET_ID);
+    const preset = getExportPreset(DEFAULT_EXPORT_PRESET_ID);
+    setEncoding(preset.encoding);
+    setContainer(preset.container);
+    setTargetSampleRate(
+      preset.sampleRateHint ?? defaultSampleRate ?? projectSampleRate,
+    );
+    setShowAdvancedMastering(false);
+    setExportResultDirty(false);
+  }, [isOpen, defaultSampleRate, projectSampleRate, mappedDefaults]);
 
   useEffect(() => {
     setCrossfadeMs(defaultCrossfadeMs);
@@ -705,6 +730,45 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
               <div className="font-bold text-[var(--avp-accent-text)] mt-0.5 tabular-nums">
                 {formatNumberForLocale(approvedCutsCount, { persianDigits })} {isFa ? 'مورد' : 'edits'}
               </div>
+            </div>
+          </div>
+
+          {/* R2: Preset-first export — default preset selected on open */}
+          <div className="space-y-2" data-testid="export-preset-picker">
+            <div className="text-xs font-semibold text-[var(--avp-text)]">
+              {isFa ? 'پیش‌فرض خروجی' : 'Export preset'}
+            </div>
+            <div
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+              role="radiogroup"
+              aria-label={isFa ? 'پیش‌فرض خروجی' : 'Export preset'}
+            >
+              {EXPORT_PRESETS.map((preset) => {
+                const selected = selectedPresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-testid={`export-preset-${preset.id}`}
+                    disabled={isRunning}
+                    onClick={() => applyExportPreset(preset.id)}
+                    className={`text-start rounded-xl border px-3 py-2.5 min-h-[44px] transition-colors ${
+                      selected
+                        ? 'border-[var(--avp-brand)] bg-[var(--avp-brand-soft)] text-[var(--avp-accent-text)]'
+                        : 'border-[var(--avp-border)] bg-[var(--avp-bg)] text-[var(--avp-text)] hover:bg-[var(--avp-hover)]'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">
+                      {isFa ? preset.labelFa : preset.labelEn}
+                    </div>
+                    <div className="text-[11px] text-[var(--avp-text-secondary)] mt-0.5">
+                      {isFa ? preset.descriptionFa : preset.descriptionEn}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

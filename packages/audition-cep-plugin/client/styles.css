@@ -1,4 +1,5 @@
 :root {
+  /* Legacy CEP locals */
   --bg: #16181d;
   --surface: #1f232b;
   --border: #2f3542;
@@ -8,6 +9,18 @@
   --accent-strong: #0284c7;
   --danger: #ef4444;
   --ok: #22c55e;
+
+  /* R3 shared semantic bridge → Web Studio --avp-* contract */
+  --avp-bg: var(--bg);
+  --avp-surface: var(--surface);
+  --avp-border: var(--border);
+  --avp-text: var(--text);
+  --avp-text-secondary: var(--muted);
+  /* Faint text must remain AA-capable against --avp-bg / --surface */
+  --avp-text-faint: #9AA9B8;
+  --avp-accent: var(--accent);
+  --avp-danger: var(--danger);
+  --avp-success: var(--ok);
 }
 
 * { box-sizing: border-box; }

@@ -6,6 +6,13 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
+## Remediation branch note — 2026-12-11 (audit roadmap)
+
+- Branch: `cursor/audit-roadmap-execution-faa3` (continues from R1 `cursor/r1-product-audit-remediation-faa3` / `764ee41`).
+- R1 client fixes (Companion capability gating, CEP lifecycle/ARIA, Transcript progressive disclosure) are source-committed; they are not claimed as live Staging until Frontend Worker redeploy matches the tip SHA.
+- Staging Worker observability remains configured in `wrangler.staging.toml` (`observability.enabled = true`).
+- Companion `/api/v2/companion/*` continues to 404 on Staging by design (no cloud audio proxy).
+
 ## AUD-14 Staging freshness gate (AC-14-013)
 
 - Policy: `docs/ops/STAGING_FRESHNESS_POLICY.md` + `docs/ops/staging-freshness-allowlist.json`

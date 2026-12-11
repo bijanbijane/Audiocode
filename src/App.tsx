@@ -34,6 +34,14 @@ import {
   ReliabilityFailureBanner,
   StudioWorkflowStepId,
 } from './components/ReliabilityFailureBanner';
+import {
+  buildHeaderWorkflowSteps,
+  deriveStudioWorkflowStep,
+  describeActiveWorkflowStep,
+  shouldClearWorkflowStepOverride,
+  studioWorkflowStepLabel,
+} from './studio/useStudioWorkflowStage';
+import { evaluateProjectOpenPreconditions } from './studio/projectOpenPreconditions';
 import { ProjectsHubView } from './components/ProjectsHubView';
 import {
   applyAccessibilityAttributesToDocument,
@@ -211,6 +219,7 @@ import {
   fetchShahabRuntimeStatus,
   fetchShahabRuntimeStatusProbe,
   fetchShahabSampleAudioFile,
+  shouldProbeShahabLocalHttp,
   transcribePcmWithShahabLocal,
   type ShahabLocalRuntimeStatusResponse,
 } from './asr-core/ShahabLocalHttpClient';
@@ -376,7 +385,9 @@ export default function App() {
   const [hubCorruptedCount, setHubCorruptedCount] = useState<number>(0);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [droppedProjectFile, setDroppedProjectFile] = useState<File | null>(null);
-  const [activeWorkflowStep, setActiveWorkflowStep] = useState<StudioWorkflowStepId>('review');
+  const [workflowStepOverride, setWorkflowStepOverride] = useState<StudioWorkflowStepId | null>(
+    null,
+  );
   const [customMarkers, setCustomMarkers] = useState<Array<{ id: string; label: string; startSec: number }>>([]);
   const [mobileStudioPane, setMobileStudioPane] = useState<'center' | 'suggestions' | 'files'>('center');
   const [leftRailCollapsed, setLeftRailCollapsed] = useState<boolean>(() =>
@@ -864,6 +875,7 @@ export default function App() {
         }
       });
 
+    // AUDIT-007: skip HTTP Shahab probes on public cloud hosts (no fetch / no 404 spam).
     void fetchShahabRuntimeStatusProbe()
       .then((probe) => {
         if (cancelled) return;
@@ -957,9 +969,11 @@ export default function App() {
     }
   }, []);
 
-  // Real-time live polling for SHAHAB engine status widget while on Studio tab
+  // Real-time live polling for SHAHAB engine status widget while on Studio tab.
+  // AUDIT-007: never interval-poll HTTP Shahab on public Cloudflare hosts.
   useEffect(() => {
     if (activeTab !== 'studio') return;
+    if (!shouldProbeShahabLocalHttp()) return;
     const intervalMs = isTranscribingAsr ? 1500 : 4000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -1097,56 +1111,55 @@ export default function App() {
 
   // Open project in StudioWorkflowController ONLY when a genuinely new project session loads
   // (never on in-place PCM edits like denoise/redaction/EQ/WSOLA or Undo/Redo!)
+  // AUDIT-011: preconditions extracted to studio/projectOpenPreconditions.ts
   useEffect(() => {
     const ctrl = workflowRef.current!;
     const currentProject = latestProjectRef.current;
-    const primaryAssetId = Object.keys(currentProject.assets)[0];
-    const primaryAsset = primaryAssetId ? currentProject.assets[primaryAssetId] : undefined;
-    const primaryPcm = primaryAssetId ? currentProject.pcmSources[primaryAssetId] : undefined;
+    const openGate = evaluateProjectOpenPreconditions(currentProject);
+    if (!openGate.ready) return;
 
-    if (primaryAsset && primaryPcm) {
-      interactionModeControllerRef.current.reset({
-        projectId: activeProjectId,
-      });
-      setWordDeletionMode('NAVIGATION');
-      if (!wordDeletionBaseTracksRef.current) {
-        wordDeletionBaseTracksRef.current = cloneTracks(currentProject.tracks);
-      }
-      wordDeletionServiceRef.current = new WordDeletionService({
-        projectId: activeProjectId,
-        sourceAssetId: primaryAsset.id,
+    const { primaryAsset, primaryPcm } = openGate;
+    interactionModeControllerRef.current.reset({
+      projectId: activeProjectId,
+    });
+    setWordDeletionMode('NAVIGATION');
+    if (!wordDeletionBaseTracksRef.current) {
+      wordDeletionBaseTracksRef.current = cloneTracks(currentProject.tracks);
+    }
+    wordDeletionServiceRef.current = new WordDeletionService({
+      projectId: activeProjectId,
+      sourceAssetId: primaryAsset.id,
+      sourceAudioHash: primaryAsset.contentHash,
+      transcriptRevision: `tr_${projectSessionNonce}`,
+      timelineRevision: projectRevisionRef.current,
+      initialDecisions: wordDeletionDecisions,
+    });
+    ctrl.openProject({
+      projectId: primaryAsset.id,
+      projectName: currentProject.projectName,
+      sourceAudio: {
+        sourceAudioId: primaryAsset.id,
         sourceAudioHash: primaryAsset.contentHash,
-        transcriptRevision: `tr_${projectSessionNonce}`,
-        timelineRevision: projectRevisionRef.current,
-        initialDecisions: wordDeletionDecisions,
-      });
-      ctrl.openProject({
-        projectId: primaryAsset.id,
-        projectName: currentProject.projectName,
-        sourceAudio: {
-          sourceAudioId: primaryAsset.id,
-          sourceAudioHash: primaryAsset.contentHash,
-          fileName: primaryAsset.name,
-          format: primaryAsset.container,
-          sampleRate: (currentProject.sampleRate as SampleRate) || 48000,
-          channelCount: 1,
-          bitDepth: 32,
-          totalSamples: primaryPcm.length,
-          durationSec: primaryPcm.length / currentProject.sampleRate,
-          fileSizeBytes: primaryAsset.fileSizeBytes,
-          importStatus: primaryAsset.container === 'synthetic-pcm' ? 'SYNTHETIC_FIXTURE' : 'VALIDATED',
-          isDemoFixture: primaryAsset.container === 'synthetic-pcm',
-        },
-        initialSegments: buildTranscriptSegmentsFromTokens(
-          currentProject.tokens,
-          Object.fromEntries(currentProject.tracks.map((tr) => [tr.id, tr.name])),
-        ),
-      });
-      const pendingHamtaMeta = pendingRestoreHamtaMetadataRef.current;
-      pendingRestoreHamtaMetadataRef.current = null;
-      if (pendingHamtaMeta) {
-        ctrl.restoreHamtaMetadata(pendingHamtaMeta);
-      }
+        fileName: primaryAsset.name,
+        format: primaryAsset.container,
+        sampleRate: (currentProject.sampleRate as SampleRate) || 48000,
+        channelCount: 1,
+        bitDepth: 32,
+        totalSamples: primaryPcm.length,
+        durationSec: openGate.durationSec,
+        fileSizeBytes: primaryAsset.fileSizeBytes,
+        importStatus: openGate.importStatus,
+        isDemoFixture: openGate.isDemoFixture,
+      },
+      initialSegments: buildTranscriptSegmentsFromTokens(
+        currentProject.tokens,
+        openGate.trackNameById,
+      ),
+    });
+    const pendingHamtaMeta = pendingRestoreHamtaMetadataRef.current;
+    pendingRestoreHamtaMetadataRef.current = null;
+    if (pendingHamtaMeta) {
+      ctrl.restoreHamtaMetadata(pendingHamtaMeta);
     }
   }, [activeProjectId, projectSessionNonce]);
 
@@ -6116,37 +6129,39 @@ export default function App() {
     hasBrowserInstalledModel ||
     Boolean(shahabRuntimeStatus?.available);
 
-  const headerWorkflowSteps: HeaderWorkflowStepItem[] = [
-    {
-      id: 'file',
-      num: isFa ? '۱' : '1',
-      label: isFa ? 'صوت' : 'Audio',
-      done: hasAudioLoaded,
-    },
-    {
-      id: 'transcribe',
-      num: isFa ? '۲' : '2',
-      label: isFa ? 'متن' : 'Text',
-      done: hasTranscriptWords,
-    },
-    {
-      id: 'review',
-      num: isFa ? '۳' : '3',
-      label: isFa ? 'بازبینی' : 'Review',
-      done: acceptedSuggestionsCount > 0 && pendingSuggestionsCount === 0,
-    },
-    {
-      id: 'export',
-      num: isFa ? '۴' : '4',
-      label: isFa ? 'خروجی' : 'Export',
-      done: workflowState.exportStatus === 'SAVED_OR_DOWNLOADED',
-    },
-  ];
+  const exportDone = workflowState.exportStatus === 'SAVED_OR_DOWNLOADED';
+  const derivedWorkflowStep = deriveStudioWorkflowStep({
+    hasAudioLoaded,
+    hasTranscriptWords,
+    exportDone,
+    userOverride: null,
+  });
+  // Drop stale overrides once natural progress has moved past them.
+  useEffect(() => {
+    if (shouldClearWorkflowStepOverride(derivedWorkflowStep, workflowStepOverride)) {
+      setWorkflowStepOverride(null);
+    }
+  }, [derivedWorkflowStep, workflowStepOverride]);
+  const activeWorkflowStep = deriveStudioWorkflowStep({
+    hasAudioLoaded,
+    hasTranscriptWords,
+    exportDone,
+    userOverride: workflowStepOverride,
+  });
+  const activeWorkflowStepDescription = describeActiveWorkflowStep(activeWorkflowStep, isFa);
+
+  const headerWorkflowSteps: HeaderWorkflowStepItem[] = buildHeaderWorkflowSteps({
+    isFa,
+    hasAudioLoaded,
+    hasTranscriptWords,
+    reviewDone: acceptedSuggestionsCount > 0 && pendingSuggestionsCount === 0,
+    exportDone,
+  });
 
   const showStudioChrome = shouldShowStudioWorkbenchChrome(isLabMode, activeTab);
 
   const handleSelectWorkflowStep = (step: StudioWorkflowStepId) => {
-    setActiveWorkflowStep(step);
+    setWorkflowStepOverride(step);
     if (step === 'file') {
       setMobileStudioPane('files');
       setLeftRailCollapsed(false);
@@ -6356,6 +6371,24 @@ export default function App() {
                 setLifecycleModalOpen(true);
               }}
             />
+          )}
+
+          {/* R2 stage coaching — one job per stage, local-processing honest copy */}
+          {showStudioChrome && !activeFailure && (
+            <div
+              role="status"
+              data-testid="studio-workflow-stage-coach"
+              data-workflow-step={activeWorkflowStep}
+              className="border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 px-4 py-2 text-xs text-[var(--avp-text-secondary)]"
+            >
+              <span className="font-semibold text-[var(--avp-text)]">
+                {studioWorkflowStepLabel(activeWorkflowStep, isFa)}
+              </span>
+              <span className="mx-2 text-[var(--avp-text-subtle)]" aria-hidden="true">
+                ·
+              </span>
+              <span>{activeWorkflowStepDescription}</span>
+            </div>
           )}
 
           {/* 3. Main Edge-to-Edge Split-Pane Studio Workspace or Dedicated Lab View */}

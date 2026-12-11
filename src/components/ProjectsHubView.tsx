@@ -637,34 +637,37 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
               </button>
             </div>
 
-            {/* 4-Step Visual Workflow Explanation (flat L0/L1 surfaces, no double borders) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-5 text-start border-t border-[var(--avp-border-subtle)]">
+            {/* R2 four-stage workflow: Source → Transcribe → Review → Export */}
+            <div
+              data-testid="projects-hub-workflow-stages"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-5 text-start border-t border-[var(--avp-border-subtle)]"
+            >
               {[
                 {
                   num: isFa ? '۱' : '1',
-                  title: isFa ? 'بارگذاری فایل صوتی' : 'Import Audio',
+                  title: isFa ? 'منبع' : 'Source',
                   desc: isFa
-                    ? 'پشتیبانی از WAV، MP3، M4A، FLAC و OGG'
-                    : 'Supports WAV, MP3, M4A, FLAC & OGG',
+                    ? 'وارد کردن فایل صوتی محلی (WAV، MP3، M4A، FLAC، OGG)'
+                    : 'Import a local audio file (WAV, MP3, M4A, FLAC, OGG)',
                 },
                 {
                   num: isFa ? '۲' : '2',
-                  title: isFa ? 'تبدیل گفتار به متن' : 'Transcribe Speech',
+                  title: isFa ? 'رونویسی' : 'Transcribe',
                   desc: buildHubTranscribeStepDesc(isFa),
                 },
                 {
                   num: isFa ? '۳' : '3',
-                  title: isFa ? 'پیشنهادهای هوشمند تدوین' : 'Smart Edit Suggestions',
+                  title: isFa ? 'بازبینی' : 'Review',
                   desc: isFa
-                    ? 'پیشنهاد حذف مکث/تپق پس از بازبینی و تأیید شما'
-                    : 'Pause/filler suggestions after your review and approval',
+                    ? 'بازبینی متن و صوت؛ پیشنهادها فقط پس از تأیید شما'
+                    : 'Review transcript and audio; suggestions apply only after you accept',
                 },
                 {
                   num: isFa ? '۴' : '4',
-                  title: isFa ? 'خروجی نهایی تمیز' : 'Polished Export',
+                  title: isFa ? 'خروجی' : 'Export',
                   desc: isFa
-                    ? 'دریافت فایل صوتی تدوین‌شده با بلندی استاندارد'
-                    : 'Export mastered WAV or FLAC audio',
+                    ? 'خروجی با پیش‌فرض مطمئن؛ تنظیمات پیشرفته اختیاری'
+                    : 'Export with a safe default preset; advanced settings optional',
                 },
               ].map((step) => (
                 <div
@@ -704,57 +707,62 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                 </p>
               </div>
 
-              {/* Search, Status Filter, Sort & Grid/Table View Mode Switcher */}
+              {/* R2: Search + dense filters only when the library is large enough */}
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 sm:flex-initial sm:w-64">
-                  <label htmlFor="projects-hub-search" className="sr-only">
-                    {isFa ? 'جستجوی پروژه‌ها' : 'Search projects'}
-                  </label>
-                  <Search className="w-3.5 h-3.5 text-[var(--avp-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" aria-hidden="true" />
-                  <input
-                    id="projects-hub-search"
-                    type="search"
-                    data-testid="projects-search-input"
-                    aria-label={isFa ? 'جستجوی پروژه‌ها' : 'Search projects'}
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={
-                      isFa ? 'جستجو در نام پروژه یا فایل...' : 'Search project or file...'
-                    }
-                    className="avp-input w-full min-h-[44px] lg:min-h-[36px] lg:h-9 ps-8 pe-3"
-                  />
-                </div>
+                {projects.length >= 8 && (
+                  <div className="relative flex-1 sm:flex-initial sm:w-64">
+                    <label htmlFor="projects-hub-search" className="sr-only">
+                      {isFa ? 'جستجوی پروژه‌ها' : 'Search projects'}
+                    </label>
+                    <Search className="w-3.5 h-3.5 text-[var(--avp-text-muted)] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" aria-hidden="true" />
+                    <input
+                      id="projects-hub-search"
+                      type="search"
+                      data-testid="projects-search-input"
+                      aria-label={isFa ? 'جستجوی پروژه‌ها' : 'Search projects'}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        isFa ? 'جستجو در نام پروژه یا فایل...' : 'Search project or file...'
+                      }
+                      className="avp-input w-full min-h-[44px] lg:min-h-[36px] lg:h-9 ps-8 pe-3"
+                    />
+                  </div>
+                )}
 
-                <select
-                  aria-label={isFa ? 'فیلتر وضعیت پروژه' : 'Filter by status'}
-                  data-testid="projects-status-filter"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as ProjectFilterTab)}
-                  className="avp-select min-h-[44px] lg:min-h-[36px] lg:h-9 px-3 text-xs text-[var(--avp-text)]"
-                >
-                  <option value="all">{isFa ? 'همه وضعیت‌ها' : 'All statuses'}</option>
-                  <option value="recent">{isFa ? 'اخیر' : 'Recent'}</option>
-                  <option value="editing">{isFa ? 'در حال تدوین' : 'Editing & Review'}</option>
-                  <option value="completed">{isFa ? 'تکمیل‌شده' : 'Completed'}</option>
-                </select>
+                {projects.length >= 8 && (
+                  <>
+                    <select
+                      aria-label={isFa ? 'فیلتر وضعیت پروژه' : 'Filter by status'}
+                      data-testid="projects-status-filter"
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value as ProjectFilterTab)}
+                      className="avp-select min-h-[44px] lg:min-h-[36px] lg:h-9 px-3 text-xs text-[var(--avp-text)]"
+                    >
+                      <option value="all">{isFa ? 'همه وضعیت‌ها' : 'All statuses'}</option>
+                      <option value="recent">{isFa ? 'اخیر' : 'Recent'}</option>
+                      <option value="editing">{isFa ? 'در حال تدوین' : 'Editing & Review'}</option>
+                      <option value="completed">{isFa ? 'تکمیل‌شده' : 'Completed'}</option>
+                    </select>
 
-                <select
-                  aria-label={isFa ? 'مرتب‌سازی پروژه‌ها' : 'Sort projects'}
-                  data-testid="projects-sort-select"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as ProjectSortField)}
-                  className="avp-select min-h-[44px] lg:min-h-[36px] lg:h-9 px-3 text-xs text-[var(--avp-text)]"
-                >
-                  <option value="updatedAt">
-                    {isFa ? 'آخرین ویرایش' : 'Last modified'}
-                  </option>
-                  <option value="lastOpenedAt">
-                    {isFa ? 'آخرین بازدید' : 'Last opened'}
-                  </option>
-                  <option value="name">{isFa ? 'نام (الفبایی)' : 'Name (A–Z)'}</option>
-                </select>
+                    <select
+                      aria-label={isFa ? 'مرتب‌سازی پروژه‌ها' : 'Sort projects'}
+                      data-testid="projects-sort-select"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as ProjectSortField)}
+                      className="avp-select min-h-[44px] lg:min-h-[36px] lg:h-9 px-3 text-xs text-[var(--avp-text)]"
+                    >
+                      <option value="updatedAt">
+                        {isFa ? 'آخرین ویرایش' : 'Last modified'}
+                      </option>
+                      <option value="lastOpenedAt">
+                        {isFa ? 'آخرین بازدید' : 'Last opened'}
+                      </option>
+                      <option value="name">{isFa ? 'نام (الفبایی)' : 'Name (A–Z)'}</option>
+                    </select>
+                  </>
+                )}
 
-                {/* Grid | Table View Mode Switcher (Blueprint 1 - P2-1) */}
                 <div className="avp-segmented">
                   <button
                     type="button"

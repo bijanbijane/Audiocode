@@ -36,7 +36,7 @@ import { StorageUsageEstimate, projectLibraryStore } from '../projects/projectLi
 import { formatAudioByteSize } from '../projects/audioFileValidator';
 import { AdobeAuditionHostAdapter } from '../host-bridge/audition/AuditionHostAdapter';
 import { AccessibleModal } from './AccessibleModal';
-import { isLabModeEnabled } from '../utils/labMode';
+import { buildLabModeHref, isLabModeEnabled } from '../utils/labMode';
 import { getNextRovingTabIndex } from '../studio/layoutUtils';
 
 type SettingsNavTab = SettingsCategoryKey | 'advanced';
@@ -1315,6 +1315,54 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    {/* R2: Labs are reachable only from Settings → Advanced (not public nav). */}
+                    <div
+                      className="rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] p-3.5 space-y-2"
+                      data-testid="settings-advanced-labs-gate"
+                    >
+                      <h4 className="text-xs font-bold">
+                        {isFa ? 'آزمایشگاه‌های توسعه‌دهنده' : 'Developer Labs'}
+                      </h4>
+                      <p className="text-[11px] text-[var(--avp-text-secondary)] leading-relaxed">
+                        {isFa
+                          ? 'ابزارهای تحقیق و آزمایشگاهی فقط از این بخش Advanced در دسترس‌اند و در ناوبری عمومی نمایش داده نمی‌شوند.'
+                          : 'Research and lab tools are available only from this Advanced section and stay out of public navigation.'}
+                      </p>
+                      {isLabMode ? (
+                        <div className="flex flex-wrap gap-2">
+                          {(
+                            [
+                              { id: 'shahab' as const, label: isFa ? 'شهاب LAB' : 'SHAHAB LAB' },
+                              { id: 'asr-lab' as const, label: isFa ? 'آزمایشگاه ASR' : 'ASR Lab' },
+                              { id: 'dev-portal' as const, label: isFa ? 'پورتال توسعه‌دهنده' : 'Developer Portal' },
+                            ]
+                          ).map((tool) => (
+                            <button
+                              key={tool.id}
+                              type="button"
+                              data-testid={`btn-open-lab-${tool.id}`}
+                              onClick={() => {
+                                onClose();
+                                onOpenDeveloperView(tool.id);
+                              }}
+                              className="avp-btn avp-btn-outline min-h-[44px] sm:min-h-[34px]"
+                            >
+                              {tool.label}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <a
+                          href={buildLabModeHref()}
+                          data-testid="btn-enable-labs-from-settings"
+                          className="avp-btn avp-btn-primary inline-flex min-h-[44px] sm:min-h-[34px]"
+                          onClick={() => onClose()}
+                        >
+                          {isFa ? 'فعال‌سازی حالت آزمایشگاه' : 'Enable Lab Mode'}
+                        </a>
+                      )}
                     </div>
                   </div>
                 )}

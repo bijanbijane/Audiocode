@@ -17,6 +17,10 @@ import type { PersianWordToken } from '../contracts/v1_2';
 import { resampleTo16kMono } from '../engine/resampler';
 import { msToFlicks, secondsToFlicks } from '../engine/timebase';
 import {
+  detectCompanionHostCapability,
+  type LocationLike,
+} from '../host-bridge/companion/CompanionDiagnostics';
+import {
   DEFAULT_SHAHAB_CHUNK_SEC,
   DEFAULT_SHAHAB_OVERLAP_SEC,
   mergeChunkedTranscriptWords,
@@ -50,9 +54,25 @@ export interface ShahabLocalRuntimeStatusResponse {
   } | null;
 }
 
+export type ShahabRuntimeProbeErrorCode =
+  | 'HOST_UNSUPPORTED'
+  | 'HTTP_ERROR'
+  | 'INVALID_PAYLOAD'
+  | 'NETWORK'
+  | 'ABORTED'
+  | null;
+
 export interface ShahabRuntimeStatusProbeResult {
   readonly status: ShahabLocalRuntimeStatusResponse | null;
   readonly errorFa: string | null;
+  /** AUDIT-007: structured reason when HTTP Shahab is unavailable without implying engine crash. */
+  readonly errorCode?: ShahabRuntimeProbeErrorCode;
+}
+
+export interface ShahabRuntimeStatusProbeOptions {
+  readonly signal?: AbortSignal;
+  /** Injected for tests; defaults to `window.location`. */
+  readonly locationLike?: LocationLike | null;
 }
 
 export interface ShahabServerTranscriptToken {
@@ -401,9 +421,36 @@ export function encodeMonoFloat32To16kFloat32WavBytes(
   return new Uint8Array(buffer);
 }
 
+/**
+ * AUDIT-007: Public Cloudflare Workers do not expose `/api/shahab/*`.
+ * Skip the HTTP probe entirely when the host class matches Companion's public-cloud detector
+ * so Staging/Production do not spam 404s. Browser ONNX/WASM remains the primary path.
+ */
+export function shouldProbeShahabLocalHttp(
+  locationLike?: LocationLike | null,
+): boolean {
+  const capability = detectCompanionHostCapability(locationLike);
+  return capability.hostClass !== 'PUBLIC_CLOUD_WEB';
+}
+
 export async function fetchShahabRuntimeStatusProbe(
-  signal?: AbortSignal,
+  signalOrOptions?: AbortSignal | ShahabRuntimeStatusProbeOptions,
 ): Promise<ShahabRuntimeStatusProbeResult> {
+  const options: ShahabRuntimeStatusProbeOptions =
+    signalOrOptions instanceof AbortSignal || signalOrOptions === undefined
+      ? { signal: signalOrOptions }
+      : signalOrOptions;
+  const signal = options.signal;
+
+  if (!shouldProbeShahabLocalHttp(options.locationLike)) {
+    return {
+      status: null,
+      errorCode: 'HOST_UNSUPPORTED',
+      errorFa:
+        'موتور HTTP شهاب روی این میزبان وب ابری پشتیبانی نمی‌شود؛ از مسیر مرورگر محلی (ONNX/WASM) استفاده می‌شود.',
+    };
+  }
+
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
@@ -418,14 +465,25 @@ export async function fetchShahabRuntimeStatusProbe(
         signal: controller.signal,
       });
       if (!res.ok) {
+        // Soft 404 when a local reverse-proxy omits Shahab routes.
+        if (res.status === 404) {
+          return {
+            status: null,
+            errorCode: 'HOST_UNSUPPORTED',
+            errorFa:
+              'موتور HTTP شهاب روی این میزبان وب در دسترس نیست؛ از مسیر مرورگر محلی استفاده می‌شود.',
+          };
+        }
         return {
           status: null,
+          errorCode: 'HTTP_ERROR',
           errorFa: `بررسی وضعیت موتور شهاب ناموفق بود (HTTP ${res.status}).`,
         };
       }
       if (!isJsonContentType(res.headers.get('content-type'))) {
         return {
           status: null,
+          errorCode: 'INVALID_PAYLOAD',
           errorFa: 'سرور شهاب پاسخ نامعتبر غیر-JSON برای وضعیت موتور برگرداند.',
         };
       }
@@ -433,20 +491,22 @@ export async function fetchShahabRuntimeStatusProbe(
       if (!isValidShahabRuntimeStatusResponse(data)) {
         return {
           status: null,
+          errorCode: 'INVALID_PAYLOAD',
           errorFa: 'پاسخ وضعیت موتور شهاب ساختار معتبر ندارد.',
         };
       }
-      return { status: data, errorFa: null };
+      return { status: data, errorFa: null, errorCode: null };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
     }
   } catch (err) {
     if (signal?.aborted || (err instanceof Error && /abort/i.test(err.message))) {
-      return { status: null, errorFa: 'بررسی وضعیت موتور شهاب لغو شد.' };
+      return { status: null, errorCode: 'ABORTED', errorFa: 'بررسی وضعیت موتور شهاب لغو شد.' };
     }
     return {
       status: null,
+      errorCode: 'NETWORK',
       errorFa: 'اتصال به وضعیت موتور محلی شهاب برقرار نشد.',
     };
   }
@@ -455,7 +515,7 @@ export async function fetchShahabRuntimeStatusProbe(
 export async function fetchShahabRuntimeStatus(
   signal?: AbortSignal,
 ): Promise<ShahabLocalRuntimeStatusResponse | null> {
-  return (await fetchShahabRuntimeStatusProbe(signal)).status;
+  return (await fetchShahabRuntimeStatusProbe({ signal })).status;
 }
 
 export async function fetchShahabSampleAudioFile(signal?: AbortSignal): Promise<File> {

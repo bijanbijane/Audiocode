@@ -1349,7 +1349,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             </div>
           </div>
 
-          {/* Cluster 2 (Row 2 on <sm, Row 1/2 End on sm+): Mode & Layer Segmented Controls */}
+          {/* Cluster 2: Word interaction mode only (AUDIT-006 — Layers moved to advanced tools) */}
           <div className="order-3 sm:order-2 flex items-center gap-1.5 min-w-0 w-full sm:w-auto">
             <div
               role="group"
@@ -1376,27 +1376,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 </button>
               ))}
             </div>
-            <div
-              role="group"
-              aria-label={isFa ? 'لایه متن' : 'Transcript layer'}
-              className="avp-segmented avp-segmented-sm flex-1 sm:flex-initial p-[2px]"
-            >
-              {layerLabels.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`btn-transcript-layer-${item.id}`}
-                  onClick={() => setLayer(item.id)}
-                  aria-pressed={layer === item.id}
-                  className="avp-segmented-item flex-1 sm:flex-initial min-h-[40px] sm:min-h-[24px] px-2"
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
           </div>
 
-          {/* Cluster 3 (Row 1 End on <sm, Row 2 End on sm+): Search (<2xl), Pauses, Text Tools, Setup & ASR */}
+          {/* Cluster 3: Search (<2xl), Text Tools, Setup & ASR (AUDIT-006 — Pauses in advanced) */}
           <div className="order-2 sm:order-3 flex items-center justify-end gap-1 sm:gap-1.5 min-w-0 shrink-0">
             <div className="2xl:hidden shrink-0">
               <button
@@ -1412,23 +1394,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                 <Search className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
               </button>
             </div>
-
-            <button
-              type="button"
-              data-testid="btn-toggle-pause-markers"
-              aria-pressed={showInterWordPauses}
-              aria-label={isFa ? 'نمایش فاصله و مکث بین کلمات' : 'Show pauses between words'}
-              title={isFa ? 'نمایش مکث و سکوت بین کلمات' : 'Show pauses & silences between words'}
-              onClick={() => setShowInterWordPauses((v) => !v)}
-              className={`inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors shrink-0 ${
-                showInterWordPauses
-                  ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
-                  : 'border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/70 text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
-              }`}
-            >
-              <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
-              <span className="hidden 2xl:inline">{isFa ? 'مکث‌ها' : 'Pauses'}</span>
-            </button>
 
             <button
               type="button"
@@ -1617,12 +1582,49 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </div>
       )}
 
-      {/* Contextual Advanced Text Tools Popover (Tier 3 Layering on Desktop: zero vertical layout shift on transcript stream) */}
+      {/* Contextual Advanced Text Tools Popover (AUDIT-006: Layers + Pause markers live here) */}
       {showAdvancedTools && (
         <div
           data-testid="transcript-advanced-tools-popover"
           className="relative z-[calc(var(--avp-z-popover)+20)] px-4 py-2.5 border-b border-[var(--avp-border)] bg-[var(--avp-surface-floating)] shadow-[var(--avp-shadow-md)] max-h-[min(420px,45vh)] overflow-y-auto space-y-2.5 text-xs"
         >
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label={isFa ? 'لایه متن' : 'Transcript layer'}
+              className="avp-segmented avp-segmented-sm p-[2px]"
+            >
+              {layerLabels.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`btn-transcript-layer-${item.id}`}
+                  onClick={() => setLayer(item.id)}
+                  aria-pressed={layer === item.id}
+                  className="avp-segmented-item min-h-[40px] sm:min-h-[24px] px-2"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="btn-toggle-pause-markers"
+              aria-pressed={showInterWordPauses}
+              aria-label={isFa ? 'نمایش فاصله و مکث بین کلمات' : 'Show pauses between words'}
+              title={isFa ? 'نمایش مکث و سکوت بین کلمات' : 'Show pauses & silences between words'}
+              onClick={() => setShowInterWordPauses((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1 min-h-[40px] sm:min-h-[26px] px-2 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                showInterWordPauses
+                  ? 'border-[var(--avp-accent)]/40 bg-[var(--avp-accent-soft)] text-[var(--avp-accent-text)] font-semibold'
+                  : 'border-[var(--avp-border)] bg-[var(--avp-surface)] text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-surface-hover)]'
+              }`}
+            >
+              <Pause className="w-3 h-3" strokeWidth={1.85} aria-hidden="true" />
+              <span>{isFa ? 'مکث‌ها' : 'Pauses'}</span>
+            </button>
+          </div>
+
           <div className="flex flex-wrap items-center gap-1.5">
             {onOpenLocalModelInstaller && (
               <button
