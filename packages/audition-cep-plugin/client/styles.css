@@ -16,6 +16,8 @@
   --avp-border: var(--border);
   --avp-text: var(--text);
   --avp-text-secondary: var(--muted);
+  /* Faint text must remain AA-capable against --avp-bg / --surface */
+  --avp-text-faint: #9AA9B8;
   --avp-accent: var(--accent);
   --avp-danger: var(--danger);
   --avp-success: var(--ok);

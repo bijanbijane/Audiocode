@@ -42,6 +42,9 @@ jobs:
           set -o pipefail
           bun install --frozen-lockfile 2>&1 | tee ci-logs/bun-install.log
 
+      - name: AUDIT-009 Package Manager Policy
+        run: node scripts/check-package-manager-policy.mjs 2>&1 | tee ci-logs/package-manager-policy.log
+
       - name: AC-12-001 CI observability contract
         run: node scripts/ci-observability-gate.mjs 2>&1 | tee ci-logs/ci-observability-gate.log
 
