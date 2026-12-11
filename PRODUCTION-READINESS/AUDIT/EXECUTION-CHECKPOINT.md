@@ -1,16 +1,24 @@
 # Execution Checkpoint
 
-**Updated:** 2026-12-11T18:46Z  
-**Remote:** https://github.com/bijanbijane/Audiocode  
-**main tip (deployed):** `bc5df117d8dedfdc5b873acd3c92e9779e8839f7`
+**Updated:** 2026-12-11T18:52Z  
+**Branch:** `cursor/post-closure-followthrough-faa3`  
+**origin/main tip / Staging deployed:** `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a`  
+**Freshness:** `EXACT_MAIN_MATCH`
 
 ## Completed
-- Batch 0–5: inventory, implementations, verification, PR #19 merge, Staging tip redeploy, Production pack
-- Staging FE `b8713109-8c69-48a1-ad7d-13885207f96a` / BE `4e830291-7065-4e44-a163-b96cbdb9e5a5`
+- Full forensic audit closure (PR #19) + Staging evidence (PR #20)
+- Staging redeploy workflow `48851249611` for tip `6670c3e`
+- Docs/matrix sync under this follow-through
 
-## Remaining
-- Production deploy: **stopped** pending Level-3 approval
+## Active
+- PR follow-through to `main` (docs + evidence + STAGING tip `6670c3e`)
+
+## Browser re-prove
+- AUDIT-001/007 PASS on Staging tip (see REGRESSION-AND-QUALIFICATION-REPORT.md)
+
+## Stop gate
+- Production deploy: **not authorized**
 - R5 Adobe / multi-browser / usability: BLOCKED_EXTERNAL_ACTION
 
 ## Mission status
-**PARTIALLY COMPLETED** (authorized work done; Production not executed)
+**PARTIALLY COMPLETED**
