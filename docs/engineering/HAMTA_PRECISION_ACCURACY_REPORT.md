@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-11  
 **Branch:** `cursor/hamta-precision-e70d`  
-**Commit:** `6473568bad87128e1b42388a15aa6a5f2cb44143`  
+**Commit:** `ffafed4203f9ba217497535098a9d9d1b7107db4`  
 **Overall status:** **PARTIALLY VERIFIED**  
 **Human-gold 99% (±50 / ±20 / ±10 ms):** **BLOCKED** — `NOT_MEASURED_NO_GOLD_CORPUS_ON_DISK`
 
