@@ -114,6 +114,85 @@ test('AC-08-006: /ort/ is NOT shell-bypassed (dedicated ORT offline cache); othe
   assert.equal(shouldBypassShellInterception(new URL('https://studio.local/fonts/vazirmatn-arabic-400-normal.woff2')), false);
 });
 
+test('WASM-F003: isSafeOrtResponseToCache rejects GZIP / bad magic and accepts raw WASM', async () => {
+  const { isSafeOrtResponseToCache } = await import('./OfflineFirstServiceWorker');
+  const gzip = new Response(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), { status: 200 });
+  const bad = new Response(new Uint8Array([0x00, 0x00, 0x00, 0x00]), { status: 200 });
+  const raw = new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]), {
+    status: 200,
+  });
+  assert.equal(await isSafeOrtResponseToCache('/ort/x.wasm', gzip), false);
+  assert.equal(await isSafeOrtResponseToCache('/ort/x.wasm', bad), false);
+  assert.equal(await isSafeOrtResponseToCache('/ort/x.wasm', raw), true);
+  assert.equal(await isSafeOrtResponseToCache('/ort/x.mjs', gzip), true);
+});
+
+test('WASM-F006: resolveOrtCacheName prefers serviceWorkerCacheVersion from manifest', async () => {
+  const { resolveOrtCacheName, ORT_OFFLINE_CACHE_VERSION } = await import('./OfflineFirstServiceWorker');
+  const name = await resolveOrtCacheName(async () =>
+    Response.json({
+      serviceWorkerCacheVersion: 'avapardaz-build-ort-1.31.1',
+      buildId: 'build',
+      ortPackageVersion: '1.31.1',
+    }),
+  );
+  assert.equal(name, 'avapardaz-build-ort-1.31.1');
+  const fallback = await resolveOrtCacheName(async () => new Response('nope', { status: 404 }));
+  assert.equal(fallback, ORT_OFFLINE_CACHE_VERSION);
+});
+
+test('WASM-F003: ORT fetch path does not cache GZIP-labeled WASM bodies', async () => {
+  const putKeys: string[] = [];
+  const listeners = new Map<string, (ev: unknown) => void>();
+  const fakeScope: SwGlobalScopeLike = {
+    location: { origin: 'https://studio.local' },
+    caches: {
+      open: async () => ({
+        addAll: async () => {},
+        match: async () => undefined,
+        put: async (req) => {
+          putKeys.push(typeof req === 'string' ? req : req.url);
+        },
+        delete: async () => true,
+      }),
+      keys: async () => [],
+      delete: async () => true,
+    },
+    clients: { claim: async () => {} },
+    skipWaiting: async () => {},
+    addEventListener: ((type: string, fn: (ev: unknown) => void) => {
+      listeners.set(type, fn);
+    }) as SwGlobalScopeLike['addEventListener'],
+  };
+  registerOfflineFirstServiceWorkerListeners(fakeScope);
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes('release-manifest')) {
+        return Response.json({ serviceWorkerCacheVersion: 'avapardaz-test-ort-1.31.1' });
+      }
+      if (url.endsWith('.wasm')) {
+        return new Response(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), { status: 200 });
+      }
+      return new Response('ok', { status: 200 });
+    };
+    let responded: Promise<Response> | undefined;
+    listeners.get('fetch')?.({
+      request: new Request('https://studio.local/ort/ort-wasm-simd-threaded.jsep.wasm'),
+      respondWith: (p: Promise<Response>) => {
+        responded = p;
+      },
+    });
+    assert.ok(responded, 'fetch handler must call respondWith');
+    const res = await responded;
+    assert.equal(res.status, 200);
+    assert.deepEqual(putKeys, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('ServiceWorker fetch handler skips caching responses with Cache-Control: no-store or HTTP 206', async () => {
   const putKeys: string[] = [];
   const listeners = new Map<string, (ev: unknown) => void>();

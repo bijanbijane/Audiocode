@@ -24,7 +24,8 @@ test('AC-08-006: missing asset fails closed', async () => {
 });
 
 test('AC-08-006: hash mismatch fails closed; matching hash passes', async () => {
-  const bytes = new Uint8Array([1, 2, 3, 4]);
+  // Must begin with WASM magic — verifyOrtAssetBytes rejects non-WASM bodies for .wasm paths.
+  const bytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xaa, 0xbb]);
   const hex = await sha256HexOfBytes(bytes);
   await assert.rejects(
     verifyOrtAssetBytes({ path: '/ort/x.wasm', bytes, expectedSha256Hex: '00'.repeat(32) }),

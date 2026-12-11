@@ -42,6 +42,7 @@ export interface SwCacheLike {
   addAll(requests: readonly string[]): Promise<void>;
   match(request: Request | string): Promise<Response | undefined>;
   put(request: Request | string, response: Response): Promise<void>;
+  delete?(request: Request | string): Promise<boolean>;
 }
 
 export interface SwCacheStorageLike {
@@ -74,11 +75,68 @@ export interface SwGlobalScopeLike {
   addEventListener(type: 'message', listener: (event: SwMessageEventLike) => void): void;
 }
 
-/** AC-08-006: ORT assets use a dedicated integrity-backed offline cache — not shell bypass. */
+/** AC-08-006 / WASM-F006: default ORT cache; release-manifest buildId overrides at runtime. */
 export const ORT_OFFLINE_CACHE_VERSION = 'avapardaz-ort-v1.31.1';
+
+const ORT_WASM_MAGIC = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);
+const ORT_GZIP_MAGIC = new Uint8Array([0x1f, 0x8b]);
 
 export function isOrtOfflineAssetPath(pathname: string): boolean {
   return pathname === '/ort' || pathname.startsWith('/ort/');
+}
+
+function bytesStartWith(bytes: Uint8Array, magic: Uint8Array): boolean {
+  if (bytes.byteLength < magic.byteLength) return false;
+  for (let i = 0; i < magic.byteLength; i++) {
+    if (bytes[i] !== magic[i]) return false;
+  }
+  return true;
+}
+
+/** WASM-F003: only cache verified raw WASM (reject nested GZIP / HTML / empty). */
+export async function isSafeOrtResponseToCache(
+  pathname: string,
+  response: Response,
+): Promise<boolean> {
+  if (!response || !response.ok || response.status === 206) return false;
+  if (!/\.wasm$/i.test(pathname)) return true;
+  try {
+    const buf = new Uint8Array(await response.clone().arrayBuffer());
+    if (buf.byteLength === 0) return false;
+    if (bytesStartWith(buf, ORT_GZIP_MAGIC)) return false;
+    if (!bytesStartWith(buf, ORT_WASM_MAGIC)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** WASM-F006: prefer release-scoped cache identity from release-manifest.json. */
+export async function resolveOrtCacheName(
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  try {
+    const res = await fetchFn('/release-manifest.json', { cache: 'no-store' });
+    if (!res.ok) return ORT_OFFLINE_CACHE_VERSION;
+    const manifest = (await res.json()) as {
+      serviceWorkerCacheVersion?: string;
+      buildId?: string;
+      ortPackageVersion?: string;
+    };
+    if (typeof manifest.serviceWorkerCacheVersion === 'string' && manifest.serviceWorkerCacheVersion) {
+      return manifest.serviceWorkerCacheVersion;
+    }
+    if (typeof manifest.buildId === 'string' && manifest.buildId) {
+      const ortVer =
+        typeof manifest.ortPackageVersion === 'string' && manifest.ortPackageVersion
+          ? manifest.ortPackageVersion
+          : '1.31.1';
+      return `avapardaz-${manifest.buildId}-ort-${ortVer}`;
+    }
+  } catch {
+    /* fall through */
+  }
+  return ORT_OFFLINE_CACHE_VERSION;
 }
 
 /**
@@ -214,23 +272,45 @@ export function registerOfflineFirstServiceWorkerListeners(scope: SwGlobalScopeL
     if (request.method !== 'GET') return;
 
     const url = new URL(request.url);
-    // AC-08-006: dedicated ORT offline package cache (version-pinned).
+    // AC-08-006 / WASM-F003 / WASM-F006: release-scoped ORT cache + validate-before-cache.
     if (isOrtOfflineAssetPath(url.pathname)) {
       event.respondWith(
         (async () => {
-          const ortCache = await scope.caches.open(ORT_OFFLINE_CACHE_VERSION);
-          const cached = await ortCache.match(request);
+          const cacheName = await resolveOrtCacheName();
+          const ortCache = await scope.caches.open(cacheName);
+          let cached = await ortCache.match(request);
+          if (cached) {
+            const cachedOk = await isSafeOrtResponseToCache(url.pathname, cached.clone());
+            if (!cachedOk) {
+              try {
+                await ortCache.delete?.(request);
+              } catch {
+                /* ignore */
+              }
+              cached = undefined;
+            }
+          }
           if (cached) {
             return enforceCrossOriginIsolationHeaders(cached);
           }
           try {
             const networkResponse = await fetch(request);
-            if (networkResponse.ok && networkResponse.status !== 206) {
+            if (await isSafeOrtResponseToCache(url.pathname, networkResponse)) {
               try {
                 await ortCache.put(request, networkResponse.clone());
               } catch {
                 /* quota */
               }
+            }
+            try {
+              const keys = await scope.caches.keys();
+              for (const key of keys) {
+                if (/^avapardaz-ort-v?\d/.test(key) && key !== cacheName) {
+                  await scope.caches.delete(key);
+                }
+              }
+            } catch {
+              /* ignore migration errors */
             }
             return enforceCrossOriginIsolationHeaders(networkResponse);
           } catch {

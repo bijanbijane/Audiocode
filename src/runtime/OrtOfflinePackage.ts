@@ -16,14 +16,25 @@ export interface OrtAssetPin {
 }
 
 /**
- * Default pin table. WASM-F007: prefer pins from release-manifest.ortRuntimeAssets
- * via `pinsFromReleaseManifest()` at runtime; empty sha is presence-only fallback.
+ * Default pin table (onnxruntime-web@1.31.1, verified against node_modules + MODEL-PROVENANCE).
+ * WASM-F007: release-manifest.ortRuntimeAssets via `pinsFromReleaseManifest()` overrides at runtime.
  */
 export const ORT_ASSET_PINS: readonly OrtAssetPin[] = [
-  { path: '/ort/ort-wasm-simd-threaded.jsep.mjs', sha256Hex: '' },
-  { path: '/ort/ort-wasm-simd-threaded.jsep.wasm', sha256Hex: '' },
-  { path: '/ort/ort-wasm-simd-threaded.wasm', sha256Hex: '' },
-  { path: '/ort/ort-wasm-simd.wasm', sha256Hex: '' },
+  {
+    path: '/ort/ort-wasm-simd-threaded.jsep.mjs',
+    sha256Hex: '7838b4b2e77d6f1a739cd0de800e7f18a089328b365e6af4d416a88a94fd7fd3',
+    rawBytes: 47250,
+  },
+  {
+    path: '/ort/ort-wasm-simd-threaded.jsep.wasm',
+    sha256Hex: '5ab8361783822d02a57d1e97cf2514bceb451a628f2b29ae0d7b6e618201ff8f',
+    rawBytes: 29_520_971,
+  },
+  {
+    path: '/ort/ort-wasm-simd-threaded.wasm',
+    sha256Hex: '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d',
+    rawBytes: 14_848_852,
+  },
 ];
 
 /** WASM-F007/F010: map additive release-manifest ORT records into verifier pins. */

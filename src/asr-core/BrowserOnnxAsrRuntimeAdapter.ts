@@ -38,6 +38,7 @@ import { LocalModelLifecycleManager } from '../lifecycle/LocalModelLifecycleMana
 import { ModelLifecycleStateMachine } from '../lifecycle/ModelLifecycleStateMachine';
 import { ChunkedModelManifest } from '../platform/ChunkedModelDelivery';
 import { StudioAsrWorkerClient, StudioAsrWorkerLike } from '../ai-engine/workers/StudioAsrWorkerClient';
+import { emitRuntimeBranchEvent } from '../runtime/RuntimeBranchObservability';
 import { StudioAsrInitializePayload } from '../ai-engine/workers/studio-asr.worker';
 import { PersianChunkedAsrEngine, RawWordPrediction } from '../ai-engine/PersianChunkedAsrWorker';
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
@@ -314,6 +315,13 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
 
     const providers: ('webgpu' | 'wasm')[] = (descriptor.executionProviders ?? ['wasm'])
       .filter((p): p is 'webgpu' | 'wasm' => p === 'webgpu' || p === 'wasm');
+    const selectedBackend = providers[0] === 'webgpu' ? 'webgpu' : 'wasm';
+    emitRuntimeBranchEvent({
+      stage: 'backend_selection',
+      ok: true,
+      backend: selectedBackend,
+      detail: `providers=[${(providers.length > 0 ? providers : ['wasm']).join(',')}]`,
+    });
     const initPayload: StudioAsrInitializePayload = {
       modelId: descriptor.modelId,
       modelVersion: descriptor.modelVersion,
@@ -330,21 +338,39 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
 
     const loadJobId = `load_${descriptor.modelId}_${Date.now()}`;
     try {
+      emitRuntimeBranchEvent({
+        stage: 'model_loading',
+        ok: true,
+        backend: selectedBackend,
+        detail: `modelId=${descriptor.modelId}`,
+      });
       const readiness = await this.workerClient.initializeModel(initPayload, {
         jobId: loadJobId,
         signal,
       });
       this.activeDescriptor = descriptor;
       this.activeModelSha256 = readiness.modelSha256;
-      this.activeExecutionProvider = providers[0] === 'webgpu' ? 'webgpu' : 'wasm';
+      this.activeExecutionProvider = selectedBackend;
       this.inferenceVerified = false; // MUST pass real inference before claiming verified!
       this.lastErrorCode = null;
       this.recordStateMachineRuntimeInitialized(descriptor);
       this.modelManager?.markRuntimeReady(true);
+      emitRuntimeBranchEvent({
+        stage: 'runtime_initialization',
+        ok: true,
+        backend: this.activeExecutionProvider,
+        detail: 'InferenceSession path ready (not yet inference-verified)',
+      });
     } catch (err) {
       this.modelManager?.markRuntimeReady(false);
       const mapped = this.mapError(err, loadJobId);
       this.lastErrorCode = mapped.code;
+      emitRuntimeBranchEvent({
+        stage: 'runtime_initialization',
+        ok: false,
+        backend: selectedBackend,
+        detail: mapped.code,
+      });
       throw mapped;
     }
   }
@@ -614,6 +640,13 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
         totalChunks: lastTotalChunks,
         elapsedMs: processingTimeMs,
         messageFa: 'رونویسی محلی مرورگر با موفقیت تکمیل شد.',
+      });
+
+      emitRuntimeBranchEvent({
+        stage: 'inference',
+        ok: true,
+        backend: this.activeExecutionProvider,
+        detail: `chunks=${lastTotalChunks}`,
       });
 
       return {
