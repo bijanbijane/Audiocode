@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import {
+  Aud13BoundedMapStore,
+  coordinatedRecordingPurge,
+} from '../ops/Aud13BoundedStores.ts';
 import type { PlatformControlPlaneService } from '../platform/PlatformControlPlaneEngine';
 import {
   runModularDiarizationCapability,
@@ -258,8 +262,30 @@ export class SpeechIntelligenceOrchestrator {
   private readonly semanticIndex = new SemanticIndexStore();
   private readonly connectors = new Map<string, EnterpriseConnectorRecord>();
   private readonly idempotency = new Map<string, string>();
+  // AC-13-012 — bounded retention overlay (TTL/max entries + coordinated purge).
+  private readonly boundedJobs = new Aud13BoundedMapStore<IntelligenceJobRecord>({
+    maxEntries: 2_000,
+    ttlMs: 24 * 60 * 60 * 1000,
+  });
+  private readonly boundedArtifacts = new Aud13BoundedMapStore<SpeechArtifactRecord>({
+    maxEntries: 8_000,
+    ttlMs: 24 * 60 * 60 * 1000,
+  });
+  private readonly boundedIdempotency = new Aud13BoundedMapStore<string>({
+    maxEntries: 4_000,
+    ttlMs: 24 * 60 * 60 * 1000,
+  });
 
   constructor(private readonly controlPlane?: PlatformControlPlaneService) {}
+
+  /** Test/ops: bounded store sizes after compaction. */
+  public getBoundedStoreSizes(): { jobs: number; artifacts: number; idempotency: number } {
+    return {
+      jobs: this.boundedJobs.size(),
+      artifacts: this.boundedArtifacts.size(),
+      idempotency: this.boundedIdempotency.size(),
+    };
+  }
 
   public resolveEnterpriseSsoRoleFailClosed(params: {
     readonly idpVerified: boolean;
@@ -361,6 +387,7 @@ export class SpeechIntelligenceOrchestrator {
         deletedAtIso: null,
       };
       this.artifacts.set(artifactId, record);
+      this.boundedArtifacts.set(`${params.recordingId}::${artifactId}`, record);
       outputArtifactIds.push(artifactId);
       return artifactId;
     };
@@ -401,6 +428,7 @@ export class SpeechIntelligenceOrchestrator {
       }
 
       const outIds: string[] = [];
+      const capabilityStartedMs = performance.now();
       if (item.id === 'speech.diarization') {
         latestDiarization = runModularDiarizationCapability({
           recordingId: params.recordingId,
@@ -409,6 +437,7 @@ export class SpeechIntelligenceOrchestrator {
         });
         outIds.push(saveArtifact('DIARIZATION', item.id, latestDiarization));
       } else if (item.id === 'speech.alignment') {
+        // AC-13-011 — without PCM/CTC, never claim acoustic ALIGNED (fallback stays ESTIMATED/UNALIGNED).
         const align = runModularForcedAlignmentCapability({
           recordingId: params.recordingId,
           sourceTranscriptArtifactId: transcriptArtId,
@@ -416,6 +445,7 @@ export class SpeechIntelligenceOrchestrator {
           transcriptText,
           audioDurationSec: params.durationSec,
           diarizationSegments: latestDiarization?.segments,
+          allowApproximateFallback: false,
         });
         outIds.push(saveArtifact('ALIGNMENT', item.id, align));
       } else if (item.id === 'speech.translation') {
@@ -471,6 +501,8 @@ export class SpeechIntelligenceOrchestrator {
       }
 
       completedCapabilities.push(item.id);
+      // AC-13-011 — monotonic per-capability duration (no hard-coded placeholder).
+      const measuredDurationMs = Math.max(0, Number((performance.now() - capabilityStartedMs).toFixed(3)));
       executions.push({
         executionId: `exec_${crypto.randomUUID().slice(0, 8)}`,
         jobId,
@@ -483,7 +515,7 @@ export class SpeechIntelligenceOrchestrator {
         configurationHash: 'cfg_v1',
         inputArtifactIds: [transcriptArtId],
         outputArtifactIds: outIds,
-        durationMs: 4,
+        durationMs: measuredDurationMs,
         estimatedCostMinor: desc.unitCostMinorPerMinute,
         actualCostMinor: desc.unitCostMinorPerMinute,
         startedAtIso: nowIso,
@@ -526,8 +558,11 @@ export class SpeechIntelligenceOrchestrator {
     };
 
     this.jobs.set(jobId, job);
+    this.boundedJobs.set(`${params.recordingId}::${jobId}`, job);
     if (params.idempotencyKey) {
-      this.idempotency.set(`${params.organizationId}::${params.projectId}::${params.idempotencyKey}`, jobId);
+      const iKey = `${params.organizationId}::${params.projectId}::${params.idempotencyKey}`;
+      this.idempotency.set(iKey, jobId);
+      this.boundedIdempotency.set(`${params.recordingId}::${iKey}`, jobId);
     }
     return job;
   }
@@ -605,10 +640,30 @@ export class SpeechIntelligenceOrchestrator {
         art.recordingId === params.recordingId &&
         !art.deletedAtIso
       ) {
+        // Soft-delete for audit, then hard-purge from bounded overlay (AC-13-012 — no eternal tombstones).
         this.artifacts.set(id, { ...art, deletedAtIso: nowIso });
+        this.artifacts.delete(id);
         deletedArtifactsCount++;
       }
     }
+    for (const [jobId, job] of [...this.jobs.entries()]) {
+      if (
+        job.organizationId === params.organizationId &&
+        job.projectId === params.projectId &&
+        job.recordingId === params.recordingId
+      ) {
+        this.jobs.delete(jobId);
+      }
+    }
+    for (const [ikey, jobId] of [...this.idempotency.entries()]) {
+      if (!this.jobs.has(jobId)) this.idempotency.delete(ikey);
+    }
+    coordinatedRecordingPurge({
+      jobs: this.boundedJobs,
+      artifacts: this.boundedArtifacts,
+      idempotency: this.boundedIdempotency,
+      recordingId: params.recordingId,
+    });
     const deletedVectorsCount = this.semanticIndex.deleteRecordingVectors(params);
     return { deletedArtifactsCount, deletedVectorsCount };
   }

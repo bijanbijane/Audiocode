@@ -236,9 +236,14 @@ export async function bootstrapBackendServer(deps?: {
   platformServices.registerAllRoutes(fastify);
   revocationService.registerRoutes(fastify);
 
-  // 4. Container Liveness & Readiness Probes
+  // 4. Container Liveness & Readiness Probes (AC-13-003 versioned contracts)
   fastify.get('/healthz', async () => ({
+    contractVersion: 'aud13-health-v1',
+    topology: 'fastify-platform',
+    probe: 'liveness',
     status: 'alive',
+    readinessStatus: 'HEALTHY',
+    httpStatus: 200,
     uptimeSec: Math.round(process.uptime()),
   }));
 
@@ -246,9 +251,25 @@ export async function bootstrapBackendServer(deps?: {
   fastify.get('/readyz', async (_request, reply) => {
     try {
       await poolRef.query('SELECT 1');
-      return reply.send({ status: 'ready', postgres: 'connected' });
+      return reply.send({
+        contractVersion: 'aud13-health-v1',
+        topology: 'fastify-platform',
+        probe: 'readiness',
+        status: 'ready',
+        readinessStatus: 'HEALTHY',
+        httpStatus: 200,
+        postgres: 'connected',
+      });
     } catch {
-      return reply.status(503).send({ status: 'not_ready', postgres: 'disconnected' });
+      return reply.status(503).send({
+        contractVersion: 'aud13-health-v1',
+        topology: 'fastify-platform',
+        probe: 'dependency',
+        status: 'not_ready',
+        readinessStatus: 'UNAVAILABLE',
+        httpStatus: 503,
+        postgres: 'disconnected',
+      });
     }
   });
 

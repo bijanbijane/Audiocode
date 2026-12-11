@@ -9,6 +9,12 @@ import { DiagnosticRetentionManager } from './DiagnosticRetentionManager';
 import { sanitizeDiagnosticMetadata, sanitizeDiagnosticString } from './DiagnosticSanitizer';
 import { AvapardazErrorCode, ErrorSeverity, ReliabilitySubsystemId } from './ErrorCode';
 import { AVAPARDAZ_VERSION_CONTRACT } from '../lifecycle/VersionCompatibilityContract';
+import {
+  Aud13ManagedDiagnosticsBridge,
+  type DiagnosticsConsentRecord,
+  type DiagnosticsDeliveryStatus,
+  type DiagnosticsMode,
+} from '../ops/Aud13DiagnosticsPolicy.ts';
 
 export interface DiagnosticStorageAdapter {
   getItem(key: string): string | null;
@@ -41,7 +47,8 @@ function createDefaultStorageAdapter(): DiagnosticStorageAdapter | null {
 
 /**
  * Bounded, sanitized, deduplicating Local-First Diagnostic Logger.
- * Never transmits remotely; falls back to bounded in-memory buffer if storage fails; never throws.
+ * Default: local-only (zero egress). Managed remote delivery requires versioned opt-in (AC-13-001).
+ * Falls back to bounded in-memory buffer if storage fails; never throws (AC-13-007).
  */
 export class LocalDiagnosticLogger {
   private readonly retention: DiagnosticRetentionManager;
@@ -51,6 +58,7 @@ export class LocalDiagnosticLogger {
   private entries: DiagnosticEventRecord[] = [];
   private usingInMemoryFallback = false;
   private seq = 0;
+  private readonly managedBridge = new Aud13ManagedDiagnosticsBridge();
 
   constructor(options?: {
     readonly policy?: Partial<DiagnosticRetentionPolicy>;
@@ -67,6 +75,35 @@ export class LocalDiagnosticLogger {
 
   public isUsingInMemoryFallback(): boolean {
     return this.usingInMemoryFallback;
+  }
+
+  /** AC-13-007 — non-blocking degraded storage signal for UI. */
+  public getStorageDegraded(): boolean {
+    return this.usingInMemoryFallback || !this.storage;
+  }
+
+  public setManagedConsent(consent: DiagnosticsConsentRecord | null): void {
+    this.managedBridge.setConsent(consent);
+  }
+
+  public getDiagnosticsMode(): DiagnosticsMode {
+    return this.managedBridge.getMode();
+  }
+
+  public getManagedDeliveryStatus(): DiagnosticsDeliveryStatus {
+    return this.managedBridge.getDeliveryStatus();
+  }
+
+  public tryManagedDeliver(event: Record<string, unknown>): DiagnosticsDeliveryStatus {
+    return this.managedBridge.tryDeliver(event);
+  }
+
+  public getManagedEgressCount(): number {
+    return this.managedBridge.getEgressCount();
+  }
+
+  public forceNextManagedDeliveryFailure(): void {
+    this.managedBridge.forceNextDeliveryFailure();
   }
 
   public log(input: LogDiagnosticInput): DiagnosticEventRecord {

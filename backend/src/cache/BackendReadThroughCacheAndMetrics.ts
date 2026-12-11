@@ -5,6 +5,74 @@ interface CacheEntry<T> {
   readonly expiresAtMs: number;
 }
 
+/** AC-13-002 — bounded latency histogram (backend-local; mirrors src/ops/Aud13MetricsHistogram). */
+const LATENCY_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000] as const;
+
+class BoundedLatencyHistogram {
+  private readonly buckets = [...LATENCY_BUCKETS_MS];
+  private counts = this.buckets.map(() => 0);
+  private plusInf = 0;
+  private sumMs = 0;
+  private n = 0;
+  private resets = 0;
+  private readonly byRouteStatus = new Map<string, number>();
+  private readonly maxLabelKeys = 64;
+
+  public observe(latencyMs: number, labels?: { readonly route?: string; readonly status?: number }): void {
+    const ms = Math.max(0, latencyMs);
+    this.n += 1;
+    this.sumMs += ms;
+    let placed = false;
+    for (let i = 0; i < this.buckets.length; i++) {
+      if (ms <= this.buckets[i]) {
+        this.counts[i] += 1;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) this.plusInf += 1;
+    if (labels?.route != null && labels.status != null) {
+      const route = labels.route.split('?')[0].replace(/\/[0-9a-f-]{8,}/gi, '/:id').slice(0, 64);
+      const status =
+        labels.status >= 500 ? '5xx' : labels.status >= 400 ? '4xx' : labels.status >= 300 ? '3xx' : labels.status >= 200 ? '2xx' : 'other';
+      const key = `${route}|${status}`;
+      if (this.byRouteStatus.size >= this.maxLabelKeys && !this.byRouteStatus.has(key)) return;
+      this.byRouteStatus.set(key, (this.byRouteStatus.get(key) ?? 0) + 1);
+    }
+  }
+
+  public reset(): void {
+    this.counts = this.buckets.map(() => 0);
+    this.plusInf = 0;
+    this.sumMs = 0;
+    this.n = 0;
+    this.byRouteStatus.clear();
+    this.resets += 1;
+  }
+
+  public get count(): number {
+    return this.n;
+  }
+
+  public get labelCardinality(): number {
+    return this.byRouteStatus.size;
+  }
+
+  public renderPrometheus(name = 'paudio_backend_http_request_duration_ms'): string {
+    const lines = [`# TYPE ${name} histogram`, `# HELP ${name} Request latency histogram`];
+    let cumulative = 0;
+    for (let i = 0; i < this.buckets.length; i++) {
+      cumulative += this.counts[i];
+      lines.push(`${name}_bucket{le="${this.buckets[i]}"} ${cumulative}`);
+    }
+    cumulative += this.plusInf;
+    lines.push(`${name}_bucket{le="+Inf"} ${cumulative}`);
+    lines.push(`${name}_sum ${this.sumMs}`);
+    lines.push(`${name}_count ${this.n}`);
+    return lines.join('\n');
+  }
+}
+
 /**
  * Section 121: Single-Flight Stampede-Resistant Read-Through Cache & Privacy-Safe Prometheus Metrics Exporter
  */
@@ -108,6 +176,8 @@ export class BackendMetricsExporter {
   private totalHttpRequests = 0;
   private totalHttpErrors5xx = 0;
   private sumLatencyMs = 0;
+  // AC-13-002 — SLI latency histogram with bounded route/status labels.
+  private readonly latencyHistogram = new BoundedLatencyHistogram();
 
   constructor(private readonly sharedCache: SingleFlightReadThroughCache) {}
 
@@ -117,7 +187,23 @@ export class BackendMetricsExporter {
     if (Number.isFinite(statusCode) && statusCode >= 500) this.totalHttpErrors5xx++;
     if (Number.isFinite(elapsedTimeMs) && elapsedTimeMs >= 0) {
       this.sumLatencyMs += elapsedTimeMs;
+      this.latencyHistogram.observe(elapsedTimeMs, { route: url, status: statusCode });
     }
+  }
+
+  public resetMetricsForTests(): void {
+    this.totalHttpRequests = 0;
+    this.totalHttpErrors5xx = 0;
+    this.sumLatencyMs = 0;
+    this.latencyHistogram.reset();
+  }
+
+  public getHistogramCountForTests(): number {
+    return this.latencyHistogram.count;
+  }
+
+  public getHistogramCardinalityForTests(): number {
+    return this.latencyHistogram.labelCardinality;
   }
 
   public registerHooksAndEndpoint(
@@ -157,6 +243,8 @@ export class BackendMetricsExporter {
         '# HELP paudio_backend_http_avg_latency_ms Average HTTP request latency in milliseconds',
         '# TYPE paudio_backend_http_avg_latency_ms gauge',
         `paudio_backend_http_avg_latency_ms ${avgLatencyMs.toFixed(3)}`,
+        '',
+        this.latencyHistogram.renderPrometheus(),
         '',
         '# HELP paudio_backend_cache_hits_total Single-flight cache hits',
         '# TYPE paudio_backend_cache_hits_total counter',

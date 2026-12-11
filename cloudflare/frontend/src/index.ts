@@ -1,9 +1,3 @@
-import {
-  buildFrontendLogLine,
-  createRequestCorrelationId,
-  shouldLogFrontendEvent,
-} from './observability';
-
 interface FetchBinding {
   fetch(request: Request): Promise<Response>;
 }
@@ -12,30 +6,29 @@ export interface Env {
   readonly BACKEND: FetchBinding;
 }
 
-function withSecurityHeaders(response: Response, correlationId?: string): Response {
+function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-  if (correlationId) headers.set('X-Request-Id', correlationId);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
 }
-function json(payload: unknown, status = 200, correlationId?: string): Response {
+function json(payload: unknown, status = 200): Response {
   return withSecurityHeaders(Response.json(payload, {
     status,
     headers: { 'Cache-Control': 'no-store' },
-  }), correlationId);
+  }));
 }
 
-async function serveCompressedWasm(request: Request, env: Env, correlationId: string): Promise<Response> {
+async function serveCompressedWasm(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return json({ error: 'WASM_ASSET_METHOD_NOT_ALLOWED' }, 405, correlationId);
+    return json({ error: 'WASM_ASSET_METHOD_NOT_ALLOWED' }, 405);
   }
   const url = new URL(request.url);
   const compressedUrl = new URL(url.pathname + '.gz' + url.search, url.origin);
@@ -46,7 +39,7 @@ async function serveCompressedWasm(request: Request, env: Env, correlationId: st
     }));
     const contentType = compressed.headers.get('Content-Type') ?? '';
     if (!compressed.ok || contentType.toLowerCase().includes('text/html')) {
-      return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502, correlationId);
+      return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
     }
     const headers = new Headers(compressed.headers);
     headers.set('Content-Type', 'application/wasm');
@@ -56,9 +49,9 @@ async function serveCompressedWasm(request: Request, env: Env, correlationId: st
       status: compressed.status,
       statusText: compressed.statusText,
       headers,
-    }), correlationId);
+    }));
   } catch {
-    return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502, correlationId);
+    return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
   }
 }
 
@@ -72,48 +65,39 @@ function isBackendApiPath(pathname: string): boolean {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const started = Date.now();
-    const correlationId = createRequestCorrelationId(request);
     const url = new URL(request.url);
-    let response: Response;
-    try {
-      if (request.method === 'GET' && url.pathname === '/healthz') {
-        response = json({ service: 'audiocode-frontend', status: 'ok', observability: 'enabled' }, 200, correlationId);
-      } else {
-        const isOrtWasmPath = url.pathname.startsWith('/ort/') ||
-          (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));
-        if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
-          response = await serveCompressedWasm(request, env, correlationId);
-        } else if (isBackendApiPath(url.pathname)) {
-          try {
-            response = withSecurityHeaders(await env.BACKEND.fetch(request), correlationId);
-          } catch {
-            response = json({
-              error: isPlatformApiPath(url.pathname) ? 'PLATFORM_BACKEND_UNAVAILABLE' : 'BACKEND_API_UNAVAILABLE',
-            }, 502, correlationId);
-          }
-        } else {
-          try {
-            response = withSecurityHeaders(await env.ASSETS.fetch(request), correlationId);
-          } catch {
-            response = json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503, correlationId);
-          }
-        }
+    if (request.method === 'GET' && url.pathname === '/healthz') {
+      // AC-13-003 — frontend liveness must not imply backend readiness.
+      return json({
+        contractVersion: 'aud13-health-v1',
+        topology: 'cloudflare-frontend',
+        probe: 'liveness',
+        service: 'audiocode-frontend',
+        status: 'ok',
+        readinessStatus: 'HEALTHY',
+        backendReadinessClaimed: false,
+        notes: 'Frontend liveness only; backend readiness requires cloudflare-backend /healthz.',
+      });
+    }
+    const isOrtWasmPath = url.pathname.startsWith('/ort/') ||
+      (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));
+    if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
+      return serveCompressedWasm(request, env);
+    }
+    if (isBackendApiPath(url.pathname)) {
+      try {
+        // Preserve both public API prefixes. Direct /api/* calls are used by
+        // the browser for platform compatibility endpoints; unknown local-only
+        // runtime APIs must reach the backend's JSON 404, never SPA HTML.
+        return withSecurityHeaders(await env.BACKEND.fetch(request));
+      } catch {
+        return json({ error: isPlatformApiPath(url.pathname) ? 'PLATFORM_BACKEND_UNAVAILABLE' : 'BACKEND_API_UNAVAILABLE' }, 502);
       }
+    }
+    try {
+      return withSecurityHeaders(await env.ASSETS.fetch(request));
     } catch {
-      response = json({ error: 'FRONTEND_UNHANDLED_ERROR' }, 500, correlationId);
+      return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
     }
-
-    if (shouldLogFrontendEvent(response.status)) {
-      // Workers runtime console — redacted path only; never Authorization/audio.
-      console.log(buildFrontendLogLine({
-        correlationId,
-        method: request.method,
-        url: request.url,
-        status: response.status,
-        durationMs: Date.now() - started,
-      }));
-    }
-    return response;
   },
 };

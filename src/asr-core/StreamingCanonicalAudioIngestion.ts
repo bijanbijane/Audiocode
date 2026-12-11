@@ -34,6 +34,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StreamingKaiserSincResampler } from '../engine/resampler';
+import { runAsyncChild } from '../ops/Aud13AsyncChildProcess.ts';
 import type {
   AudioContainerFormat,
   CoreAudioIngestResult,
@@ -42,13 +43,64 @@ import type {
 import {
   detectAudioContainerFormat,
   isFfmpegAvailable,
-  probeAudioStreamInfo,
 } from './CoreAudioIngestion';
-import { decodeContainerToWavAsync } from './AsyncFfmpegDecode';
-import {
-  decideMultichannelPolicy,
-  downmixWithMultichannelPolicy,
-} from './MultichannelLayoutPolicy';
+
+function resolveFfmpegBinaryForStreaming(): string {
+  return process.env.FFMPEG_BINARY_PATH?.trim() || 'ffmpeg';
+}
+
+function resolveFfprobeBinaryForStreaming(): string {
+  return process.env.FFPROBE_BINARY_PATH?.trim() || 'ffprobe';
+}
+
+/** AC-13-014 — async ffprobe with AbortSignal (never block the event loop on ingest). */
+async function probeAudioStreamInfoAsync(
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<{ sampleRateHz: number; channels: number; codecName: string }> {
+  const result = await runAsyncChild({
+    command: resolveFfprobeBinaryForStreaming(),
+    args: [
+      '-v',
+      'error',
+      '-select_streams',
+      'a:0',
+      '-show_entries',
+      'stream=sample_rate,channels,codec_name',
+      '-of',
+      'json',
+      filePath,
+    ],
+    signal,
+    timeoutMs: 8_000,
+    maxStdoutBytes: 256 * 1024,
+    maxStderrBytes: 256 * 1024,
+  });
+  if (result.code !== 0) {
+    throw new Error('AUDIO_INGEST_METADATA_PROBE_FAILED: ffprobe could not establish validated stream metadata.');
+  }
+  const parsed = JSON.parse(result.stdout.toString('utf8')) as {
+    streams?: Array<{ sample_rate?: string; channels?: number; codec_name?: string }>;
+  };
+  const s = parsed.streams?.[0];
+  const sampleRateHz = Number(s?.sample_rate);
+  const channels = Number(s?.channels);
+  if (
+    !Number.isSafeInteger(sampleRateHz) ||
+    sampleRateHz < 4000 ||
+    sampleRateHz > 384000 ||
+    !Number.isSafeInteger(channels) ||
+    channels < 1 ||
+    channels > 8
+  ) {
+    throw new Error('AUDIO_INGEST_METADATA_INVALID: ffprobe returned invalid audio stream metadata.');
+  }
+  return {
+    sampleRateHz,
+    channels,
+    codecName: s?.codec_name ?? 'unknown',
+  };
+}
 
 export const CANONICAL_TARGET_SAMPLE_RATE_HZ = 16_000;
 export const MAX_INGESTION_IO_CHUNK_BYTES = 256 * 1024; // 256 KiB per read/write buffer
@@ -375,13 +427,51 @@ export function downmixPlanarChunkWithPolicy(
   inspection: StereoChannelInspection,
   outMono: Float32Array,
 ): void {
-  // AC-07-004: energy-aware multichannel selection (preserves speech beyond L/R).
-  const decision = decideMultichannelPolicy({
-    channelCount: planar.length,
-    channelWindows: planar.map((ch) => ch.subarray(0, frameCount)),
-    stereoInspection: inspection,
-  });
-  downmixWithMultichannelPolicy(planar, frameCount, decision, inspection, outMono);
+  const chCount = planar.length;
+  if (chCount === 1) {
+    const ch0 = planar[0];
+    for (let i = 0; i < frameCount; i++) {
+      const v = ch0[i];
+      outMono[i] = Number.isFinite(v) ? v : 0;
+    }
+    return;
+  }
+
+  const left = planar[0];
+  const right = planar[1];
+  const preferLeft = inspection.leftRmsDb >= inspection.rightRmsDb;
+
+  if (
+    inspection.policyApplied === 'LEFT_PRIMARY_PHASE_GUARD' ||
+    inspection.policyApplied === 'DOMINANT_ACTIVE_CHANNEL'
+  ) {
+    const active = preferLeft ? left : right;
+    for (let i = 0; i < frameCount; i++) {
+      const v = active[i];
+      outMono[i] = Number.isFinite(v) ? v : 0;
+    }
+    return;
+  }
+
+  if (chCount === 2) {
+    for (let i = 0; i < frameCount; i++) {
+      const l = Number.isFinite(left[i]) ? left[i] : 0;
+      const r = Number.isFinite(right[i]) ? right[i] : 0;
+      outMono[i] = (l + r) * 0.5;
+    }
+    return;
+  }
+
+  // >2 channels equal-power average
+  const invCh = 1 / chCount;
+  for (let i = 0; i < frameCount; i++) {
+    let sum = 0;
+    for (let c = 0; c < chCount; c++) {
+      const v = planar[c][i];
+      if (Number.isFinite(v)) sum += v;
+    }
+    outMono[i] = sum * invCh;
+  }
 }
 
 export interface FileBackedCanonicalAudioSource {
@@ -722,25 +812,47 @@ export async function createStreamingCanonicalAudioSource(params: {
       }
 
       transition('DECODING');
-      const streamInfo = probeAudioStreamInfo(sourceFilePath);
+      // AC-13-014 — async ffprobe/ffmpeg with AbortSignal (never block the event loop).
+      const streamInfo = await probeAudioStreamInfoAsync(sourceFilePath, params.signal);
       originalSampleRateHz = streamInfo.sampleRateHz;
       originalChannels = streamInfo.channels;
       sourceEncoding = 'container';
-      // AC-07-004: preserve up to 8 channels through decode so speech beyond L/R is selectable.
-      const probeChannels = Math.max(1, Math.min(8, streamInfo.channels));
+      const probeChannels = Math.max(1, Math.min(2, streamInfo.channels));
       const decodedWavPath = path.join(jobDir, 'ffmpeg_decoded_16k.wav');
 
-      // AC-07-005: async FFmpeg with AbortSignal (no execFileSync on event loop).
-      await decodeContainerToWavAsync({
-        sourceFilePath,
-        decodedWavPath,
-        sampleRateHz: CANONICAL_TARGET_SAMPLE_RATE_HZ,
-        channels: probeChannels,
-        maxDurationSec: MAX_DECODED_DURATION_SEC,
-        maxBytes: MAX_DECODED_PCM_BYTES,
+      const decodeResult = await runAsyncChild({
+        command: resolveFfmpegBinaryForStreaming(),
+        args: [
+          '-y',
+          '-v',
+          'error',
+          '-i',
+          sourceFilePath,
+          '-vn',
+          '-t',
+          String(MAX_DECODED_DURATION_SEC),
+          '-fs',
+          String(MAX_DECODED_PCM_BYTES),
+          '-acodec',
+          'pcm_s16le',
+          '-ar',
+          String(CANONICAL_TARGET_SAMPLE_RATE_HZ),
+          '-ac',
+          String(probeChannels),
+          '-f',
+          'wav',
+          decodedWavPath,
+        ],
         signal: params.signal,
         timeoutMs: 60_000,
+        maxStdoutBytes: 1 * 1024 * 1024,
+        maxStderrBytes: 1 * 1024 * 1024,
       });
+      if (decodeResult.code !== 0) {
+        throw new Error(
+          `AUDIO_INGEST_DECODE_FAILED: ffmpeg exited ${decodeResult.code}: ${decodeResult.stderr.toString('utf8').split('\n').slice(-4).join(' | ')}`,
+        );
+      }
 
       const decStat = fs.statSync(decodedWavPath);
       const decHeaderBuf = Buffer.allocUnsafe(Math.min(4096, decStat.size));

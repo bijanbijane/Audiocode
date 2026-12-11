@@ -647,9 +647,30 @@ export default {
       try {
         const readiness = await env.DB.prepare('SELECT 1 AS ready').first<{ ready: number }>();
         if (readiness?.ready !== 1) throw new Error('D1_READINESS_QUERY_FAILED');
-        return json({ service: 'audiocode-backend', status: 'ok', database: 'connected' });
+        return json({
+          contractVersion: 'aud13-health-v1',
+          topology: 'cloudflare-backend',
+          probe: 'readiness',
+          service: 'audiocode-backend',
+          status: 'ok',
+          readinessStatus: 'HEALTHY',
+          httpStatus: 200,
+          database: 'connected',
+        });
       } catch {
-        return json({ service: 'audiocode-backend', status: 'degraded', database: 'unavailable' }, 503);
+        return json(
+          {
+            contractVersion: 'aud13-health-v1',
+            topology: 'cloudflare-backend',
+            probe: 'dependency',
+            service: 'audiocode-backend',
+            status: 'degraded',
+            readinessStatus: 'UNAVAILABLE',
+            httpStatus: 503,
+            database: 'unavailable',
+          },
+          503,
+        );
       }
     }
     if (request.method === 'GET' && path === '/api/v1/crypto/public-key') {

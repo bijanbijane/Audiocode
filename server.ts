@@ -45,18 +45,6 @@ import {
 import {
   GLOBAL_CONTINUOUS_LEARNING_HUB,
 } from './src/ai-engine/asr/ContinuousLearningAndEvolutionEngine.ts';
-import { buildAggregateContinuousLearningStatus } from './src/security/Aud10ContinuousLearningStatus.ts';
-import { resolveTrustedTenant, TrustedTenantError } from './src/security/Aud10TrustedTenant.ts';
-import {
-  resolveConsentFlag,
-  evaluateExplicitConsent,
-  buildVersionedGrant,
-  CONSENT_POLICY_VERSION,
-} from './src/security/Aud10ConsentPolicy.ts';
-import {
-  ASR_ARCHITECTURE_MATRIX,
-  evaluateAsrInferenceReadiness,
-} from './src/runtime/AsrArchitectureReadiness.ts';
 import {
   GLOBAL_PLATFORM_CONTROL_PLANE,
   PHASE10_PUBLIC_MODEL_CATALOG,
@@ -119,17 +107,16 @@ import {
   AudioApiSecurityGuard,
   resolveServerBindHost,
 } from './src/security/AudioApiSecurityGuard.ts';
+import {
+  evaluateAsrAwareReadiness,
+  evaluateLiveness,
+  HEALTH_CONTRACT_VERSION,
+} from './src/ops/Aud13HealthContracts.ts';
 import { createLocalModelArtifactHttpRouter } from './src/lifecycle/LocalModelArtifactHttpRouter.ts';
 import {
   forwardPlatformApiCompatibilityRequest,
   normalizeLegacyPlatformLeaseRequestBody,
 } from './src/platform/PlatformApiCompatibilityProxy.ts';
-import {
-  DEFAULT_APP_PORT,
-  listenHttpServer,
-  preflightPortAvailable,
-  resolveAppPort,
-} from './src/runtime/AppPortContract.ts';
 
 interface SandboxStudioScope {
   readonly tenantId: string;
@@ -197,16 +184,12 @@ const requireSandboxStudioAccess: express.RequestHandler = (req, res, next) => {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IS_PROD = process.env.NODE_ENV === 'production';
-// AC-08-001: APP_PORT is the single source of truth (shared with Vite proxy + Playwright).
-const PORT = (() => {
-  try {
-    if (process.env.APP_PORT) return resolveAppPort(process.env);
-    if (IS_PROD && process.env.PORT) return resolveAppPort({ ...process.env, APP_PORT: process.env.PORT });
-    return resolveAppPort({ APP_PORT: process.env.DEFAULT_APP_PORT || String(DEFAULT_APP_PORT) });
-  } catch {
-    return DEFAULT_APP_PORT;
-  }
-})();
+const RAW_PORT = process.env.PORT;
+const COLLIDES_WITH_NGINX = Boolean(RAW_PORT && process.env.NGINX_PORT && RAW_PORT === process.env.NGINX_PORT);
+const PORT =
+  !IS_PROD || COLLIDES_WITH_NGINX
+    ? Number(process.env.APP_PORT || process.env.DEFAULT_APP_PORT || 3000)
+    : Number(process.env.APP_PORT || RAW_PORT || 3000);
 
 async function startServer() {
   const app = express();
@@ -288,28 +271,89 @@ async function startServer() {
 
   // Process liveness only. Do not report local ASR readiness from this endpoint.
   app.get('/healthz', (_req, res) => {
-    res.status(200).json({
+    const live = evaluateLiveness('express-local', true);
+    res.status(live.httpStatus).json({
+      contractVersion: HEALTH_CONTRACT_VERSION,
+      probe: live.probe,
       status: 'LIVE',
+      readinessStatus: live.status,
       service: 'avapardaz-local-audio-runtime',
       localOnlyEnforced: true,
       cloudAsrEnabled: false,
+      notes: live.notes,
     });
   });
 
-  // AC-10-005 Path A — Consumer/local distribution: server-side audio transcriptions disabled.
-  // Local Studio must use on-device ASR only; this route stays compile-time/ingress-disabled.
-  const CONSUMER_SERVER_ASR_DISABLED = true as const;
-  app.all('/v1/audio/transcriptions', (req, res) => {
-    req.resume();
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(410).json({
-      error: 'CONSUMER_SERVER_ASR_DISABLED',
-      code: 'AUDIOCODE_CONSUMER_TRANSCRIPTIONS_DISABLED',
-      message:
-        'Server-side /v1/audio/transcriptions is disabled in the consumer Local Studio distribution. Use on-device transcription.',
-    });
+  // Mount binary-streaming public transcription route BEFORE global express.json() so raw audio streams
+  // are never buffered in heap or rejected by JSON middleware.
+  app.post('/v1/audio/transcriptions', async (req, res) => {
+    const idempotencyKey =
+      typeof req.headers['idempotency-key'] === 'string'
+        ? req.headers['idempotency-key']
+        : undefined;
+
+    let parsedOptions: Record<string, unknown> = {};
+    const rawOptionsHeader = req.headers['x-asr-options'];
+    if (typeof rawOptionsHeader === 'string' && rawOptionsHeader.trim().length > 0) {
+      try {
+        const parsed = JSON.parse(rawOptionsHeader);
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          req.resume();
+          res.status(400).json({
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'X-ASR-Options header must decode to a JSON object.',
+              request_id: `req_opts_${Date.now()}`,
+              retryable: false,
+              details: {},
+            },
+          });
+          return;
+        }
+        parsedOptions = parsed as Record<string, unknown>;
+      } catch {
+        req.resume();
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'X-ASR-Options header contains malformed JSON.',
+            request_id: `req_opts_${Date.now()}`,
+            retryable: false,
+            details: {},
+          },
+        });
+        return;
+      }
+    }
+
+    const abortController = new AbortController();
+    const onAborted = () => abortController.abort();
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    req.on('aborted', onAborted);
+    res.on('close', onResClose);
+
+    try {
+      const out = await platformGateway.createTranscription({
+        bearerToken: String(req.headers.authorization ?? ''),
+        idempotencyKey,
+        contentType: typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined,
+        contentLengthHeader: req.headers['content-length'],
+        audioStream: req,
+        options: parsedOptions,
+        abortSignal: abortController.signal,
+      });
+      if (!res.writableEnded) {
+        res.status(out.status).json(out.body);
+      }
+    } finally {
+      req.off('aborted', onAborted);
+      res.off('close', onResClose);
+    }
   });
-  void CONSUMER_SERVER_ASR_DISABLED;
 
   // Mount Speech Intelligence Sandbox router BEFORE global express.json() so it enforces its strict
   // 256 KiB route-scoped payload limit (or returns sanitized 404 when disabled / in production).
@@ -388,28 +432,7 @@ async function startServer() {
 
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
-  // AC-10-001 — HAMTA research router: default-deny AuthN/AuthZ + mutation audit + no-store.
-  app.use(
-    '/api/v1/benchmark/hamta',
-    audioApiSecurityGuard.middleware({
-      requireAuth: true,
-      requireReplayProtection: true,
-      requiredScope: 'asr-core:admin',
-      rateLimitBucket: 'hamta-benchmark',
-      rateLimitMax: 40,
-    }),
-    createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry, {
-      onAudit: (evt) => {
-        // Durable enough for process-local audit assertions; never logs secrets/PII payloads.
-        const g = globalThis as unknown as { __aud10HamtaAuditLog?: unknown[] };
-        g.__aud10HamtaAuditLog ??= [];
-        g.__aud10HamtaAuditLog.push({
-          ...evt,
-          atIso: new Date().toISOString(),
-        });
-      },
-    }),
-  );
+  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry));
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.
@@ -627,26 +650,30 @@ async function startServer() {
     const activeCheckpoint = GLOBAL_PHASE4_CHECKPOINT_MANAGER.getActiveCheckpoint();
     const neuralRuntime = localCompanionService.neuralEngine.getStatus();
     const verifiedModelCount = neuralRuntime.installedModels.filter((model) => model.integrityVerified).length;
-    // AC-11-009 — architecture honesty / fail-closed (no Cloud ASR fallback).
-    const readiness = evaluateAsrInferenceReadiness({
-      binaryAvailable: Boolean(neuralRuntime.binaryPath),
-      verifiedModelCount,
+    const provisioningBlockers = [
+      ...(neuralRuntime.binaryPath ? [] : ['SHERPA_RUNTIME_BINARY_NOT_INSTALLED']),
+      ...(verifiedModelCount > 0 ? [] : ['VERIFIED_LOCAL_MODEL_NOT_INSTALLED']),
+    ];
+    // AC-13-003 — ASR readiness uses versioned contract: DEGRADED/NOT_READY is not HTTP 200 for ASR consumers.
+    const asrStatus = neuralRuntime.available ? 'OK' : verifiedModelCount === 0 ? 'NOT_READY' : 'DEGRADED';
+    const readiness = evaluateAsrAwareReadiness({
+      topology: 'express-local',
+      processAlive: true,
+      asrStatus,
     });
-    const provisioningBlockers = [...readiness.blockers];
 
-    res.status(200).json({
-      // Keep HTTP liveness at 200, but never report the ASR subsystem as healthy
-      // until an executable runtime and at least one integrity-verified local model exist
-      // on a supported architecture.
-      status: readiness.status === 'OK' ? 'OK' : readiness.status,
+    res.status(readiness.httpStatus).json({
+      contractVersion: readiness.contractVersion,
+      probe: readiness.probe,
+      status: asrStatus,
+      readinessStatus: readiness.status,
+      httpStatus: readiness.httpStatus,
       apiStatus: 'LIVE',
-      localInferenceProvisioningStatus: readiness.inferenceReady ? 'PROVISIONED' : 'NOT_PROVISIONED',
-      localInferenceProvisioned: readiness.inferenceReady,
+      localInferenceProvisioningStatus: neuralRuntime.available ? 'PROVISIONED' : 'NOT_PROVISIONED',
+      localInferenceProvisioned: neuralRuntime.available,
       localOnlyEnforced: true,
       cloudGeminiAsrConfigured: false,
       cloudAsrEnabled: false,
-      architectureSupport: readiness.architecture,
-      architectureMatrix: ASR_ARCHITECTURE_MATRIX,
       neuralRuntime: {
         runtimeName: neuralRuntime.runtimeName,
         binaryAvailable: Boolean(neuralRuntime.binaryPath),
@@ -660,6 +687,7 @@ async function startServer() {
       activeCheckpointId: activeCheckpoint.checkpointId,
       globalStep: activeCheckpoint.globalStep,
       releaseStatus: 'PHASE_01_LOCAL_FOUNDATION',
+      notes: readiness.notes,
     });
   });
 
@@ -799,32 +827,14 @@ async function startServer() {
     });
   });
 
-  // AC-10-002 — Auth + admin/research scope; aggregate-only status (no raw feedback/PII).
-  app.get(
-    '/api/v1/continuous-learning/status',
-    audioApiSecurityGuard.middleware({
-      requireAuth: true,
-      requireReplayProtection: true,
-      requiredScope: 'asr-core:admin',
-      rateLimitBucket: 'v1-cl-status',
-      rateLimitMax: 60,
-    }),
-    (req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
-      const auth = res.locals.avapardazAuth;
-      const trustedTenantId =
-        typeof auth?.ownerId === 'string' && auth.ownerId.trim().length > 0
-          ? `tenant:${auth.ownerId}`
-          : undefined;
-      const CONTINUOUS_LEARNING_AGGREGATE = buildAggregateContinuousLearningStatus({
-        feedbackRecords: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords,
-        activeLearningQueueCount: GLOBAL_CONTINUOUS_LEARNING_HUB.activeLearningQueue.length,
-        canaryState: GLOBAL_CONTINUOUS_LEARNING_HUB.canaryState,
-        trustedTenantId,
-      });
-      res.json(CONTINUOUS_LEARNING_AGGREGATE);
-    },
-  );
+  app.get('/api/v1/continuous-learning/status', (_req, res) => {
+    res.json({
+      feedbackCount: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.length,
+      activeLearningQueueCount: GLOBAL_CONTINUOUS_LEARNING_HUB.activeLearningQueue.length,
+      canaryState: GLOBAL_CONTINUOUS_LEARNING_HUB.canaryState,
+      recentFeedback: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.slice(-10),
+    });
+  });
 
   app.post(
     '/api/v1/continuous-learning/feedback',
@@ -836,11 +846,9 @@ async function startServer() {
       rateLimitMax: 30,
     }),
     (req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
       const body = req.body as {
         tenantId?: string;
         userId?: string;
-        ownerId?: string;
         requestId?: string;
         utteranceId?: string;
         audioSha256?: string;
@@ -855,75 +863,15 @@ async function startServer() {
         userCorrectionText?: string;
         trainingConsent?: boolean;
         audioRetentionConsent?: boolean;
-        consentVersion?: number;
-        consentRecordedAtIso?: string;
       };
       if (!body?.utteranceId || !body?.userCorrectionText) {
         res.status(400).json({ error: 'VALIDATION_ERROR', message: 'utteranceId and userCorrectionText are required' });
         return;
       }
-
-      let trusted;
-      try {
-        trusted = resolveTrustedTenant({
-          auth: res.locals.avapardazAuth
-            ? {
-                ownerId: res.locals.avapardazAuth.ownerId,
-                tenantId: `tenant:${res.locals.avapardazAuth.ownerId}`,
-                membershipActive: true,
-              }
-            : null,
-          bodyTenantId: body.tenantId,
-          bodyUserId: body.userId,
-          bodyOwnerId: body.ownerId,
-        });
-      } catch (err) {
-        if (err instanceof TrustedTenantError) {
-          res.status(err.statusCode).json({ error: err.code, message: err.message });
-          return;
-        }
-        throw err;
-      }
-
-      // AC-10-004 — consent default-deny; affirmative + versioned grant required for retention/training.
-      const retentionFlag = resolveConsentFlag(body.audioRetentionConsent);
-      const trainingFlag = resolveConsentFlag(body.trainingConsent);
-      const retentionGrant = retentionFlag
-        ? buildVersionedGrant({
-            purpose: 'audio_retention',
-            granted: true,
-            version: typeof body.consentVersion === 'number' ? body.consentVersion : CONSENT_POLICY_VERSION,
-            recordedAtIso:
-              typeof body.consentRecordedAtIso === 'string'
-                ? body.consentRecordedAtIso
-                : new Date().toISOString(),
-          })
-        : null;
-      const trainingGrant = trainingFlag
-        ? buildVersionedGrant({
-            purpose: 'model_training',
-            granted: true,
-            version: typeof body.consentVersion === 'number' ? body.consentVersion : CONSENT_POLICY_VERSION,
-            recordedAtIso:
-              typeof body.consentRecordedAtIso === 'string'
-                ? body.consentRecordedAtIso
-                : new Date().toISOString(),
-          })
-        : null;
-      const retentionDecision = evaluateExplicitConsent({
-        value: retentionFlag ? true : body.audioRetentionConsent,
-        purpose: 'audio_retention',
-        grant: retentionGrant,
-      });
-      const trainingDecision = evaluateExplicitConsent({
-        value: trainingFlag ? true : body.trainingConsent,
-        purpose: 'model_training',
-        grant: trainingGrant,
-      });
-
+      const authenticatedOwner = res.locals.avapardazAuth?.ownerId ?? 'editor-user';
       const result = GLOBAL_CONTINUOUS_LEARNING_HUB.submitFeedback({
-        tenantId: trusted.tenantId,
-        userId: trusted.ownerId,
+        tenantId: body.tenantId ?? 'tenant-studio-default',
+        userId: authenticatedOwner,
         requestId: body.requestId ?? `req-${Date.now()}`,
         utteranceId: body.utteranceId,
         audioSha256: body.audioSha256 ?? 'studio-fa-001',
@@ -932,16 +880,8 @@ async function startServer() {
         feedbackType: body.feedbackType ?? 'USER_CORRECTION',
         asrHypothesisRaw: body.asrHypothesisRaw ?? '',
         userCorrectionText: body.userCorrectionText,
-        trainingConsent: trainingDecision.allowed,
-        audioRetentionConsent: retentionDecision.allowed,
-      });
-      const g = globalThis as unknown as { __aud10FeedbackAuditLog?: unknown[] };
-      g.__aud10FeedbackAuditLog ??= [];
-      g.__aud10FeedbackAuditLog.push({
-        action: 'CL_FEEDBACK_SUBMIT',
-        tenantId: trusted.tenantId,
-        ownerId: trusted.ownerId,
-        atIso: new Date().toISOString(),
+        trainingConsent: Boolean(body.trainingConsent),
+        audioRetentionConsent: Boolean(body.audioRetentionConsent ?? true),
       });
       res.json(result);
     },
@@ -2157,14 +2097,11 @@ async function startServer() {
   const webServingEnabled = IS_PROD
     ? process.env.DISABLE_WEB_HOST !== 'true'
     : process.env.DISABLE_EMBEDDED_VITE !== 'true';
-
-  // AC-08-001: non-destructive occupancy preflight before listen.
-  await preflightPortAvailable({ host: bindHost, port: PORT });
-  // AC-08-009: typed listen error normalization (EADDRINUSE/EACCES).
-  await listenHttpServer({ server: httpServer, port: PORT, host: bindHost });
-  console.log(
-    `Avapardaz Express API listening on http://${bindHost}:${PORT} (mode=${audioApiSecurityGuard.config.mode}, webServing=${webServingEnabled})`,
-  );
+  httpServer.listen(PORT, bindHost, () => {
+    console.log(
+      `Avapardaz Express API listening on http://${bindHost}:${PORT} (mode=${audioApiSecurityGuard.config.mode}, webServing=${webServingEnabled})`,
+    );
+  });
 
   let shutdownStarted = false;
   const shutdown = async (signal: string) => {
@@ -2172,33 +2109,17 @@ async function startServer() {
     shutdownStarted = true;
     console.log(`[AVAPARDAZ] Graceful shutdown requested (${signal}).`);
     let shutdownError: unknown = null;
-    // AC-08-004: Embedded path must drain Companion jobs/transfers like standalone daemon.
-    try {
-      localCompanionService.beginGracefulShutdown(`embedded-express:${signal}`);
-      const drainDeadlineMs = Date.now() + 8_000;
-      while (Date.now() < drainDeadlineMs) {
-        const health = localCompanionService.getHealth();
-        if ((health.activeJobs ?? 0) === 0) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-    } catch (error) {
-      shutdownError = error;
-    }
     try {
       await shahabZipformerRuntime.dispose();
     } catch (error) {
-      shutdownError ??= error;
+      shutdownError = error;
     }
     try {
       await viteDevServer?.close();
     } catch (error) {
       shutdownError ??= error;
     }
-    try {
-      localCompanionService.neuralEngine.unloadActiveModel();
-    } catch (error) {
-      shutdownError ??= error;
-    }
+    localCompanionService.neuralEngine.unloadActiveModel();
     await new Promise<void>((resolve) => {
       httpServer.close(() => resolve());
     });

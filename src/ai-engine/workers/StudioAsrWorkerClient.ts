@@ -425,6 +425,7 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
 
   public async detectVoiceActivity(
     pcm16kMono: Float32Array,
+    signal?: AbortSignal,
   ): Promise<{ hasSpeech: boolean; speechRatio: number }> {
     if (!this.isReady()) {
       throw new StudioAsrWorkerError(
@@ -440,6 +441,7 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
       pcm16kBuffer: buffer,
       pcm16kLength: copy.length,
       transfer: [buffer],
+      signal,
     });
     if (!response.ok) {
       throw new StudioAsrWorkerError(response.errorCode, response.message);
@@ -447,7 +449,10 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
     return response.vad ?? { hasSpeech: false, speechRatio: 0 };
   }
 
-  public async transcribeWindow(pcm16kMono: Float32Array): Promise<RawWordPrediction[]> {
+  public async transcribeWindow(
+    pcm16kMono: Float32Array,
+    signal?: AbortSignal,
+  ): Promise<RawWordPrediction[]> {
     if (!this.isReady()) {
       throw new StudioAsrWorkerError(
         'LOCAL_MODEL_NOT_READY',
@@ -462,6 +467,7 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
       pcm16kBuffer: buffer,
       pcm16kLength: copy.length,
       transfer: [buffer],
+      signal,
     });
     if (!response.ok) {
       this.lastCtcEvidenceWire = null;
@@ -490,7 +496,8 @@ export class StudioAsrWorkerClient implements AsrModelRunnerAdapter {
     try {
       await this.sendCommand('CANCEL_JOB', jobId, { timeoutMs: 2_000 });
     } catch {
-      // ignore cancel errors if worker already exited
+      // AC-13-015 — hard-stop worker so cancelled inference cannot continue after caller abort.
+      this.resetWorkerAfterFailure('Worker terminated after cancel to stop in-flight inference.');
     }
   }
 

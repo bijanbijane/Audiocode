@@ -1538,9 +1538,14 @@ export class LocalSherpaNeuralEngine {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
-      let stdout = '';
-      let stderr = '';
+      // AC-13-013 — bound stdout/stderr like batch path (32 MiB / 64 KiB tail).
+      const SHERPA_SINGLE_STDOUT_CAP_BYTES = 32 * 1024 * 1024;
+      const SHERPA_SINGLE_STDERR_TAIL_BYTES = 64 * 1024;
+      const stdoutChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrTail = '';
       let killedByAbort = false;
+      let killedByCap = false;
 
       const sampleChildRss = () => {
         if (!params.memoryTracker || !child.pid) return;
@@ -1562,6 +1567,15 @@ export class LocalSherpaNeuralEngine {
         }
       };
 
+      const onCap = () => {
+        killedByCap = true;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      };
+
       if (params.signal) {
         if (params.signal.aborted) {
           onAbort();
@@ -1572,11 +1586,16 @@ export class LocalSherpaNeuralEngine {
 
       child.stdout.on('data', (chunk: Buffer) => {
         sampleChildRss();
-        stdout += chunk.toString('utf8');
+        stdoutBytes += chunk.byteLength;
+        if (stdoutBytes > SHERPA_SINGLE_STDOUT_CAP_BYTES) {
+          onCap();
+          return;
+        }
+        if (stdoutChunks.length < 4096) stdoutChunks.push(Buffer.from(chunk));
       });
       child.stderr.on('data', (chunk: Buffer) => {
         sampleChildRss();
-        stderr += chunk.toString('utf8');
+        stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-SHERPA_SINGLE_STDERR_TAIL_BYTES);
       });
 
       child.on('error', (err) => {
@@ -1588,16 +1607,21 @@ export class LocalSherpaNeuralEngine {
       child.on('close', (code) => {
         clearInterval(rssTimer);
         params.signal?.removeEventListener('abort', onAbort);
+        if (killedByCap) {
+          reject(new Error('SHERPA_STDOUT_CAP_EXCEEDED'));
+          return;
+        }
         if (killedByAbort || params.signal?.aborted) {
           reject(new Error('TRANSCRIPTION_CANCELLED'));
           return;
         }
+        const stdout = stdoutChunks.map((c) => c.toString('utf8')).join('');
         if (code === null) {
-          reject(new Error(`SHERPA_PROCESS_CRASHED: ${stderr.split('\n').slice(-4).join(' | ')}`));
+          reject(new Error(`SHERPA_PROCESS_CRASHED: ${stderrTail.split('\n').slice(-4).join(' | ')}`));
           return;
         }
         if (code !== 0) {
-          reject(new Error(`SHERPA_EXIT_${code}: ${stderr.split('\n').slice(-4).join(' | ')}`));
+          reject(new Error(`SHERPA_EXIT_${code}: ${stderrTail.split('\n').slice(-4).join(' | ')}`));
           return;
         }
         for (const rawLine of stdout.split('\n')) {
@@ -1612,7 +1636,7 @@ export class LocalSherpaNeuralEngine {
             }
           }
         }
-        reject(new Error(`SHERPA_RESULT_PROTOCOL_ERROR: no JSON transcription result received. stderr=${stderr.split('\n').slice(-4).join(' | ')}`));
+        reject(new Error(`SHERPA_RESULT_PROTOCOL_ERROR: no JSON transcription result received. stderr=${stderrTail.split('\n').slice(-4).join(' | ')}`));
       });
     });
   }
