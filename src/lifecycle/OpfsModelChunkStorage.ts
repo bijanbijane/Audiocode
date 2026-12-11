@@ -301,6 +301,11 @@ export class OpfsModelChunkStorage implements StreamingModelChunkStorage {
     return this.registryDir;
   }
 
+  /**
+   * Requests browser persistent storage. Returns true only on an explicit grant.
+   * Missing API / denial / errors all return false — callers must not treat that
+   * as OPFS failure (OPFS may still be usable for the session).
+   */
   public async requestPersistentStorage(): Promise<boolean> {
     try {
       if (this.options.isPersisted) {
@@ -325,6 +330,7 @@ export class OpfsModelChunkStorage implements StreamingModelChunkStorage {
       ) {
         return await navigator.storage.persist();
       }
+      // API unavailable — durability not guaranteed; do not invent a grant.
       return false;
     } catch {
       return false;

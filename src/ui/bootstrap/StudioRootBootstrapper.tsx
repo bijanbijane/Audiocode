@@ -15,6 +15,11 @@ import {
   reduceBootstrapState,
   StudioBootstrapSnapshot,
 } from './StudioBootstrapState';
+import {
+  durabilityLabel,
+  probeAndRequestPersistentStorage,
+  probeOpfsAvailability,
+} from '../../runtime/BrowserStoragePersistence';
 
 export { runStudioBootstrapEnvironment } from './StudioBootstrapEnvironment';
 export type {
@@ -24,7 +29,13 @@ export type {
 
 export interface BootstrapDiagnosticSummary {
   readonly crossOriginIsolated: boolean;
+  /**
+   * True only when navigator.storage.persist was granted.
+   * Named historically; does NOT mean OPFS is unavailable when false.
+   */
   readonly opfsPersisted: boolean;
+  /** Honest durability label for UI (fa). */
+  readonly durabilityLabelFa: string;
   readonly dirtyRecoveryDetected: boolean;
   readonly hardwareProfile: EmpiricalHardwareProfile;
   readonly resolvedTier: DeviceTier;
@@ -91,17 +102,12 @@ export const StudioRootBootstrapper: React.FC<StudioRootBootstrapperProps> = ({
         }
       }
 
-      let persistOk = false;
-      if (navigator.storage && navigator.storage.persist) {
-        try {
-          persistOk = await navigator.storage.persist();
-        } catch {
-          persistOk = false;
-        }
-      } else {
-        // Environments without persist API: treat as non-blocking degraded persist skip.
-        persistOk = true;
-      }
+      // Classify persist vs OPFS honestly: missing API is NOT a grant.
+      const opfsProbe = await probeOpfsAvailability();
+      const persistOutcome = await probeAndRequestPersistentStorage({
+        opfsAvailable: opfsProbe.available,
+      });
+      const persistOk = persistOutcome.persistGranted;
       if (cancelled) return;
       dispatch({ type: 'PERSIST', ok: persistOk });
 
@@ -131,6 +137,10 @@ export const StudioRootBootstrapper: React.FC<StudioRootBootstrapperProps> = ({
         setDiagnostics({
           crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
           opfsPersisted: persistOk,
+          durabilityLabelFa: durabilityLabel({
+            locale: 'fa',
+            guarantee: persistOutcome.durabilityGuarantee,
+          }),
           dirtyRecoveryDetected: false,
           hardwareProfile: profile,
           resolvedTier: resolveEffectiveDeviceTier(

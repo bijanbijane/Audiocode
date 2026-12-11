@@ -3,6 +3,8 @@ import type { DeviceTier } from '../../runtime/ResilientAiRuntime';
 export interface StudioBootstrapEnvironmentResult {
   readonly phase: 'booting' | 'ready' | 'degraded' | 'failed';
   readonly message?: string;
+  /** True only when persistent storage was granted. */
+  readonly persistGranted?: boolean;
 }
 
 export interface StudioBootstrapEnvironmentOptions {
@@ -19,27 +21,28 @@ function abortedResult(): StudioBootstrapEnvironmentResult {
 
 /**
  * Testable bootstrap sequence extracted from {@link StudioRootBootstrapper}.
+ *
+ * Persist denial/unavailability degrades durability claims but must NOT abort
+ * recovery/capability/calibration — Shahab/OPFS can still run for the session.
  */
 export async function runStudioBootstrapEnvironment(
   options: StudioBootstrapEnvironmentOptions,
 ): Promise<StudioBootstrapEnvironmentResult> {
   if (options.signal.aborted) return abortedResult();
 
-  let persistOk = false;
+  let persistGranted = false;
+  let persistMessage: string | undefined;
   try {
-    persistOk = await options.storagePersist();
+    persistGranted = await options.storagePersist();
   } catch (err) {
     if (options.signal.aborted) return abortedResult();
     const msg = err instanceof Error ? err.message : String(err);
-    return {
-      phase: 'degraded',
-      message: msg === 'denied' ? 'STORAGE_PERSIST_DENIED' : msg,
-    };
+    persistGranted = false;
+    persistMessage = msg === 'denied' ? 'STORAGE_PERSIST_DENIED' : msg;
   }
   if (options.signal.aborted) return abortedResult();
-  if (!persistOk) {
-    // First-visit browsers often deny persistent storage; continue degraded.
-    return { phase: 'degraded', message: 'STORAGE_PERSIST_DENIED' };
+  if (!persistGranted) {
+    persistMessage = persistMessage ?? 'STORAGE_PERSIST_DENIED';
   }
 
   try {
@@ -48,6 +51,7 @@ export async function runStudioBootstrapEnvironment(
     if (options.signal.aborted) return abortedResult();
     return {
       phase: 'failed',
+      persistGranted,
       message: err instanceof Error ? err.message : String(err),
     };
   }
@@ -59,21 +63,28 @@ export async function runStudioBootstrapEnvironment(
     if (options.signal.aborted) return abortedResult();
     return {
       phase: 'failed',
+      persistGranted,
       message: err instanceof Error ? err.message : String(err),
     };
   }
   if (options.signal.aborted) return abortedResult();
 
+  let calibrationMessage: string | undefined;
   try {
     await options.calibrate();
   } catch (err) {
     if (options.signal.aborted) return abortedResult();
-    return {
-      phase: 'degraded',
-      message: err instanceof Error ? err.message : String(err),
-    };
+    calibrationMessage = err instanceof Error ? err.message : String(err);
   }
   if (options.signal.aborted) return abortedResult();
 
-  return { phase: 'ready' };
+  if (!persistGranted || calibrationMessage) {
+    return {
+      phase: 'degraded',
+      persistGranted,
+      message: persistMessage ?? calibrationMessage ?? 'STORAGE_PERSIST_DENIED',
+    };
+  }
+
+  return { phase: 'ready', persistGranted: true };
 }

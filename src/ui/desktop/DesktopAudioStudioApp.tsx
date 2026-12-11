@@ -83,7 +83,10 @@ export interface DesktopStudioProps {
   playheadFlicks: Flicks;
   isPlaying: boolean;
   shuttleSpeed: number;
+  /** True only when browser persistent storage was granted (not merely OPFS present). */
   opfsPersisted: boolean;
+  /** Optional honest durability caption (fa). */
+  durabilityLabelFa?: string;
   opfsUsedMb: number;
   aiModelReady: boolean;
   aiModelDownloadProgressPercent: number;
@@ -121,6 +124,7 @@ export const DesktopAudioStudioApp: React.FC<DesktopStudioProps> = ({
   isPlaying,
   shuttleSpeed,
   opfsPersisted,
+  durabilityLabelFa,
   opfsUsedMb,
   aiModelReady,
   aiModelDownloadProgressPercent,
@@ -274,8 +278,20 @@ export const DesktopAudioStudioApp: React.FC<DesktopStudioProps> = ({
             ) : (
               <AlertTriangle className="w-3.5 h-3.5 text-[var(--avp-warning-text)] shrink-0" aria-hidden="true" />
             )}
-            <span className={opfsPersisted ? 'text-[var(--avp-success-text)]' : 'text-[var(--avp-warning-text)]'}>
-              {opfsPersisted ? 'فضای محلی پایدار' : 'فضای موقت مرورگر'}
+            <span
+              className={opfsPersisted ? 'text-[var(--avp-success-text)]' : 'text-[var(--avp-warning-text)]'}
+              title={
+                durabilityLabelFa ??
+                (opfsPersisted
+                  ? 'ذخیره‌سازی پایدار مرورگر (بهترین تلاش؛ تضمین مطلق دائمی نیست)'
+                  : 'پایداری تضمین نشده — OPFS ممکن است نشست‌محور باشد')
+              }
+            >
+              {durabilityLabelFa
+                ? durabilityLabelFa
+                : opfsPersisted
+                  ? 'ذخیره‌سازی پایدار (بهترین تلاش)'
+                  : 'پایداری تضمین نشده'}
             </span>
             <span className="text-[var(--avp-text-muted)] tabular-nums font-mono" dir="ltr">
               ({opfsUsedMb} MB)
