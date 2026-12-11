@@ -10,6 +10,14 @@ COPY src ./src
 COPY packages ./packages
 COPY public ./public
 
+# Docker build context has no .git; pass SHA from CI (or local) for release-manifest.
+ARG GITHUB_SHA=
+ARG AVAPARDAZ_GIT_SHA=
+ARG GITHUB_REF_NAME=DETACHED
+ENV GITHUB_SHA=${GITHUB_SHA}
+ENV AVAPARDAZ_GIT_SHA=${AVAPARDAZ_GIT_SHA}
+ENV GITHUB_REF_NAME=${GITHUB_REF_NAME}
+
 # vite release-manifest plugin requires package-lock.json for dependencyLockDigest
 RUN bun run build
 
