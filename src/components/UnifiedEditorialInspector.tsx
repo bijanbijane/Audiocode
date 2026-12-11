@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ListChecks, Sparkles, SplitSquareVertical } from 'lucide-react';
-import type { EditDecisionListSnapshot, EditProposal } from '../ai-engine/edit-decision';
+import type {
+  EditDecisionListSnapshot,
+  EditProposal,
+  EngineIiiSoftDeleteOriginMap,
+} from '../ai-engine/edit-decision';
 import type { SpeechEventAnalysisResult } from '../ai-engine/speech-events';
 import type {
   AudioAsset,
@@ -71,6 +75,7 @@ interface UnifiedEditorialInspectorProps {
     proposalIds: readonly string[],
   ) => void;
   wordDeletionDecisions?: readonly WordDeletionDecision[];
+  softDeleteOrigins?: EngineIiiSoftDeleteOriginMap;
   onRestoreDeletedTokenIds?: (tokenIds: readonly string[]) => void | Promise<void>;
   onRequestReviewEdlProposal: (proposalId: string) => void;
   onReviseEdlBoundaryMs: (proposalId: string, deltaStartMs: number, deltaEndMs: number) => void;
@@ -133,6 +138,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
   onRejectEdlProposalBatch,
   onConfirmApplyEdlTextDeletions,
   wordDeletionDecisions = [],
+  softDeleteOrigins = {},
   onRestoreDeletedTokenIds,
   onRequestReviewEdlProposal,
   onReviseEdlBoundaryMs,
@@ -346,6 +352,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             timecodeFormat={timecodeFormat}
             tokens={tokens}
             decisions={wordDeletionDecisions}
+            softDeleteOrigins={softDeleteOrigins}
             onRestoreTokenIds={onRestoreDeletedTokenIds}
             onSeekSec={onSeekSec}
           />

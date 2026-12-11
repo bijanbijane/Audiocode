@@ -124,7 +124,12 @@ import {
   WorkflowLocale,
 } from './workflow/StudioWorkflowController';
 import { AudioRenderConfig } from './audio-renderer';
-import { EditProposal } from './ai-engine/edit-decision';
+import {
+  EditProposal,
+  recordEdlTextApplyOrigins,
+  takeOriginsOnRestore,
+  type EngineIiiSoftDeleteOriginMap,
+} from './ai-engine/edit-decision';
 import { SampleRate } from './contracts/timebase.contract';
 import {
   buildUserFacingFailure,
@@ -622,6 +627,7 @@ export default function App() {
   const [wordDeletionSnapshotDigest, setWordDeletionSnapshotDigest] = useState<string | null>(null);
   const [wordDeletionSnapshotId, setWordDeletionSnapshotId] = useState<string | null>(null);
   const [wordDeletionSnapshot, setWordDeletionSnapshot] = useState<WordDeletionSnapshot | null>(null);
+  const [edlSoftDeleteOrigins, setEdlSoftDeleteOrigins] = useState<EngineIiiSoftDeleteOriginMap>({});
   const previewRevisionCacheRef = useRef(new PreviewRevisionCache());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const keydownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -1395,6 +1401,7 @@ export default function App() {
             ? [...loadedRec.record.wordDeletionDecisions]
             : [],
         );
+        setEdlSoftDeleteOrigins({});
         setWordDeletionSnapshotId(null);
         setWordDeletionSnapshotDigest(null);
         setWordDeletionSnapshot(null);
@@ -1556,6 +1563,7 @@ export default function App() {
       interactionModeControllerRef.current.reset({ projectId: created.id });
       setWordDeletionMode('NAVIGATION');
       setWordDeletionDecisions([]);
+      setEdlSoftDeleteOrigins({});
       setWordDeletionSnapshotId(null);
       setWordDeletionSnapshotDigest(null);
       setWordDeletionSnapshot(null);
@@ -1767,6 +1775,7 @@ export default function App() {
     setActivePersistedProjectId(null);
     activeEditRevisionRef.current = 0;
     setWordDeletionDecisions([]);
+    setEdlSoftDeleteOrigins({});
     setWordDeletionSnapshotId(null);
     setWordDeletionSnapshotDigest(null);
     setWordDeletionSnapshot(null);
@@ -2660,6 +2669,11 @@ export default function App() {
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
     resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
+    const { nextOrigins, proposalIdsToReopen } = takeOriginsOnRestore(edlSoftDeleteOrigins, [
+      tokenId,
+    ]);
+    setEdlSoftDeleteOrigins(nextOrigins);
+    reopenEdlProposalsAfterSoftRestore(proposalIdsToReopen);
     setStatusNotice('علامت حذف واژه برداشته شد؛ صوت بدون تغییر ماند.');
     return true;
   };
@@ -2742,8 +2756,25 @@ export default function App() {
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((value) => value + 1);
     resyncActivePlayback({ wordDeletionDecisions: nextDecisions });
+    const { nextOrigins, proposalIdsToReopen } = takeOriginsOnRestore(
+      edlSoftDeleteOrigins,
+      tokenIds,
+    );
+    setEdlSoftDeleteOrigins(nextOrigins);
+    reopenEdlProposalsAfterSoftRestore(proposalIdsToReopen);
     setStatusNotice(`${tokenIds.length} واژه به جایگاه اصلی در رونویسی بازگردانده شدند.`);
     return true;
+  };
+
+  const reopenEdlProposalsAfterSoftRestore = (proposalIds: readonly string[]): void => {
+    if (proposalIds.length === 0 || !workflowRef.current) return;
+    for (const proposalId of proposalIds) {
+      workflowRef.current.applyHumanDecision({
+        action: 'REQUEST_REVIEW',
+        proposalId,
+        reason: 'Engine III restore reopened linked EDL proposal after soft-delete undo',
+      });
+    }
   };
 
   const handleConfirmApplyEdlTextDeletions = async (
@@ -2760,6 +2791,9 @@ export default function App() {
     }
     const ok = await handleDeleteSelectedWords(tokenIds);
     if (ok) {
+      setEdlSoftDeleteOrigins((prev) =>
+        recordEdlTextApplyOrigins(prev, { tokenIds, proposalIds }),
+      );
       setStatusNotice(
         `حذف متنی ${tokenIds.length} واژه از ${proposalIds.length} پیشنهاد تأییدشده اعمال شد (بدون برش خودکار صوت).`,
       );
@@ -5714,6 +5748,7 @@ export default function App() {
       interactionModeControllerRef.current.reset({ projectId: activeProjectId });
       setWordDeletionMode('NAVIGATION');
       setWordDeletionDecisions([]);
+      setEdlSoftDeleteOrigins({});
       setWordDeletionSnapshotId(null);
       setWordDeletionSnapshotDigest(null);
       setWordDeletionSnapshot(null);
@@ -6827,6 +6862,7 @@ export default function App() {
                     void handleConfirmApplyEdlTextDeletions(tokenIds, proposalIds);
                   },
                   wordDeletionDecisions,
+                  softDeleteOrigins: edlSoftDeleteOrigins,
                   onRestoreDeletedTokenIds: (tokenIds) => {
                     void handleRestoreSelectedWords(tokenIds);
                   },

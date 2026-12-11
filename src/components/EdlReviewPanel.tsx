@@ -30,6 +30,7 @@ import {
   EditProposal,
   isEngineIiiTextDeletionOperation,
 } from '../ai-engine/edit-decision';
+import { isProposalLowRiskApprovable } from '../workflow/SmartAudioEditContracts';
 import { SpeechEventAnalysisResult } from '../ai-engine/speech-events';
 import { PersianWordToken } from '../contracts/v1_2';
 import { flicksToSamples, flicksToSeconds } from '../engine/timebase';
@@ -524,6 +525,17 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
     setSelectedProposalIds(new Set());
   };
 
+  const lowRiskProposalIds = useMemo(
+    () => filteredProposals.filter((p) => isProposalLowRiskApprovable(p)).map((p) => p.proposalId),
+    [filteredProposals],
+  );
+
+  const handleApproveAllLowRisk = () => {
+    if (lowRiskProposalIds.length === 0) return;
+    if (onApproveProposalBatch) onApproveProposalBatch(lowRiskProposalIds);
+    else for (const id of lowRiskProposalIds) onApproveProposal(id);
+  };
+
   const drawerVisible = forceExpanded || isDrawerOpen;
 
   return (
@@ -809,6 +821,20 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
                     >
                       <Check className="w-3 h-3" aria-hidden="true" />
                       <span>{isFa ? 'تأیید انتخاب' : 'Approve selected'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-edl-approve-low-risk"
+                      disabled={lowRiskProposalIds.length === 0}
+                      onClick={handleApproveAllLowRisk}
+                      className="avp-btn avp-btn-sm avp-btn-ghost min-h-[32px] sm:min-h-[24px] px-1.5 text-[11px]"
+                    >
+                      <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {isFa
+                          ? `تأیید کم‌ریسک (${formatNumberForLocale(lowRiskProposalIds.length, { persianDigits })})`
+                          : `Approve low-risk (${lowRiskProposalIds.length})`}
+                      </span>
                     </button>
                     <button
                       type="button"

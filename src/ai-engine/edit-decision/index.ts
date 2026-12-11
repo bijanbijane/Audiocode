@@ -8,3 +8,4 @@ export * from './EditDecisionValidator';
 export * from './EditDecisionEngine';
 export * from './ShahabToEngine02Adapter';
 export * from './EngineIiiTranscriptApply';
+export * from './EngineIiiRestoreModel';

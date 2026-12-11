@@ -46,6 +46,35 @@ test('SuggestionsPanel confirm CTA uses product contract copy', () => {
   assert.match(src, /تأیید و اعمال حذف‌ها/);
 });
 
+test('SuggestionsPanel Phase B routes single-item Apply through approve when confirmBeforeApply', () => {
+  const src = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/SuggestionsPanel.tsx'),
+    'utf8',
+  );
+  assert.match(src, /btn-suggestion-phase-b-approve/);
+  assert.match(src, /if \(confirmBeforeApply\)/);
+  assert.match(src, /setApprovedIds/);
+});
+
+test('EdlReviewPanel exposes approve-all low-risk CTA', () => {
+  const src = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/EdlReviewPanel.tsx'),
+    'utf8',
+  );
+  assert.match(src, /data-testid="btn-edl-approve-low-risk"/);
+  assert.match(src, /isProposalLowRiskApprovable/);
+});
+
+test('DeletedItemsPanel surfaces EDL vs manual soft-delete origin', () => {
+  const src = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/DeletedItemsPanel.tsx'),
+    'utf8',
+  );
+  assert.match(src, /softDeleteOrigins/);
+  assert.match(src, /deleted-origin-/);
+  assert.match(src, /From EDL|از EDL/);
+});
+
 test('TranscriptPanel keyboard Mark Deleted requires confirmation modal', () => {
   const src = fs.readFileSync(
     path.join(process.cwd(), 'src/components/TranscriptPanel.tsx'),

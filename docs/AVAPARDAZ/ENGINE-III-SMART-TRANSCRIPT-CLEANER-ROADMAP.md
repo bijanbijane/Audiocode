@@ -67,6 +67,9 @@ Transcript (+ optional PCM / word timings)
 | E3-G08 | Full Persian human-reviewed precision/recall benchmark dataset incomplete | P1 (eval) | Retained blocker |
 | E3-G09 | Keyboard Delete applied soft-delete without modal | P1 | **Fixed** (`TranscriptPanel` confirm) |
 | E3-G10 | Approved `REVIEW_FALSE_START` blocked from ApplicationReady / Engine 03 render | P1 | **Fixed** (still requires explicit APPROVE; never auto) |
+| E3-G11 | SuggestionsPanel single-item Apply bypassed Phase B confirm | P1 | **Fixed** (Approve → Confirm and Apply Deletions) |
+| E3-G12 | Soft-delete restore and EDL approve state were disconnected | P1 | **Fixed** (`EngineIiiRestoreModel` + reopen on restore) |
+| E3-G13 | Studio lacked Approve-all low-risk CTA (HTTP already had it) | P2 | **Fixed** (`btn-edl-approve-low-risk`) |
 
 ---
 

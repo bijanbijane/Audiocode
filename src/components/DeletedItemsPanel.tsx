@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCheck, RotateCcw, Trash2, X } from 'lucide-react';
+import type { EngineIiiSoftDeleteOriginMap } from '../ai-engine/edit-decision';
+import { softDeleteOriginKind } from '../ai-engine/edit-decision';
 import type { PersianWordToken } from '../contracts/v1_2';
 import type { WordDeletionDecision } from '../engine/word-deletion/WordDeletionTypes';
 import { flicksToSeconds } from '../engine/timebase';
@@ -12,6 +14,7 @@ export interface DeletedItemsPanelProps {
   readonly timecodeFormat?: 'mm:ss.ms' | 'hh:mm:ss';
   readonly tokens: readonly PersianWordToken[];
   readonly decisions: readonly WordDeletionDecision[];
+  readonly softDeleteOrigins?: EngineIiiSoftDeleteOriginMap;
   readonly onRestoreTokenIds: (tokenIds: readonly string[]) => void | Promise<void>;
   readonly onSeekSec?: (sec: number) => void;
 }
@@ -28,6 +31,7 @@ export const DeletedItemsPanel: React.FC<DeletedItemsPanelProps> = ({
   timecodeFormat = 'mm:ss.ms',
   tokens,
   decisions,
+  softDeleteOrigins = {},
   onRestoreTokenIds,
   onSeekSec,
 }) => {
@@ -172,6 +176,19 @@ export const DeletedItemsPanel: React.FC<DeletedItemsPanelProps> = ({
               <span className="font-semibold text-[var(--avp-text)] line-through opacity-80">
                 {label}
               </span>
+              <span
+                data-testid={`deleted-origin-${decision.originalTokenId}`}
+                className="text-[10px] uppercase tracking-wide text-[var(--avp-text-muted)]"
+              >
+                {softDeleteOriginKind(softDeleteOrigins, decision.originalTokenId) ===
+                'ENGINE_III_EDL'
+                  ? isFa
+                    ? 'از EDL'
+                    : 'From EDL'
+                  : isFa
+                    ? 'دستی'
+                    : 'Manual'}
+              </span>
               <button
                 type="button"
                 dir="ltr"
@@ -196,8 +213,8 @@ export const DeletedItemsPanel: React.FC<DeletedItemsPanelProps> = ({
 
       <p className="text-[11px] text-[var(--avp-text-muted)] leading-relaxed">
         {isFa
-          ? 'بازگردانی واژه را به همان جایگاه زمانی برمی‌گرداند؛ صوت منبع دست‌نخورده می‌ماند مگر برش جداگانه اعمال کرده باشید.'
-          : 'Restore returns each word to its original position. Source audio stays untouched unless you applied a separate audio cut.'}
+          ? 'بازگردانی واژه را به همان جایگاه زمانی برمی‌گرداند و پیشنهادهای EDL مرتبط را دوباره به بازبینی می‌فرستد؛ صوت منبع دست‌نخورده می‌ماند مگر برش جداگانه اعمال کرده باشید.'
+          : 'Restore returns each word in place and reopens linked EDL proposals for review. Source audio stays untouched unless you applied a separate audio cut.'}
       </p>
 
       <AccessibleModal
