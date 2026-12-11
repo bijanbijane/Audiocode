@@ -12,8 +12,35 @@ test.afterAll(() => {
 });
 
 async function waitForAuditionStudioReady(page: Page): Promise<void> {
-  await page.goto('/?view=studio', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 15_000 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('studio-bootstrap-ready')).toBeVisible({ timeout: 20_000 });
+
+  // Empty IndexedDB / cold CI: /?view=studio alone lands on the hub, not an open project.
+  if (await page.getByTestId('project-title').isVisible().catch(() => false)) {
+    await expect(page.getByTestId('audition-transport-deck')).toBeVisible();
+    await expect(page.getByTestId('audition-side-dock')).toBeVisible();
+    return;
+  }
+
+  await expect(page.getByTestId('projects-hub-view')).toBeVisible({ timeout: 20_000 });
+  if (await page.getByTestId('projects-empty-state').isVisible().catch(() => false)) {
+    await page.getByTestId('btn-empty-create-project').click();
+  } else {
+    const createBtn = page.getByTestId('btn-create-project');
+    if (await createBtn.isVisible().catch(() => false)) {
+      await createBtn.click();
+    } else {
+      await page.getByTestId('btn-empty-create-project').click();
+    }
+  }
+
+  await expect(page.getByTestId('new-project-modal')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('new-project-file-input').setInputFiles(fixtures.validSpeechWavPath);
+  await page.getByTestId('new-project-name-input').fill(`Audition Studio ${Date.now()}`);
+  await expect(page.getByTestId('btn-confirm-create-project')).toBeEnabled();
+  await page.getByTestId('btn-confirm-create-project').click();
+
+  await expect(page.getByTestId('project-title')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('audition-transport-deck')).toBeVisible();
   await expect(page.getByTestId('audition-side-dock')).toBeVisible();
 }

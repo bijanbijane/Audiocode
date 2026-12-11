@@ -31,6 +31,21 @@ function findEnclosingSegment(
   return null;
 }
 
+function acousticDurationFieldsFromWarnings(
+  warnings: readonly string[],
+): Pick<PersianWordToken, 'isStretchedVowel' | 'acousticDurationClass'> {
+  if (warnings.some((note) => note.includes('ELONGATED'))) {
+    return { isStretchedVowel: true, acousticDurationClass: 'ELONGATED' };
+  }
+  if (warnings.some((note) => note.includes('RAPID'))) {
+    return { isStretchedVowel: false, acousticDurationClass: 'RAPID' };
+  }
+  if (warnings.some((note) => note.includes('SHORTENED'))) {
+    return { isStretchedVowel: false, acousticDurationClass: 'SHORTENED' };
+  }
+  return { isStretchedVowel: false, acousticDurationClass: 'NOMINAL' };
+}
+
 /**
  * Converts a `HamtaAlignmentEngine` result into `PersianWordToken[]` for the editor & waveform.
  * Strictly forbids creating `WORD_LEVEL` / `timingValid: true` tokens unless HAMTA actually
@@ -81,7 +96,7 @@ export function buildStudioTokensFromHamtaResult(
         alignmentStatus: 'ALIGNED',
         alignmentProvenance: `HAMTA_${hamtaResult.backendMode}`,
         rawPreserved: true,
-        isStretchedVowel: w.warnings.some((note) => note.includes('ELONGATED')),
+        ...acousticDurationFieldsFromWarnings(w.warnings),
       };
     }
 
@@ -237,7 +252,7 @@ export function mergeShahabAsrTokensWithHamta(params: {
             : 'forced_aligned',
         alignmentStatus: 'ALIGNED',
         alignmentProvenance: `HAMTA_${hamtaResult.backendMode}`,
-        isStretchedVowel: matched.warnings.some((note) => note.includes('ELONGATED')),
+        ...acousticDurationFieldsFromWarnings(matched.warnings),
       };
     }
 

@@ -220,8 +220,9 @@ test('App soft-delete handlers no longer couple to applySyncSafeCut', () => {
   assert.equal(deleteSelectedBody.includes('planPrecisionWordCut'), false);
   assert.equal(deleteSelectedBody.includes("type: 'transcript-soft-delete'"), true);
 
-  // Audio cut path remains available and separate.
-  const cutBody = appSrc.slice(cutSelectedStart, cutSelectedStart + 800);
+  // Audio cut path remains available and separate (precision planner → synchronized cut).
+  const cutBody = appSrc.slice(cutSelectedStart, cutSelectedStart + 2400);
+  assert.equal(cutBody.includes('planPrecisionMultiWordCut'), true);
   assert.equal(cutBody.includes('executeSynchronizedCut'), true);
 
   // Playback uses ephemeral soft-delete tracks, not persisted tracks alone.

@@ -97,6 +97,15 @@ import {
   rebaseSoftDeleteDecisionsToTokenSources,
   remigrateSoftDeleteDecisionsAfterCut,
 } from './engine/word-deletion/SoftDeleteDecisionRemigration';
+import {
+  planPrecisionMultiWordCut,
+  planPrecisionWordCut,
+} from './engine/word-deletion/PrecisionWordCutPlanner';
+import {
+  deriveStudioAcousticPauses,
+  type StudioAcousticPauseMarker,
+} from './studio/hamtaAcousticPauses';
+import { buildHamtaSessionStatusNotice } from './studio/hamtaSessionHonesty';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -177,7 +186,6 @@ import {
   cloneRecommendations,
   cloneTokens,
   cloneTracks,
-  computeMultiWordCutRange,
   computeTimelineDurationFlicks,
   determineSyncSafeEditMode,
   projectRecommendationsAfterCut,
@@ -584,6 +592,10 @@ export default function App() {
   const hamtaCtcAbortRef = useRef<AbortController | null>(null);
   const externalCtcJsonRef = useRef<CtcLogProbEvidence | null>(null);
   const [hamtaCtcEvidenceLabel, setHamtaCtcEvidenceLabel] = useState<string | null>(null);
+  const [hamtaAcousticPauses, setHamtaAcousticPauses] = useState<
+    readonly StudioAcousticPauseMarker[]
+  >([]);
+  const [hamtaSessionHonestyNotice, setHamtaSessionHonestyNotice] = useState<string | null>(null);
 
   const transportRef = useRef<StudioAudioTransport | null>(null);
   const projectResourceLeaseRef = useRef<ProjectResourceLeaseSlot>(new ProjectResourceLeaseSlot());
@@ -2738,13 +2750,29 @@ export default function App() {
     selectedTokenIds: string[],
     explicitMode?: RecommendationActionMode,
   ): boolean => {
-    const cutSpec = computeMultiWordCutRange(tokens, selectedTokenIds);
-    if (!cutSpec) return false;
+    const sampleRate = project.sampleRate;
+    const totalSourceSamples = Math.max(
+      1,
+      Math.round((totalDurationSec || 1) * sampleRate),
+    );
+    const precisionCut = planPrecisionMultiWordCut({
+      tokens,
+      tokenIds: selectedTokenIds,
+      sampleRate,
+      totalSourceSamples,
+    });
+    if (precisionCut.status !== 'READY' || !precisionCut.refinedCutRange) {
+      setStatusNotice(
+        precisionCut.rejectionReason ??
+          'برش متن‌محور رد شد: زمان‌بندی واژه‌ای برای برش امن کافی نیست.',
+      );
+      return false;
+    }
 
     const decision = determineSyncSafeEditMode(
       tracks,
-      cutSpec.trackId,
-      cutSpec.range,
+      precisionCut.trackId,
+      precisionCut.refinedCutRange,
       tokens,
       project.pcmSources,
       project.sampleRate,
@@ -2752,17 +2780,17 @@ export default function App() {
     const modeToUse = explicitMode ?? decision.mode;
 
     const applied = executeSynchronizedCut({
-      targetTrackId: cutSpec.trackId,
-      cutRange: cutSpec.range,
+      targetTrackId: precisionCut.trackId,
+      cutRange: precisionCut.refinedCutRange,
       mode: modeToUse,
       descriptionFa: `${
-        modeToUse === 'sync-locked-ripple-cut' ? 'برش متنی (Ripple)' : 'سکوت درجا (Room Tone)'
-      }: «${cutSpec.combinedText}»`,
+        modeToUse === 'sync-locked-ripple-cut' ? 'برش متنی دقیق (Ripple)' : 'سکوت درجا دقیق (Room Tone)'
+      }: «${precisionCut.combinedText}»`,
     });
     if (!applied) return false;
 
     setStatusNotice(
-      `تدوین متن‌محور: «${cutSpec.combinedText}» با حالت ${
+      `تدوین متن‌محور دقیق: «${precisionCut.combinedText}» با حالت ${
         modeToUse === 'sync-locked-ripple-cut'
           ? 'برش زمانی همگام (Ripple Cut)'
           : 'جایگزینی درجا با Room Tone'
@@ -3049,10 +3077,27 @@ export default function App() {
     originalSampleRateHz?: number;
     shahabTokens: PersianWordToken[];
     transcriptRevisionId: string;
+    trackId?: string;
   }): Promise<PersianWordToken[]> => {
     if (params.shahabTokens.length === 0) return [];
     const workflow = workflowRef.current;
     if (!workflow) return params.shahabTokens;
+
+    let resolvedCtcEvidence: CtcLogProbEvidence | undefined = externalCtcJsonRef.current ?? undefined;
+    if (!resolvedCtcEvidence && hamtaCtcSessionRef.current) {
+      try {
+        resolvedCtcEvidence = await hamtaCtcSessionRef.current.extractCtcEvidence({
+          audioSamples: params.pcm,
+          sampleRateHz: params.sampleRateHz,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatusNotice(
+          `استخراج CTC برای مسیر اصلی همتا ناموفق بود (${msg})؛ ادامه با لنگر قطعه VAD.`,
+        );
+      }
+    }
+
     // Bind to Studio TranscriptVersionRecord via ensureTranscriptVersionForAlignment —
     // never pass Date.now() surrogates as revision IDs on the primary path.
     const outcome = await applyHamtaToAsrTokensCore({
@@ -3063,6 +3108,7 @@ export default function App() {
       shahabTokens: params.shahabTokens,
       transcriptChangeSummary: 'ASR transcript revision for HAMTA alignment (studio primary path)',
       asrRuntimeProvider: 'BROWSER_ONNX',
+      ctcEvidence: resolvedCtcEvidence,
       workflow,
     });
     if (!outcome.hamta.ok && outcome.hamta.status !== 'SKIPPED_EMPTY') {
@@ -3071,6 +3117,21 @@ export default function App() {
           ? 'هم‌ترازی همتا لغو شد؛ رونویسی موتور شهاب بدون زمان‌بندی واژه‌ای جدید حفظ شد.'
           : 'هم‌ترازی همتا ناموفق بود؛ رونویسی موتور شهاب حفظ شد و می‌توانید دوباره تلاش کنید.',
       );
+    } else if (outcome.hamta.ok) {
+      const pauses = deriveStudioAcousticPauses({
+        pcm: params.pcm,
+        sampleRateHz: params.sampleRateHz,
+        trackId: params.trackId ?? params.shahabTokens[0]?.trackId ?? 'track-host',
+      });
+      setHamtaAcousticPauses(pauses);
+      const notice = buildHamtaSessionStatusNotice({
+        isFa: true,
+        effectiveGranularity: outcome.result?.effectiveGranularity,
+        tokens: outcome.tokens,
+        hadCtcEvidence: Boolean(resolvedCtcEvidence),
+      });
+      setHamtaSessionHonestyNotice(notice);
+      setStatusNotice(notice);
     }
     return outcome.tokens;
   };
@@ -3282,6 +3343,19 @@ export default function App() {
     setRecommendations(otherTrackRecs);
     setSelectedRecId(otherTrackRecs[0]?.id ?? null);
     setActiveFailure(null);
+    const pauses = deriveStudioAcousticPauses({
+      pcm,
+      sampleRateHz: project.sampleRate,
+      trackId: targetTrack.id,
+    });
+    setHamtaAcousticPauses(pauses);
+    const honesty = buildHamtaSessionStatusNotice({
+      isFa: true,
+      effectiveGranularity: hamtaResult.effectiveGranularity,
+      tokens: hamtaTokens,
+      hadCtcEvidence: Boolean(resolvedCtcEvidence),
+    });
+    setHamtaSessionHonestyNotice(honesty);
     const hamtaSummaryNotice =
       hamtaResult.confidenceSummary?.summaryNoticeFa ??
       'لنگرگذاری قطعه گفتار توسط همتا (HAMTA) انجام شد.';
@@ -3297,11 +3371,7 @@ export default function App() {
     });
     persistDirtyCheckpointForCurrentState(tracks);
     setHistoryTick((v) => v + 1);
-    setStatusNotice(
-      hasWordLevelTiming
-        ? `همتا (HAMTA): ${hamtaResult.coverage.alignedWordCount} واژه در سطح واژگانی هم‌تراز شد.`
-        : `همتا (HAMTA): ${hamtaResult.coverage.alignedSegmentCount} قطعه گفتاری لنگرگذاری شد و ${hamtaTokens.length} نشانگر ناوبری قطعه آماده است.`,
-    );
+    setStatusNotice(honesty);
   };
 
   const handleChangeExecutionMode = (nextMode: ExecutionMode) => {
@@ -5998,8 +6068,12 @@ export default function App() {
       syncWorkflowTranscript(aligned, 'هم‌ترازی همتا (مرحله بعدی)');
       setHistoryTick((v) => v + 1);
       setStudioNextStepPhase('SMART_EDIT');
+      // applyHamtaToAsrTokens already posted the session-honesty notice; reinforce next step.
+      const timedCount = aligned.filter((token) => token.timingValid === true).length;
       setStatusNotice(
-        `هم‌ترازی همتا کامل شد (${aligned.length} واژه). برای موتور سوم، «مرحله بعدی · تدوین هوشمند» را بزنید.`,
+        timedCount > 0
+          ? `همتا: ${timedCount}/${aligned.length} واژه با مرز آکوستیک. انتخاب واژه بازه را پخش می‌کند. مرحله بعد: تدوین هوشمند.`
+          : `همتا: زمان‌بندی قطعه‌ای (${aligned.length} واژه). برای مرز واژه‌ای شواهد CTC بارگذاری کنید. مرحله بعد: تدوین هوشمند.`,
       );
     } finally {
       setIsAligningHamtaPrimary(false);
@@ -6712,6 +6786,7 @@ export default function App() {
                   selection,
                   onSelectionChange: (nextSel) => setSelection(clampSelectionRange(nextSel)),
                   onPlaySelectionRange: (sel) => handlePlaySelectionRange(clampSelectionRange(sel)),
+                  acousticPauseMarkers: hamtaAcousticPauses,
                   trackHeightPx,
                   onTrackHeightChange: setTrackHeightPx,
                 }}
@@ -6738,6 +6813,8 @@ export default function App() {
                   timelineSelection: selection,
                   onSyncTimelineSelection: (nextSel) => setSelection(clampSelectionRange(nextSel)),
                   onPlaySelectionRange: (sel) => handlePlaySelectionRange(clampSelectionRange(sel)),
+                  acousticPauseMarkers: hamtaAcousticPauses,
+                  hamtaSessionHonestyNotice,
                   isTranscribingAsr,
                   isAligningHamta: isAligningHamtaPrimary || workflowState.hamtaState.status === 'RUNNING',
                   isAnalyzingSmartEdit: workflowState.isAnalyzingEvents,

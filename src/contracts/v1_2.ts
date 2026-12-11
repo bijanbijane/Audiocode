@@ -322,6 +322,11 @@ export interface PersianWordToken {
   hasTrailingEzafeRisk?: boolean;
   isDisfluency?: boolean;
   isStretchedVowel?: boolean;
+  /**
+   * Acoustic duration class from HAMTA evidence (not orthographic length).
+   * Absent when word-level acoustic duration was not measured.
+   */
+  acousticDurationClass?: 'ELONGATED' | 'RAPID' | 'SHORTENED' | 'NOMINAL';
   isCrosstalkSuppressed?: boolean;
   /** Detected word language in trilingual Persian/English/Arabic code-switched speech */
   detectedLanguage?: 'FA' | 'EN' | 'AR';

@@ -6,37 +6,41 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
-## Latest verified live Staging state — 2026-12-11T18:50Z (post-closure tip)
+## Latest verified live Staging state — 2026-12-11T19:17Z (HAMTA Studio + browser stubs + Staging docs)
 
-**Generated:** 2026-12-11T18:52Z  
-**Git SHA (deployed):** `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a` (`main` tip; PR #19 audit + PR #20 Staging docs + typecheck fix)  
-**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48851249611  
-**Release manifest `gitSha`:** `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a`  
+**Generated:** 2026-12-11T19:20Z  
+**Git SHA (deployed):** `90ba43aeb3f2960b8138a11d906938ef59de4cb7` (`main` tip; docs sync after stub fix `3077114`)  
+**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48856397673  
+**Release manifest `gitSha`:** `90ba43aeb3f2960b8138a11d906938ef59de4cb7`  
+**Build ID:** `avp-20261211T191706Z-web`  
 **Freshness:** `EXACT_MAIN_MATCH` (`node scripts/check-staging-freshness.mjs`)
 
 | Worker | Version ID | URL |
 |---|---|---|
-| `audiocode-frontend-staging` | `933f1465-92c3-4c66-baee-aac879915422` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
-| `audiocode-backend-staging` | `9f567c0f-db49-4cfd-847f-6d7c2560ba5f` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
+| `audiocode-frontend-staging` | `eed6c917-8400-47ea-8227-6100137a60f8` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
+| `audiocode-backend-staging` | `4bc982aa-6d09-4377-9ea2-eecbcf1c4d3f` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
 
 ### Smoke matrix (live)
 
 | Probe | Result |
 |---|---|
-| `GET /` | 200 + CSP `connect-src 'self'` |
-| `GET /projects` | 200 |
-| `GET /studio` | 200 |
-| `GET /api/v2/companion/health` | 404 (expected; Companion not on Workers) |
-| `GET /api/shahab/runtime-status` | 404 (route absent; client gates PUBLIC_CLOUD_WEB without fetch spam) |
+| `GET /` | 200; projects hub mounts (no `node:child_process` whitescreen) |
 | Frontend `/healthz` | HEALTHY |
 | Backend `/healthz` | HEALTHY + `database: connected` |
+| `release-manifest.json` `gitSha` | matches `main` tip `90ba43a` |
 | Workflow smoke FE→BE binding | PASS |
+| Playwright white-screen + HAMTA chrome | PASSED on CI chromium for `3077114`; audition ready-helper fix pending tip |
 
 **Production:** not deployed. See `PRODUCTION-READINESS/AUDIT/FINAL-PRODUCTION-READINESS-REPORT.md`.
 
+### Prior tip note — 2026-12-11T19:15Z (code tip `3077114`)
+
+- Code tip `30771148d06a2a23ecd2c9b3112e08d56de8ae4a` (workflow `48855848786`, build `avp-20261211T191404Z-web`) first shipped the Vite Node ASR browser stubs.
+- Earlier tips `8767e85` / `1f45533` / `6670c3e` superseded.
+
 ## Remediation branch note — 2026-12-11 (audit roadmap)
 
-- Branch: `cursor/audit-roadmap-execution-faa3` merged via PR #19; Staging tip redeployed above (`6670c3e`).
+- Branch: `cursor/audit-roadmap-execution-faa3` merged via PR #19; later superseded by tip `3077114` above.
 - Staging Worker observability remains configured in `wrangler.staging.toml` (`observability.enabled = true`).
 - Companion `/api/v2/companion/*` continues to 404 on Staging by design (no cloud audio proxy).
 

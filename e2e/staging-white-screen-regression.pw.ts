@@ -29,16 +29,23 @@ test.describe('white-screen regression (promisify/execFile)', () => {
     const childCount = await page.locator('#root').evaluate((el) => el.childElementCount);
     expect(childCount).toBeGreaterThan(0);
 
-    const promisifyCrash = pageErrors.filter((msg) =>
-      /promisify\s*\)?\s*is not a function|promisify is not a function|tmpdir is not a function|homedir is not a function/i.test(
+    const nodeRuntimeCrash = pageErrors.filter((msg) =>
+      /promisify\s*\)?\s*is not a function|promisify is not a function|tmpdir is not a function|homedir is not a function|node:child_process|externalized for browser compatibility/i.test(
         msg,
       ),
     );
-    expect(promisifyCrash, `pageerrors=${JSON.stringify(pageErrors)}`).toEqual([]);
+    expect(nodeRuntimeCrash, `pageerrors=${JSON.stringify(pageErrors)}`).toEqual([]);
 
     // Persist denial must not hard-fail the Studio shell (DEGRADED/READY both mount App).
     await expect(page.getByTestId('studio-bootstrap-failed')).toHaveCount(0);
     await expect(page.getByTestId('studio-bootstrap-ready')).toBeVisible({ timeout: 20_000 });
+
+    // Hub or studio chrome must be reachable (not an empty React root).
+    const hubOrStudio = page
+      .getByTestId('projects-hub-view')
+      .or(page.getByTestId('project-title'))
+      .or(page.getByTestId('audition-transport-deck'));
+    await expect(hubOrStudio.first()).toBeVisible({ timeout: 20_000 });
 
     // Known app route must also render (not blank SPA shell).
     await page.goto('/studio', { waitUntil: 'domcontentloaded' });
@@ -50,5 +57,12 @@ test.describe('white-screen regression (promisify/execFile)', () => {
       { timeout: 20_000 },
     );
     await expect(page.getByTestId('studio-bootstrap-ready')).toBeVisible({ timeout: 20_000 });
+    await expect(
+      page
+        .getByTestId('projects-hub-view')
+        .or(page.getByTestId('project-title'))
+        .or(page.getByTestId('audition-transport-deck'))
+        .first(),
+    ).toBeVisible({ timeout: 20_000 });
   });
 });
