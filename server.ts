@@ -509,6 +509,40 @@ async function startServer() {
     }),
   );
 
+  // Local-dev parity with Cloudflare Staging model catalog (signed browser ONNX delivery).
+  // Without these routes, Vite SPA fallback returns index.html and ModelCatalogClient fails
+  // with "Manifest JSON parse failed" — a local wiring gap, not a catalog content defect.
+  const localModelCatalogDir = path.resolve(
+    __dirname,
+    'cloudflare',
+    'backend',
+    'model-catalog',
+    'v1',
+  );
+  const sendLocalModelCatalogFile = (
+    res: express.Response,
+    fileName: 'manifest.json' | 'manifest.sig',
+    contentType: string,
+  ): void => {
+    const filePath = path.join(localModelCatalogDir, fileName);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({
+        error: 'MODEL_CATALOG_MISSING',
+        message: `Local model catalog file missing: ${fileName}`,
+      });
+      return;
+    }
+    res.type(contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(filePath);
+  };
+  app.get('/api/v1/model-catalog/manifest.json', (_req, res) => {
+    sendLocalModelCatalogFile(res, 'manifest.json', 'application/json; charset=utf-8');
+  });
+  app.get('/api/v1/model-catalog/manifest.sig', (_req, res) => {
+    sendLocalModelCatalogFile(res, 'manifest.sig', 'text/plain; charset=utf-8');
+  });
+
   // Serve ONNX Runtime Web WASM/MJS workers (/ort/*) directly before Vite middlewares and SPA fallback
   // so dynamic module imports like /ort/ort-wasm-simd-threaded.jsep.mjs?import always return 200 JS/WASM.
   const ORT_RUNTIME_ASSET_RE = /^ort[\w.-]*\.(?:m?js|wasm|map)$/i;
