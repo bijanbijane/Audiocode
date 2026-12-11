@@ -2,7 +2,7 @@
 FROM oven/bun:1 AS web-build
 WORKDIR /workspace
 
-COPY package.json bun.lock ./
+COPY package.json bun.lock package-lock.json ./
 RUN bun install --frozen-lockfile
 
 COPY index.html vite.config.ts tsconfig.json metadata.json ./
@@ -10,6 +10,7 @@ COPY src ./src
 COPY packages ./packages
 COPY public ./public
 
+# vite release-manifest plugin requires package-lock.json for dependencyLockDigest
 RUN bun run build
 
 # The web tier serves only static assets. API paths are reverse-proxied by nginx.conf.

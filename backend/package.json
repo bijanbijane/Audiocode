@@ -3,13 +3,23 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node --import tsx src/main.ts",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --import tsx --test src/BackendAuthAndPaymentService.test.ts src/BackendLicenseAndModelRevocationService.test.ts src/server.test.ts src/PlatformBackendServices.smoke.test.ts ../cloudflare/payment/d1-payment-ledger.test.ts ../cloudflare/backend/src/index.test.ts src/cloudflare-backend.d1.test.ts src/cloudflare-frontend.test.ts"
   },
-  "dependencies": { "fastify": "5.12.8", "pg": "8.23.1", "tsx": "^4.21.0" },
-  "devDependencies": { "@types/node": "^22.14.0", "typescript": "^7.0.2", "miniflare": "4.20260730.0" }
+  "dependencies": {
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "tsx": "^4.21.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "miniflare": "4.20260730.0",
+    "typescript": "^5.9.3"
+  }
 }
