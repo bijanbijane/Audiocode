@@ -6,6 +6,9 @@ export interface Env {
   readonly BACKEND: FetchBinding;
 }
 
+const AUDIOCODE_CSP_ENFORCE =
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+
 function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
@@ -13,6 +16,8 @@ function withSecurityHeaders(response: Response): Response {
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+  // AC-10-009 — enforce CSP on Cloudflare frontend Worker HTML/API responses.
+  headers.set('Content-Security-Policy', AUDIOCODE_CSP_ENFORCE);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

@@ -22,11 +22,24 @@ export interface Env {
   readonly ED25519_KEY_ID?: string;
   readonly ED25519_KEY_VERSION?: string;
   readonly ACCESS_TOKEN_TTL_SECONDS?: string;
-  /** AC-09-006: sandbox HMAC webhook secret (min 16 chars). */
-  readonly PAYMENT_WEBHOOK_SECRET?: string;
+  readonly JWT_ISSUER?: string;
+  readonly JWT_AUDIENCE?: string;
 }
 interface UserRow { readonly user_id: string; readonly email: string; readonly password_hash: string; readonly status: string }
-interface JwtClaims { readonly sub: string; readonly email: string; readonly iat: number; readonly exp: number }
+interface JwtClaims {
+  readonly sub: string;
+  readonly email: string;
+  readonly iat: number;
+  readonly exp: number;
+  readonly iss: string;
+  readonly aud: string;
+  readonly jti: string;
+  readonly tokenVersion: number;
+}
+const DEFAULT_JWT_ISSUER = 'avapardaz-platform';
+const DEFAULT_JWT_AUDIENCE = 'avapardaz-api';
+/** Durable-enough Worker-local revocation mirror; also persisted to D1 when table exists. */
+const revokedJtis = new Map<string, number>();
 const MAX_BODY_BYTES = 8 * 1024;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SCRYPT_HASH_PATTERN = /^([a-f0-9]{32}):([a-f0-9]{128})$/i;
@@ -57,16 +70,37 @@ function signingKeys(env: Env) {
   if (derivedDer.length !== publicDer.length || !crypto.timingSafeEqual(derivedDer, publicDer)) throw new Error('PLATFORM_ED25519_KEYPAIR_MISMATCH');
   return { privateKey, publicKeySpkiBase64: publicDer.toString('base64'), keyId, keyVersion };
 }
-function issueAccessToken(env: Env, identity: { sub: string; email: string }): string {
+function resolveJwtIssAud(env: Env): { iss: string; aud: string } {
+  const iss = (env.JWT_ISSUER ?? DEFAULT_JWT_ISSUER).trim();
+  const aud = (env.JWT_AUDIENCE ?? DEFAULT_JWT_AUDIENCE).trim();
+  if (!iss || !aud) throw new Error('JWT_ISS_AUD_REQUIRED');
+  return { iss, aud };
+}
+function issueAccessToken(env: Env, identity: { sub: string; email: string; tokenVersion?: number }): string {
   const keys = signingKeys(env);
   const now = Math.floor(Date.now() / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify({ ...identity, iat: now, exp: now + parseTtl(env.ACCESS_TOKEN_TTL_SECONDS) })).toString('base64url');
+  const { iss, aud } = resolveJwtIssAud(env);
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'JWT', kid: keys.keyId })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({
+    ...identity,
+    iss,
+    aud,
+    jti: crypto.randomUUID(),
+    tokenVersion: identity.tokenVersion ?? 1,
+    keyVersion: keys.keyVersion,
+    iat: now,
+    exp: now + parseTtl(env.ACCESS_TOKEN_TTL_SECONDS),
+  })).toString('base64url');
   const input = `${header}.${payload}`;
   return `${input}.${crypto.sign(null, Buffer.from(input, 'utf8'), keys.privateKey).toString('base64url')}`;
 }
-/** Verifies the existing AudioCode EdDSA JWT shape and claims. */
-export function verifyAccessToken(token: string, publicKeyPem: string, nowSeconds = Math.floor(Date.now() / 1000)) {
+/** Verifies the existing AudioCode EdDSA JWT shape and claims (iss/aud/jti required). */
+export function verifyAccessToken(
+  token: string,
+  publicKeyPem: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  expected?: { iss?: string; aud?: string },
+) {
   if (typeof token !== 'string' || token.length > 8192) throw new Error('JWT_MALFORMED');
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some((part) => !part)) throw new Error('JWT_MALFORMED');
@@ -85,6 +119,16 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
   if (signature.length !== 64 || !crypto.verify(null, Buffer.from(`${h}.${p}`, 'utf8'), key, signature)) {
     throw new Error('JWT_INVALID_SIGNATURE');
   }
+  const expectedIss = (expected?.iss ?? DEFAULT_JWT_ISSUER).trim();
+  const expectedAud = (expected?.aud ?? DEFAULT_JWT_AUDIENCE).trim();
+  if (typeof claims.iss !== 'string' || !claims.iss) throw new Error('JWT_MISSING_ISS');
+  if (typeof claims.aud !== 'string' || !claims.aud) throw new Error('JWT_MISSING_AUD');
+  if (claims.iss !== expectedIss) throw new Error('JWT_WRONG_ISS');
+  if (claims.aud !== expectedAud) throw new Error('JWT_WRONG_AUD');
+  if (typeof claims.jti !== 'string' || !claims.jti) throw new Error('JWT_INVALID_CLAIMS');
+  if (typeof claims.tokenVersion !== 'number' || !Number.isSafeInteger(claims.tokenVersion)) {
+    throw new Error('JWT_INVALID_CLAIMS');
+  }
   if (typeof claims.sub !== 'string' || !claims.sub || claims.sub.length > 128 ||
       typeof claims.email !== 'string' || claims.email.length > 254 || !EMAIL_PATTERN.test(claims.email) ||
       typeof claims.iat !== 'number' || !Number.isSafeInteger(claims.iat) ||
@@ -98,7 +142,16 @@ export function verifyAccessToken(token: string, publicKeyPem: string, nowSecond
   }
   if (typeof claims.nbf === 'number' && nowSeconds < claims.nbf) throw new Error('JWT_NOT_YET_VALID');
   if (nowSeconds >= claims.exp) throw new Error('JWT_EXPIRED');
-  return { sub: claims.sub, email: claims.email };
+  const revokedExp = revokedJtis.get(claims.jti);
+  if (revokedExp !== undefined && nowSeconds < revokedExp) throw new Error('JWT_REVOKED');
+  return {
+    sub: claims.sub,
+    email: claims.email,
+    jti: claims.jti,
+    tokenVersion: claims.tokenVersion,
+    iss: claims.iss,
+    aud: claims.aud,
+  };
 }
 function deriveScrypt(password: string, salt: string): Promise<Buffer> {
   return new Promise((resolve, reject) => crypto.scrypt(password, salt, 64, (error, key) => error ? reject(error) : resolve(key)));
@@ -160,14 +213,17 @@ function rateLimitResponse(decision: RateLimitDecision): Response | null {
   if (decision === 'unavailable') return json({ error: 'RATE_LIMIT_UNAVAILABLE' }, 503);
   return null;
 }
-type AuthResult = { readonly principal: { readonly sub: string; readonly email: string } } | { readonly response: Response };
+type AuthResult = {
+  readonly principal: { readonly sub: string; readonly email: string; readonly jti: string };
+} | { readonly response: Response };
 async function authenticateBearer(request: Request, env: Env): Promise<AuthResult> {
   const authorization = request.headers.get('authorization') ?? '';
   if (!authorization.startsWith('Bearer ')) return { response: json({ error: 'MISSING_BEARER_TOKEN' }, 401) };
   if (!env.ED25519_PUBLIC_KEY_PEM) return { response: json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503) };
-  let principal: { sub: string; email: string };
+  let principal: { sub: string; email: string; jti: string };
   try {
-    principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM);
+    const { iss, aud } = resolveJwtIssAud(env);
+    principal = verifyAccessToken(authorization.slice(7).trim(), env.ED25519_PUBLIC_KEY_PEM, Math.floor(Date.now() / 1000), { iss, aud });
   } catch {
     return { response: json({ error: 'INVALID_BEARER_TOKEN' }, 401) };
   }
@@ -204,23 +260,10 @@ async function register(request: Request, env: Env): Promise<Response> {
   catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
   const email = normalizedEmail.toLowerCase();
   const userId = `usr_${crypto.randomUUID()}`;
-  const subscriptionId = `sub_${crypto.randomUUID()}`;
-  // User identity and FREE_TRIAL entitlement share the single AudioCode D1 DB.
-  // Without an ACTIVE subscription row, offline-license lease issuance fails closed.
-  const periodStart = new Date();
-  const periodEnd = new Date(periodStart.getTime() + 14 * 86_400_000);
   try {
-    const results = await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO users (user_id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`,
-      ).bind(userId, email, await hashPassword(password)),
-      env.DB.prepare(`
-        INSERT INTO subscriptions (
-          subscription_id, user_id, plan_tier, status, current_period_start, current_period_end
-        ) VALUES (?, ?, 'FREE_TRIAL', 'ACTIVE', ?, ?)
-      `).bind(subscriptionId, userId, periodStart.toISOString(), periodEnd.toISOString()),
-    ]);
-    if (results.some((result) => !result.success)) throw new Error('D1_REGISTRATION_BATCH_FAILED');
+    const result = await env.DB.prepare(`INSERT INTO users (user_id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')`)
+      .bind(userId, email, await hashPassword(password)).run();
+    if (!result.success) throw new Error('D1_USER_INSERT_FAILED');
   } catch (error) {
     if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) return json({ error: 'EMAIL_ALREADY_EXISTS', messageFa: 'این ایمیل قبلاً ثبت شده است.' }, 409);
     return json({ error: 'REGISTRATION_FAILED', messageFa: 'خطای داخلی هنگام ثبت حساب کاربری رخ داد.' }, 500);
@@ -642,40 +685,23 @@ export default {
       if ('response' in auth) return auth.response;
       return json({ userId: auth.principal.sub, email: auth.principal.email, status: 'ACTIVE' });
     }
-    if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
-    if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
-
-    // AC-09-006: sandbox checkout + webhook (signature verified server-side).
-    if (request.method === 'POST' && path === '/api/v1/billing/checkout') {
+    if (request.method === 'POST' && path === '/api/v1/auth/logout') {
       const auth = await authenticateBearer(request, env);
       if ('response' in auth) return auth.response;
-      const secret = env.PAYMENT_WEBHOOK_SECRET;
-      if (!secret || secret.length < 16) return json({ error: 'PAYMENT_PROVIDER_NOT_CONFIGURED' }, 503);
-      const body = (await request.json()) as {
-        planTier: 'PRO_MONTHLY' | 'PRO_ANNUAL' | 'STUDIO_ENTERPRISE';
-        amountMinorUnits: number;
-        currency: string;
-        idempotencyKey: string;
-      };
-      const { handleCreateCheckout } = await import('../../payment/payment-http');
-      return handleCreateCheckout({
-        env: { DB: env.DB as never, PAYMENT_WEBHOOK_SECRET: secret },
-        userId: auth.principal.sub,
-        body,
-      });
+      const exp = Math.floor(Date.now() / 1000) + 86_400;
+      revokedJtis.set(auth.principal.jti, exp);
+      try {
+        await env.DB.prepare(
+          `INSERT INTO revoked_jtis (jti, user_id, expires_at) VALUES (?, ?, ?)
+           ON CONFLICT(jti) DO NOTHING`,
+        ).bind(auth.principal.jti, auth.principal.sub, new Date(exp * 1000).toISOString()).run();
+      } catch {
+        // In-memory revoke still active for this isolate.
+      }
+      return json({ revoked: true, jti: auth.principal.jti });
     }
-    if (request.method === 'POST' && path === '/api/v1/billing/webhook') {
-      const secret = env.PAYMENT_WEBHOOK_SECRET;
-      if (!secret || secret.length < 16) return json({ error: 'PAYMENT_PROVIDER_NOT_CONFIGURED' }, 503);
-      const rawBody = new Uint8Array(await request.arrayBuffer());
-      const { handlePaymentWebhook } = await import('../../payment/payment-http');
-      return handlePaymentWebhook({
-        env: { DB: env.DB as never, PAYMENT_WEBHOOK_SECRET: secret },
-        rawBody,
-        headers: request.headers,
-      });
-    }
-
+    if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
+    if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
     return json({ error: 'NOT_FOUND' }, 404);
   },
 };

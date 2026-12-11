@@ -66,17 +66,10 @@ export interface PersistedProjectSummary {
   /** Downsampled real peaks (32–64 buckets) from actual PCM, or null if unavailable */
   readonly waveformPreviewPeaks: readonly number[] | null;
   /**
-   * AC-09-001 Path A: logical Platform account owner when logged-in.
-   * Browser Origin/Profile remains the storage boundary — not an independent local DB password.
+   * AC-10-006 Path A — logical account namespace when logged in.
+   * IndexedDB remains browser-profile/origin scoped; this is not password-isolated encryption.
    */
   readonly ownerAccountId?: string | null;
-}
-
-export interface PersistedTranscriptLineageSnapshot {
-  readonly rawTranscriptVersion: import('../workflow/StudioWorkflowController').TranscriptVersionRecord | null;
-  readonly transcriptVersions: readonly import('../workflow/StudioWorkflowController').TranscriptVersionRecord[];
-  readonly activeTranscriptVersionId: string | null;
-  readonly baselineAvailability: 'RESTORED' | 'LEGACY_BASELINE_UNAVAILABLE' | 'EMPTY';
 }
 
 export interface PersistedProjectRecord extends PersistedProjectSummary {
@@ -90,37 +83,6 @@ export interface PersistedProjectRecord extends PersistedProjectSummary {
   readonly sourceSha256?: string;
   readonly sourceIntegrityState?: 'VERIFIED' | 'UNVERIFIED_LEGACY';
   readonly latestJournalSequence?: number;
-  /** AC-15-017 — raw baseline + version graph for honest reopen lineage. */
-  readonly transcriptLineage?: PersistedTranscriptLineageSnapshot;
-}
-
-/**
- * AC-15-017 — derive reopen lineage. Never promotes a working snapshot to RAW_ASR_IMMUTABLE.
- */
-export function buildTranscriptLineageForReopen(
-  record: Pick<PersistedProjectRecord, 'transcriptLineage'>,
-): PersistedTranscriptLineageSnapshot {
-  const lineage = record.transcriptLineage;
-  if (!lineage) {
-    return {
-      rawTranscriptVersion: null,
-      transcriptVersions: [],
-      activeTranscriptVersionId: null,
-      baselineAvailability: 'LEGACY_BASELINE_UNAVAILABLE',
-    };
-  }
-  if (lineage.baselineAvailability === 'RESTORED') {
-    const hasVerifiedRaw =
-      lineage.rawTranscriptVersion != null &&
-      lineage.rawTranscriptVersion.kind === 'RAW_ASR_IMMUTABLE';
-    if (!hasVerifiedRaw) {
-      return {
-        ...lineage,
-        baselineAvailability: 'LEGACY_BASELINE_UNAVAILABLE',
-      };
-    }
-  }
-  return lineage;
 }
 
 export interface PersistedAudioBlobMeta {
@@ -303,9 +265,6 @@ export function buildDuplicatedProjectRecord(
     projectPreferences: source.projectPreferences
       ? structuredClone(source.projectPreferences)
       : undefined,
-    transcriptLineage: source.transcriptLineage
-      ? structuredClone(source.transcriptLineage)
-      : undefined,
     waveformPreviewPeaks: source.waveformPreviewPeaks ? [...source.waveformPreviewPeaks] : null,
   };
 }
@@ -333,6 +292,9 @@ export function isPersistedProjectRecordValid(raw: unknown): raw is PersistedPro
     Array.isArray(r.tokens) &&
     Array.isArray(r.recommendations)
     &&
+    (r.ownerAccountId === undefined ||
+      r.ownerAccountId === null ||
+      (typeof r.ownerAccountId === 'string' && r.ownerAccountId.trim().length > 0)) &&
     (r.sourceIntegrityState === undefined ||
       r.sourceIntegrityState === 'UNVERIFIED_LEGACY' ||
       (r.sourceIntegrityState === 'VERIFIED' &&

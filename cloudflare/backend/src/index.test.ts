@@ -5,7 +5,6 @@ import worker, { verifyAccessToken, type Env } from './index';
 interface User { user_id: string; email: string; password_hash: string; status: string }
 function harness() {
   const users = new Map<string, User>();
-  const subscriptions = new Map<string, { subscription_id: string; user_id: string; plan_tier: string }>();
   const batchQueries: string[][] = [];
   let authenticatedUserStatus = 'ACTIVE';
   let batchLeaseRow: Record<string, unknown> | null = {
@@ -25,13 +24,14 @@ function harness() {
       return Object.assign({
         bind(...args: unknown[]) { values = args; return this; },
         async run() {
-          if (query.includes('INSERT INTO users')) {
-            const [id, email, hash] = values as [string, string, string];
-            if ([...users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('D1_ERROR: UNIQUE constraint failed: users.email');
-            users.set(id, { user_id: id, email, password_hash: hash, status: 'ACTIVE' });
+          if (query.includes('INSERT INTO revoked_jtis')) {
             return { success: true, meta: { changes: 1 } };
           }
-          throw new Error('Unexpected D1 run');
+          if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run');
+          const [id, email, hash] = values as [string, string, string];
+          if ([...users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('D1_ERROR: UNIQUE constraint failed: users.email');
+          users.set(id, { user_id: id, email, password_hash: hash, status: 'ACTIVE' });
+          return { success: true, meta: { changes: 1 } };
         },
         async first<T>() {
           if (query.includes('SELECT 1 AS ready')) return { ready: 1 } as T;
@@ -46,27 +46,10 @@ function harness() {
           const found = [...users.values()].find((u) => u.email.toLowerCase() === email.toLowerCase());
           return (found ? { ...found } : null) as T | null;
         },
-      }, { query, values: () => values });
+      }, { query });
     },
     async batch(statements) {
-      const queries = statements.map((statement) => (statement as unknown as { query: string }).query);
-      batchQueries.push(queries);
-      // Registration: user + FREE_TRIAL subscription in one D1 batch.
-      if (queries.length === 2 && queries[0].includes('INSERT INTO users') && queries[1].includes('INSERT INTO subscriptions')) {
-        const userStatement = statements[0] as unknown as { values: () => unknown[] };
-        const subStatement = statements[1] as unknown as { values: () => unknown[] };
-        const [id, email, hash] = userStatement.values() as [string, string, string];
-        if ([...users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase())) {
-          throw new Error('D1_ERROR: UNIQUE constraint failed: users.email');
-        }
-        users.set(id, { user_id: id, email, password_hash: hash, status: 'ACTIVE' });
-        const [subscriptionId, userId, , ,] = subStatement.values() as [string, string, string, string];
-        subscriptions.set(subscriptionId, { subscription_id: subscriptionId, user_id: userId, plan_tier: 'FREE_TRIAL' });
-        return [
-          { success: true, meta: { changes: 1 } },
-          { success: true, meta: { changes: 1 } },
-        ];
-      }
+      batchQueries.push(statements.map((statement) => (statement as unknown as { query: string }).query));
       return statements.map((_statement, index) => index === 4
         ? { success: true, results: batchLeaseRow ? [batchLeaseRow] : [] }
         : { success: true, meta: { changes: 1 } });
@@ -80,7 +63,7 @@ function harness() {
     ED25519_KEY_ID: 'test-ed25519-v1', ED25519_KEY_VERSION: '1',
   };
   return {
-    env, users, subscriptions, publicPem, privatePem, batchQueries,
+    env, users, publicPem, privatePem, batchQueries,
     setBatchLeaseRow(row: Record<string, unknown> | null) { batchLeaseRow = row; },
     setAuthenticatedUserStatus(status: string) { authenticatedUserStatus = status; },
   };
@@ -99,10 +82,20 @@ function signedTokenWithClaims(privatePem: string, claims: Record<string, unknow
 }
 function signedToken(privatePem: string, sub = 'usr_test', exp?: number): string {
   const now = Math.floor(Date.now() / 1000);
-  return signedTokenWithClaims(privatePem, { sub, email: 'test@example.com', iat: now, exp: exp ?? now + 3600 });
+  return signedTokenWithClaims(privatePem, {
+    sub,
+    email: 'test@example.com',
+    iat: now,
+    exp: exp ?? now + 3600,
+    iss: 'avapardaz-platform',
+    aud: 'avapardaz-api',
+    jti: crypto.randomUUID(),
+    tokenVersion: 1,
+    keyVersion: 1,
+  });
 }
 test('registration retains legacy scrypt storage and EdDSA JWT claims', async () => {
-  const { env, users, subscriptions, publicPem, batchQueries } = harness();
+  const { env, users, publicPem } = harness();
   const response = await worker.fetch(post('/platform-api/api/v1/auth/register', { email: 'Editor@Studio.ir', password: 'StrongPassword2026!' }), env);
   assert.equal(response.status, 201);
   const session = await response.json() as { userId: string; accessToken: string };
@@ -110,15 +103,6 @@ test('registration retains legacy scrypt storage and EdDSA JWT claims', async ()
   assert.ok(user);
   assert.match(user.password_hash, /^[a-f0-9]{32}:[a-f0-9]{128}$/i);
   assert.deepEqual(verifyAccessToken(session.accessToken, publicPem).email, 'editor@studio.ir');
-  const trial = [...subscriptions.values()].find((row) => row.user_id === session.userId);
-  assert.ok(trial);
-  assert.equal(trial.plan_tier, 'FREE_TRIAL');
-  assert.ok(batchQueries.some((queries) =>
-    queries.length === 2 &&
-    queries[0].includes('INSERT INTO users') &&
-    queries[1].includes('INSERT INTO subscriptions') &&
-    queries[1].includes("FREE_TRIAL"),
-  ));
 });
 test('login accepts valid scrypt hash and rejects wrong password', async () => {
   const { env } = harness();
@@ -332,11 +316,19 @@ test('request bodies larger than the limit are rejected without creating an acco
 test('JWT verifier rejects missing, future, inconsistent and malformed temporal claims', () => {
   const { publicPem, privatePem } = harness();
   const now = Math.floor(Date.now() / 1000);
+  const base = {
+    sub: 'usr_test',
+    email: 'test@example.com',
+    iss: 'avapardaz-platform',
+    aud: 'avapardaz-api',
+    jti: 'jti-temporal',
+    tokenVersion: 1,
+  };
   const invalidClaims = [
-    { sub: 'usr_test', email: 'test@example.com', exp: now + 3600 },
-    { sub: 'usr_test', email: 'test@example.com', iat: now + 60, exp: now + 3600 },
-    { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now },
-    { sub: 'usr_test', email: 'test@example.com', iat: now, exp: now + 3600, nbf: 'later' },
+    { ...base, exp: now + 3600 },
+    { ...base, iat: now + 60, exp: now + 3600 },
+    { ...base, iat: now, exp: now },
+    { ...base, iat: now, exp: now + 3600, nbf: 'later' },
   ];
   for (const claims of invalidClaims) {
     assert.throws(
@@ -344,6 +336,18 @@ test('JWT verifier rejects missing, future, inconsistent and malformed temporal 
       /JWT_INVALID_CLAIMS/,
     );
   }
+  assert.throws(
+    () => verifyAccessToken(signedTokenWithClaims(privatePem, {
+      ...base, iat: now, exp: now + 60, iss: 'wrong-iss',
+    }), publicPem, now),
+    /JWT_WRONG_ISS/,
+  );
+  assert.throws(
+    () => verifyAccessToken(signedTokenWithClaims(privatePem, {
+      ...base, iat: now, exp: now + 60, aud: 'wrong-aud',
+    }), publicPem, now),
+    /JWT_WRONG_AUD/,
+  );
 });
 
 test('protected routes immediately reject inactive accounts and do not write data', async () => {

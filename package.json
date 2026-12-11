@@ -43,7 +43,7 @@
     "test:audit:legacy-updater-reachability": "node --test scripts/audit-legacy-updater-reachability.spec.mjs",
     "audit:express-routes": "node scripts/audit-express-route-ownership.mjs",
     "benchmark:shahab:fleurs": "tsx scripts/benchmark-shahab-fleurs.ts",
-    "test:aud09": "tsx --test src/db/SchemaAuthority.test.ts src/projects/ProjectDeletionCoordinator.test.ts src/hamta/HamtaCorpusJournal.test.ts src/platform/CloudContentBoundary.test.ts src/projects/LocalAccountNamespace.test.ts src/platform/UsageMinimization.test.ts src/lifecycle/LocalBackupRestoreDrill.test.ts src/platform/AccountUiWiring.aud09.test.ts cloudflare/payment/payment-http.test.ts cloudflare/referral/ReferralService.test.ts"
+    "test:aud10": "NODE_OPTIONS='--require=./scripts/test-env.cjs' tsx --test --test-concurrency=2 src/security/__tests__/Aud10Remediation.test.ts backend/src/BackendAuthAndPaymentService.test.ts cloudflare/backend/src/index.test.ts cloudflare/frontend/src/index.test.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.0",

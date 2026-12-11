@@ -51,6 +51,8 @@ test('frontend health route is handled locally and wrong API paths stay off asse
   const health = await worker.fetch(new Request('https://frontend.test/healthz'), env);
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { service: 'audiocode-frontend', status: 'ok' });
+  assert.match(health.headers.get('Content-Security-Policy') ?? '', /default-src 'self'/);
+  assert.doesNotMatch(health.headers.get('Content-Security-Policy') ?? '', /Report-Only/i);
 
   const wrong = await worker.fetch(new Request('https://frontend.test/platform-api/api/v1/auth/sign-up'), env);
   assert.equal(wrong.status, 200);

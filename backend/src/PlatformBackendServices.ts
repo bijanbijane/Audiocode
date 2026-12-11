@@ -198,6 +198,8 @@ export interface FastifyInstanceLike {
         body: T['Body'];
         params: T['Params'];
         headers: T extends { Headers: infer H } ? H : Record<string, string | undefined>;
+        /** Exact raw request bytes for HMAC verification (AC-10-008). Never re-serialize. */
+        rawBody?: string | Buffer;
       },
       reply: FastifyReplyLike,
     ) => Promise<unknown>,

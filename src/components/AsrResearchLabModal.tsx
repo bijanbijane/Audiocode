@@ -214,6 +214,7 @@ export const AsrResearchLabView: React.FC<AsrResearchLabViewProps> = ({
     'امروز Backend سیستم را با TypeScript و FastConformer بهینه‌سازی می‌کنیم'
   );
   const [trainingConsent, setTrainingConsent] = useState(false);
+  const [audioRetentionConsent, setAudioRetentionConsent] = useState(false);
   const [fbResultMsg, setFbResultMsg] = useState<string | null>(null);
   const [benchmarkError, setBenchmarkError] = useState<string | null>(null);
   const [canaryState, setCanaryState] = useState(() => ({
@@ -549,7 +550,7 @@ export const AsrResearchLabView: React.FC<AsrResearchLabViewProps> = ({
       asrHypothesisRaw: 'امروز بک اند سیستم را با تایپ اسکریپت تست می کنیم',
       userCorrectionText: fbText,
       trainingConsent,
-      audioRetentionConsent: true,
+      audioRetentionConsent,
     });
     setFbResultMsg(
       res.record.eligibilityState === 'TRAINING_APPROVED'
@@ -1600,6 +1601,20 @@ export const AsrResearchLabView: React.FC<AsrResearchLabViewProps> = ({
                         {isFa
                           ? 'رضایت صریح برای استفاده آموزشی (`ALLOW_MODEL_TRAINING`)'
                           : 'Explicit consent for model training (`ALLOW_MODEL_TRAINING`)'}
+                      </span>
+                    </label>
+                    <label className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-1.5 text-[var(--avp-text-secondary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="chk-audio-retention-consent"
+                        checked={audioRetentionConsent}
+                        onChange={(e) => setAudioRetentionConsent(e.target.checked)}
+                        className="w-4 h-4 accent-[var(--avp-brand)]"
+                      />
+                      <span>
+                        {isFa
+                          ? 'رضایت صریح برای نگهداری صدا (`ALLOW_AUDIO_RETENTION`)'
+                          : 'Explicit consent for audio retention (`ALLOW_AUDIO_RETENTION`)'}
                       </span>
                     </label>
                     <button
