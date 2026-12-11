@@ -24,7 +24,26 @@ dated snapshots below are historical unless explicitly superseded.
 - Super Admin bootstrap: Worker secret/var `SYSTEM_ADMIN_BOOTSTRAP_EMAILS` + one-time `POST /api/v1/auth/admin/bootstrap` (no GET side-effect); Admin APIs require verified email + MFA for SUPER_ADMIN
 - Production Workers / Production D1: not modified by panel Staging deploys
 
-## Latest verified live Staging state — 2026-12-11 (panels)
+## Latest verified live Staging state — 2026-12-11 (admin remediation)
+
+### Deploy provenance
+
+- Exact `origin/main` SHA: `0b6a65890c66b968bd92e356e824002895a9fc37`
+- Build ID: `avp-20261211T153220Z-web`
+- GitHub Actions run (push to `main`): `48814298797` — success
+- Frontend release-manifest `gitSha`: `0b6a65890c66b968bd92e356e824002895a9fc37`
+- D1 `audiocode-staging-db` migrations include `0005_panels_admin_account` + `0006_admin_remediation_authz` (applied by deploy workflow)
+- Production Workers / Production D1 / DNS / R2: not modified
+
+### Runtime verification (2026-12-11 admin remediation)
+
+- FE `/healthz` 200; BE `/healthz` `database=connected`
+- FE `/admin` SPA HTML 200; FE `/admin/not-a-real-page` genuine HTML **404**
+- FE response includes staged HSTS `max-age=86400; includeSubDomains` (no preload) + `X-Robots-Tag: noindex, nofollow`
+- Unauthenticated `/api/v1/admin/overview` → 401
+- Automation: `.github/workflows/audiocode-staging-deploy.yml` on `push` to `main`
+
+## Previous verified live Staging state — 2026-12-11 (panels)
 
 ### Deploy provenance
 
