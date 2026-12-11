@@ -156,15 +156,17 @@ The following descriptions are taken from the current root `package.json`. They 
 | `bun run audit:express-routes` | Runs the Express route ownership audit script | Static route-ownership check |
 | `bun run benchmark:shahab:fleurs` | Runs the SHAHAB FLEURS benchmark script | Use the benchmark report for dataset/model/protocol context |
 
-### Important package-manager caveat
+### Important package-manager caveat (AUDIT-009)
 
-The repository has a `bun.lock` lockfile and no root `package-lock.json` in the audited project state. However, some scripts and test configuration invoke `npm` or `npx` internally:
+**Official install path:** Bun (`bun install`) with `bun.lock` as the preferred developer lockfile.
+
+**Current repository state:** both `bun.lock` and root `package-lock.json` are tracked. Some scripts and test configuration still invoke `npm` / `npx` internally:
 
 - `verify:foundation` invokes `npm run lint`, `npx vitest run`, `npm run test:unit`, and `npm run build`.
 - The Playwright web-server command invokes `npm run dev`.
 - The Playwright setup hint uses `npx playwright install chromium`.
 
-Therefore, do not assume that `bun run verify:foundation` is a Bun-only or fully reproducible validation path. The Phase-15 release audit specifically records the missing npm lockfile as a supply-chain audit blocker (`npm audit` reports `ENOLOCK`). Resolve the package-manager/lockfile policy before treating that audit gate as cleared.
+Do not assume a Bun-only validation path. Until CI enforces a single package manager, treat dual lockfiles as an acknowledged supply-chain risk and prefer Bun for day-to-day installs while keeping `package-lock.json` for npm-invoked scripts.
 
 ### Suggested validation sequence
 

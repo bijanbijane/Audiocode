@@ -1,3 +1,8 @@
+/**
+ * ARCHIVE (AUDIT-008 / R0 / R4): Not mounted from `src/main.tsx` or `src/App.tsx`.
+ * Live Web Studio uses `StudioMainWorkspace` viewport tiers. Do not treat this shell
+ * as a shipping product surface until Product Owner re-authorizes a dedicated Desktop build.
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,

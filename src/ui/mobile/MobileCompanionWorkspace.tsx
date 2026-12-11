@@ -1,3 +1,8 @@
+/**
+ * ARCHIVE (AUDIT-008 / R0 / R4): Not mounted from `src/main.tsx` or `src/App.tsx`.
+ * Mobile UX for the shipping Web Studio is handled inside `StudioMainWorkspace`.
+ * Do not advertise this module as a public mobile product until a dedicated build is authorized.
+ */
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BatteryWarning,

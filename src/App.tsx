@@ -34,6 +34,11 @@ import {
   ReliabilityFailureBanner,
   StudioWorkflowStepId,
 } from './components/ReliabilityFailureBanner';
+import {
+  deriveStudioWorkflowStep,
+  studioWorkflowStepDescription,
+  studioWorkflowStepLabel,
+} from './studio/deriveStudioWorkflowStep';
 import { ProjectsHubView } from './components/ProjectsHubView';
 import {
   applyAccessibilityAttributesToDocument,
@@ -376,7 +381,9 @@ export default function App() {
   const [hubCorruptedCount, setHubCorruptedCount] = useState<number>(0);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [droppedProjectFile, setDroppedProjectFile] = useState<File | null>(null);
-  const [activeWorkflowStep, setActiveWorkflowStep] = useState<StudioWorkflowStepId>('review');
+  const [workflowStepOverride, setWorkflowStepOverride] = useState<StudioWorkflowStepId | null>(
+    null,
+  );
   const [customMarkers, setCustomMarkers] = useState<Array<{ id: string; label: string; startSec: number }>>([]);
   const [mobileStudioPane, setMobileStudioPane] = useState<'center' | 'suggestions' | 'files'>('center');
   const [leftRailCollapsed, setLeftRailCollapsed] = useState<boolean>(() =>
@@ -6116,37 +6123,63 @@ export default function App() {
     hasBrowserInstalledModel ||
     Boolean(shahabRuntimeStatus?.available);
 
+  const exportDone = workflowState.exportStatus === 'SAVED_OR_DOWNLOADED';
+  const derivedWorkflowStep = deriveStudioWorkflowStep({
+    hasAudioLoaded,
+    hasTranscriptWords,
+    exportDone,
+    userOverride: null,
+  });
+  // Drop stale overrides once natural progress has moved past them.
+  useEffect(() => {
+    if (!workflowStepOverride) return;
+    const order: StudioWorkflowStepId[] = ['file', 'transcribe', 'review', 'export'];
+    if (order.indexOf(derivedWorkflowStep) > order.indexOf(workflowStepOverride)) {
+      setWorkflowStepOverride(null);
+    }
+  }, [derivedWorkflowStep, workflowStepOverride]);
+  const activeWorkflowStep = deriveStudioWorkflowStep({
+    hasAudioLoaded,
+    hasTranscriptWords,
+    exportDone,
+    userOverride: workflowStepOverride,
+  });
+  const activeWorkflowStepDescription = studioWorkflowStepDescription(
+    activeWorkflowStep,
+    isFa,
+  );
+
   const headerWorkflowSteps: HeaderWorkflowStepItem[] = [
     {
       id: 'file',
       num: isFa ? '۱' : '1',
-      label: isFa ? 'صوت' : 'Audio',
+      label: studioWorkflowStepLabel('file', isFa),
       done: hasAudioLoaded,
     },
     {
       id: 'transcribe',
       num: isFa ? '۲' : '2',
-      label: isFa ? 'متن' : 'Text',
+      label: studioWorkflowStepLabel('transcribe', isFa),
       done: hasTranscriptWords,
     },
     {
       id: 'review',
       num: isFa ? '۳' : '3',
-      label: isFa ? 'بازبینی' : 'Review',
+      label: studioWorkflowStepLabel('review', isFa),
       done: acceptedSuggestionsCount > 0 && pendingSuggestionsCount === 0,
     },
     {
       id: 'export',
       num: isFa ? '۴' : '4',
-      label: isFa ? 'خروجی' : 'Export',
-      done: workflowState.exportStatus === 'SAVED_OR_DOWNLOADED',
+      label: studioWorkflowStepLabel('export', isFa),
+      done: exportDone,
     },
   ];
 
   const showStudioChrome = shouldShowStudioWorkbenchChrome(isLabMode, activeTab);
 
   const handleSelectWorkflowStep = (step: StudioWorkflowStepId) => {
-    setActiveWorkflowStep(step);
+    setWorkflowStepOverride(step);
     if (step === 'file') {
       setMobileStudioPane('files');
       setLeftRailCollapsed(false);
@@ -6356,6 +6389,24 @@ export default function App() {
                 setLifecycleModalOpen(true);
               }}
             />
+          )}
+
+          {/* R2 stage coaching — one job per stage, local-processing honest copy */}
+          {showStudioChrome && !activeFailure && (
+            <div
+              role="status"
+              data-testid="studio-workflow-stage-coach"
+              data-workflow-step={activeWorkflowStep}
+              className="border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 px-4 py-2 text-xs text-[var(--avp-text-secondary)]"
+            >
+              <span className="font-semibold text-[var(--avp-text)]">
+                {studioWorkflowStepLabel(activeWorkflowStep, isFa)}
+              </span>
+              <span className="mx-2 text-[var(--avp-text-subtle)]" aria-hidden="true">
+                ·
+              </span>
+              <span>{activeWorkflowStepDescription}</span>
+            </div>
           )}
 
           {/* 3. Main Edge-to-Edge Split-Pane Studio Workspace or Dedicated Lab View */}
