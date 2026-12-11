@@ -36,6 +36,7 @@ const DESTRUCTIVE_OPERATIONS = new Set<EditOperationType>([
   'REMOVE_ACCIDENTAL_REPETITION',
   // Engine III: only after explicit human APPROVE (ApplicationReady already requires APPROVED)
   'REVIEW_FALSE_START',
+  'REVIEW_SELF_CORRECTION',
 ]);
 
 /**
@@ -457,7 +458,7 @@ export class EditDecisionValidator {
           proposalId: prop.proposalId,
           message: `Review-only or no-edit operation "${prop.operation}" cannot be applied as an audio edit.`,
           actionableFix:
-            'Only REMOVE_FILLER, SHORTEN_SILENCE, REMOVE_ACCIDENTAL_REPETITION, or human-approved REVIEW_FALSE_START can be applied.',
+            'Only REMOVE_FILLER, SHORTEN_SILENCE, REMOVE_ACCIDENTAL_REPETITION, or human-approved REVIEW_FALSE_START / REVIEW_SELF_CORRECTION can be applied.',
         });
         continue;
       }

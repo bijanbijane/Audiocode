@@ -156,16 +156,32 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
   requestedEdlTab = null,
 }) => {
   const isFa = locale === 'fa';
-  const [focusMode, setFocusMode] = useState<EditorialInspectorFocus>('suggestions');
+  // Engine III product path: EDL review is the primary cleaner surface.
+  const [focusMode, setFocusMode] = useState<EditorialInspectorFocus>('edl');
+  const [userPinnedFocus, setUserPinnedFocus] = useState(false);
 
   useEffect(() => {
     if (requestedFocus) {
       setFocusMode(requestedFocus);
+      return;
     }
   }, [requestedFocus, requestedFocusNonce]);
 
   const pendingSuggestions = recommendations.filter((r) => r.status === 'Pending').length;
   const edlCount = edlSnapshot?.proposals.length ?? 0;
+
+  useEffect(() => {
+    // When a fresh EDL arrives and the user has not pinned another tab, prefer EDL.
+    if (userPinnedFocus || requestedFocus) return;
+    if (edlCount > 0 && focusMode !== 'edl') {
+      setFocusMode('edl');
+    }
+  }, [edlCount, focusMode, requestedFocus, userPinnedFocus]);
+
+  const chooseFocus = (mode: EditorialInspectorFocus) => {
+    setUserPinnedFocus(true);
+    setFocusMode(mode);
+  };
 
   return (
     <div
@@ -187,7 +203,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             const nextIdx = getNextRovingTabIndex(idx, modes.length, e.key, isFa, 'horizontal');
             if (nextIdx !== null) {
               e.preventDefault();
-              setFocusMode(modes[nextIdx]);
+              chooseFocus(modes[nextIdx]);
             }
           }}
           className="flex xl:inline-flex flex-1 xl:flex-initial items-center p-0.5 rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] gap-0.5 shrink-0"
@@ -203,7 +219,7 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
                 ? 'پیشنهادهای خودکار برش مکث، تپق و نفس روی خط زمان'
                 : 'Auto acoustic suggestions for fillers, pauses, and breaths'
             }
-            onClick={() => setFocusMode('suggestions')}
+            onClick={() => chooseFocus('suggestions')}
             className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
               focusMode === 'suggestions'
                 ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold shadow-2xs'
@@ -224,10 +240,10 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             tabIndex={focusMode === 'edl' ? 0 : -1}
             title={
               isFa
-                ? 'لیست تصمیمات تدوین غیرمخرب (EDL) و ممیزی املایی فارسی'
-                : 'Non-destructive Edit Decision List (EDL) & Persian orthography audit'
+                ? 'موتور سوم: بازبینی EDL و پاکسازی رونویسی با تأیید انسانی'
+                : 'Engine III: EDL review and transcript cleanup with human approval'
             }
-            onClick={() => setFocusMode('edl')}
+            onClick={() => chooseFocus('edl')}
             className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
               focusMode === 'edl'
                 ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold shadow-2xs'
@@ -246,13 +262,13 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             data-testid="inspector-mode-unified"
             aria-selected={focusMode === 'unified'}
             tabIndex={focusMode === 'unified' ? 0 : -1}
-            onClick={() => setFocusMode('unified')}
+            onClick={() => chooseFocus('unified')}
             title={
               isFa
                 ? 'نمای ترکیبی اختیاری — پیشنهاد اصلی همان برش خودکار است'
                 : 'Optional combined view — Auto Cuts remains the primary Review list'
             }
-            className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-1.5 rounded-[5px] text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap opacity-80 ${
+            className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap opacity-80 ${
               focusMode === 'unified'
                 ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold shadow-2xs opacity-100'
                 : 'text-[var(--avp-text-muted)] hover:text-[var(--avp-text)]'

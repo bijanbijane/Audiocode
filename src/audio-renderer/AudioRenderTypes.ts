@@ -88,7 +88,11 @@ export interface RemovedSourceSegment {
   readonly trackId: string;
   readonly operation: Extract<
     EditOperationType,
-    'REMOVE_FILLER' | 'SHORTEN_SILENCE' | 'REMOVE_ACCIDENTAL_REPETITION'
+    | 'REMOVE_FILLER'
+    | 'SHORTEN_SILENCE'
+    | 'REMOVE_ACCIDENTAL_REPETITION'
+    | 'REVIEW_FALSE_START'
+    | 'REVIEW_SELF_CORRECTION'
   >;
   readonly originalRange: SourceSampleInterval;
   readonly removedRange: SourceSampleInterval;

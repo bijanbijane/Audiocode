@@ -70,6 +70,9 @@ Transcript (+ optional PCM / word timings)
 | E3-G11 | SuggestionsPanel single-item Apply bypassed Phase B confirm | P1 | **Fixed** (Approve → Confirm and Apply Deletions) |
 | E3-G12 | Soft-delete restore and EDL approve state were disconnected | P1 | **Fixed** (`EngineIiiRestoreModel` + reopen on restore) |
 | E3-G13 | Studio lacked Approve-all low-risk CTA (HTTP already had it) | P2 | **Fixed** (`btn-edl-approve-low-risk`) |
+| E3-G14 | Approved `REVIEW_SELF_CORRECTION` blocked from ApplicationReady / render | P1 | **Fixed** (word-bound + explicit APPROVE) |
+| E3-G15 | Dual cleaner UI defaulted to legacy Suggestions over EDL | P2 | **Fixed** (inspector defaults to EDL) |
+| E3-G16 | No synthetic Persian Engine III smoke fixtures | P2 | **Fixed** (`PersianEngineIiiSmoke` + fixtures); full eval corpus still E3-G08 |
 
 ---
 

@@ -65,6 +65,15 @@ test('EdlReviewPanel exposes approve-all low-risk CTA', () => {
   assert.match(src, /isProposalLowRiskApprovable/);
 });
 
+test('UnifiedEditorialInspector defaults to EDL Engine III surface', () => {
+  const src = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/UnifiedEditorialInspector.tsx'),
+    'utf8',
+  );
+  assert.match(src, /useState<EditorialInspectorFocus>\('edl'\)/);
+  assert.match(src, /chooseFocus/);
+});
+
 test('DeletedItemsPanel surfaces EDL vs manual soft-delete origin', () => {
   const src = fs.readFileSync(
     path.join(process.cwd(), 'src/components/DeletedItemsPanel.tsx'),

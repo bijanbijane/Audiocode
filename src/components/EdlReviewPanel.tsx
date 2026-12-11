@@ -463,7 +463,8 @@ export const EdlReviewPanel: React.FC<EdlReviewPanelProps> = ({
       prop.eventCategory === 'FALSE_START' ||
       prop.eventCategory === 'SELF_CORRECTION' ||
       prop.eventSubtype === 'ABANDONED_PHRASE' ||
-      prop.operation === 'REVIEW_FALSE_START'
+      prop.operation === 'REVIEW_FALSE_START' ||
+      prop.operation === 'REVIEW_SELF_CORRECTION'
     ) {
       return 'FALSE_START';
     }

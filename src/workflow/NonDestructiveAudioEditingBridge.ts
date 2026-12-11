@@ -985,7 +985,8 @@ export class NonDestructiveAudioEditingSession {
           p.operation !== 'REMOVE_FILLER' &&
           p.operation !== 'SHORTEN_SILENCE' &&
           p.operation !== 'REMOVE_ACCIDENTAL_REPETITION' &&
-          p.operation !== 'REVIEW_FALSE_START'
+          p.operation !== 'REVIEW_FALSE_START' &&
+          p.operation !== 'REVIEW_SELF_CORRECTION'
         ) {
           continue;
         }

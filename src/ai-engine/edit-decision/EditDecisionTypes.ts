@@ -465,6 +465,7 @@ export interface ApplicationReadyEditItem {
     | 'SHORTEN_SILENCE'
     | 'REMOVE_ACCIDENTAL_REPETITION'
     | 'REVIEW_FALSE_START'
+    | 'REVIEW_SELF_CORRECTION'
   >;
   readonly originalRange: SourceSampleInterval;
   readonly proposedRange: SourceSampleInterval;
