@@ -3,6 +3,11 @@ main = "src/index.ts"
 compatibility_date = "2026-11-29"
 upload_source_maps = true
 
+# AC-11-007 — minimal observability (Workers logs). No audio/token capture in application code.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [assets]
 directory = "../../dist-cloudflare"
 binding = "ASSETS"

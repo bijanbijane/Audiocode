@@ -49,16 +49,12 @@ jobs:
         with:
           node-version: 22
 
-      - name: Generate isolated npm lockfile
+      - name: Install exact dependency graph from committed lockfile
         run: |
           mkdir -p ci-logs
           set -o pipefail
-          npm install --prefix backend --package-lock-only --ignore-scripts --no-audit --no-fund 2>&1 | tee ci-logs/lock-generation.log
-
-      - name: Install exact dependency graph
-        run: |
-          set -o pipefail
-          npm ci --prefix backend --ignore-scripts --no-audit --no-fund 2>&1 | tee ci-logs/npm-ci.log
+          test -f backend/package-lock.json
+          npm ci --prefix backend --ignore-scripts --no-audit --no-fund --workspaces=false 2>&1 | tee ci-logs/npm-ci.log
 
       - name: TypeScript check
         run: |

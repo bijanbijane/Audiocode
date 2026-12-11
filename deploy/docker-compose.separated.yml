@@ -15,6 +15,7 @@
 # Local-mode legacy clients may continue to use Express demo compatibility routes.
 # Hosted subscription issuance is blocked on Express and belongs to Fastify only.
 
+# AC-11-005 — conservative desktop-safe resource ceilings (see docs/architecture/ADR-COMPOSE-RESOURCE-CEILINGS.md).
 services:
   avapardaz-web:
     build:
@@ -31,6 +32,14 @@ services:
       # would change the peer address and must not be treated as a trusted loopback client.
     networks:
       - avapardaz-runtime
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
       interval: 15s
@@ -62,6 +71,14 @@ services:
       MODEL_STORAGE_DIR: "/var/lib/paudio/models"
     volumes:
       - model_chunks_storage:/var/lib/paudio/models
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2048M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s
@@ -95,6 +112,14 @@ services:
       - platform_model_chunks:/var/lib/paudio/platform-models:ro
     networks:
       - avapardaz-runtime
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
+        reservations:
+          cpus: "0.10"
+          memory: 128M
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s
@@ -120,6 +145,14 @@ services:
       - ../backend/db/migration_007_billing_invoices.sql:/docker-entrypoint-initdb.d/007_billing_invoices.sql:ro
     networks:
       - avapardaz-runtime
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
+        reservations:
+          cpus: "0.10"
+          memory: 128M
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U paudio_app -d paudio_platform"]
       interval: 10s

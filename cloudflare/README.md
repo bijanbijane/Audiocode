@@ -3,15 +3,27 @@
 This directory contains the Cloudflare-native platform control plane. The audio
 processing pipeline remains local to the user's device.
 
-## Resource names and current state — reconciled 2026-12-01
+## Current State — reconciled 2026-12-11T07:48:00Z
 
-- Production D1: `audiocode-db` exists (ID `44565b91-1f85-4e6c-8e58-227dc82ced47`); only `0001_platform_core` is recorded as applied.
-- Staging D1: `audiocode-staging-db` exists (ID `bdfee758-d69a-4242-99bf-c27b283396b6`); `0001_platform_core` and `0002_license_seat_index` are applied.
-- Backend Worker: `audiocode-backend-staging` is deployed with Staging D1 and four Staging rate-limit bindings. Five Staging signing/auth secret names are configured. Runtime health, D1, registration, login, JWT signature verification, and authenticated `/auth/me` have passed. The Staging key pair is internally consistent; Desktop Trust Root parity and Production key readiness remain unverified. No Production AudioCode Backend Worker is deployed.
-- Frontend Worker: `audiocode-frontend-staging` exists and has a `BACKEND` Service Binding. The binding and `/platform-api/*` route are runtime-verified, but the active Worker still has no `ASSETS` binding or Static Assets; ordinary website paths return HTTP 503. No Production AudioCode Frontend Worker is deployed.
-- Backend authentication and Frontend-to-Backend API routing are runtime-verified; the complete browser website remains unavailable until Frontend Static Assets are deployed.
+**Source of truth for this section:** repository Wrangler configs (`cloudflare/*/wrangler.staging.toml`, `wrangler.toml`) + AUD-11 audit readback (Cloudflare API / Staging HTTP, 2026-12-10). Re-verify with read-only API before any deploy.
 
-See [STAGING.md](STAGING.md) for the live resource IDs, deployment versions, exact blockers, and acceptance gates. Production D1 and Workers have not been modified during this Staging continuation.
+| Resource | Environment | State |
+|---|---|---|
+| `audiocode-frontend-staging` | Staging | Worker + Static Assets (`ASSETS`) + `BACKEND` service binding — live health verified in AUD-11 |
+| `audiocode-backend-staging` | Staging | Worker + Staging D1 + 4 rate limiters — live `/healthz` verified in AUD-11 |
+| `audiocode-staging-db` | Staging D1 | Migrations `0001_platform_core` **and** `0002_license_seat_index` applied |
+| `audiocode-db` | Production D1 | Exists; catalog showed `0001` + `0002` in AUD-11 direct SQL (API `num_tables` metadata was inconsistent — trust SQL) |
+| Production AudioCode Workers | Production | **NOT OBSERVED** in connected Cloudflare account inventory |
+
+No Production Worker/D1/secret mutation is performed by default docs or CI without explicit approval.
+
+### ARCHIVED / HISTORICAL snapshots (do not treat as current)
+
+> **ARCHIVED (2026-12-01 snapshot):** claimed Frontend Staging had no `ASSETS` / Static Assets and ordinary paths returned HTTP 503. **Superseded** by AUD-11 live verification that Assets are deployed.
+>
+> **ARCHIVED (2026-12-01 snapshot):** claimed Production D1 had only `0001_platform_core`. **Superseded** by AUD-11 direct `schema_migrations` readback showing `0001` and `0002` on Production D1 as well.
+
+See [STAGING.md](STAGING.md) for operational runbooks. Prefer the **Current State** table above over any older narrative paragraphs below that conflict.
 
 ## Data boundary
 

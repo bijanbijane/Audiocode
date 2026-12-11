@@ -1,5 +1,6 @@
 # API/local-runtime image. The browser application is built and served by deploy/web.
 # Build context: repository root.
+# AC-11-004 — final stage runs as non-root.
 FROM oven/bun:1 AS api-build
 WORKDIR /workspace
 
@@ -23,7 +24,9 @@ WORKDIR /app
 # The local transcription and smart-edit pipeline invokes FFmpeg at runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates ffmpeg libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 1001 audiocode \
+    && useradd --system --uid 1001 --gid audiocode --create-home --home-dir /home/audiocode audiocode
 
 COPY package.json ./
 COPY --from=api-build /workspace/node_modules ./node_modules
@@ -35,11 +38,18 @@ COPY --from=api-build /workspace/platform/migrations ./platform/migrations
 COPY --from=api-build /workspace/docs ./docs
 COPY --from=api-build /workspace/public ./public
 
+RUN mkdir -p /var/lib/paudio/models /tmp/audiocode \
+ && chown -R audiocode:audiocode /app /var/lib/paudio /tmp/audiocode /home/audiocode
+
 ENV NODE_ENV=production
 ENV DISABLE_WEB_HOST=true
 ENV ENABLE_CLOUD_ASR=false
 ENV FFMPEG_BINARY_PATH=/usr/bin/ffmpeg
 ENV PORT=3000
+ENV TMPDIR=/tmp/audiocode
+ENV MODEL_STORAGE_DIR=/var/lib/paudio/models
+
+USER audiocode
 
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \

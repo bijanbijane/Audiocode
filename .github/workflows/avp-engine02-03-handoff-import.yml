@@ -1,61 +1,69 @@
 name: Import AVP Engine 02 and 03 handoff
 
+# AC-11-011 — Supply-chain hardened handoff import.
+# Authenticity is pinned by committed allowlist + trusted digest file, not caller-controlled SHA alone.
+# Import/test jobs are read-only. Optional PR creation is a separate approval-gated job that does not execute imported code.
+
 on:
   workflow_dispatch:
     inputs:
       bundle_url:
-        description: HTTPS URL of the verified AVP-ENGINE02-03-FINAL-HANDOFF.zip
+        description: HTTPS URL of the verified AVP-ENGINE02-03-FINAL-HANDOFF.zip (must match allowlist host)
         required: true
         type: string
         default: https://ais-dev-nhhkzg4i2m4rr6nxxtuczt-806369253221.us-east1.run.app/AVP-ENGINE02-03-FINAL-HANDOFF.zip
-      bundle_sha256:
-        description: Expected SHA-256 of the complete ZIP
-        required: true
-        type: string
-        default: ad5ead42d76f48a143e652fe17ddaedd3e69da3c3f03e6c6c8362297963eb88a
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: avp-engine02-engine03-handoff
   cancel-in-progress: false
 
 jobs:
-  import-handoff:
-    name: Verify bundle, import 20 files, and open a draft PR
+  import-and-verify:
+    name: Verify pinned bundle and import approved sources (read-only)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Download and verify handoff archive
+      - name: Download and verify handoff archive against committed trust pin
         env:
           BUNDLE_URL: ${{ inputs.bundle_url }}
-          EXPECTED_SHA256: ${{ inputs.bundle_sha256 }}
         run: |
           set -euo pipefail
           python - <<'PY'
-          import hashlib, os, re, urllib.parse, urllib.request
+          import hashlib, json, os, re, urllib.parse, urllib.request
           from pathlib import Path
 
           url = os.environ["BUNDLE_URL"].strip()
-          expected = os.environ["EXPECTED_SHA256"].strip().lower()
           parsed = urllib.parse.urlparse(url)
           if parsed.scheme != "https" or not parsed.hostname:
               raise SystemExit("BUNDLE_URL must be an HTTPS URL")
+
+          trust_path = Path(".github/avp-handoff-trust.json")
+          if not trust_path.is_file():
+              raise SystemExit("TRUST_PIN_MISSING: .github/avp-handoff-trust.json")
+          trust = json.loads(trust_path.read_text(encoding="utf-8"))
+          allow = {h.lower() for h in trust.get("allowed_https_hosts", [])}
+          expected = str(trust.get("expected_sha256", "")).strip().lower()
+          if parsed.hostname.lower() not in allow:
+              raise SystemExit(f"BUNDLE_HOST_NOT_ALLOWLISTED: {parsed.hostname}")
           if not re.fullmatch(r"[0-9a-f]{64}", expected):
-              raise SystemExit("EXPECTED_SHA256 must be exactly 64 lowercase hexadecimal characters")
+              raise SystemExit("TRUST_PIN_INVALID_SHA256")
 
           target = Path(os.environ["RUNNER_TEMP"]) / "AVP-ENGINE02-03-FINAL-HANDOFF.zip"
-          request = urllib.request.Request(url, headers={"User-Agent": "AVP-Handoff-Importer/1.0"})
+          request = urllib.request.Request(url, headers={"User-Agent": "AVP-Handoff-Importer/2.0"})
           with urllib.request.urlopen(request, timeout=90) as response, target.open("wb") as out:
               while True:
                   chunk = response.read(1024 * 1024)
@@ -65,11 +73,11 @@ jobs:
 
           actual = hashlib.sha256(target.read_bytes()).hexdigest()
           print(f"Downloaded bytes: {target.stat().st_size}")
-          print(f"Expected SHA-256: {expected}")
+          print(f"Pinned SHA-256:   {expected}")
           print(f"Actual SHA-256:   {actual}")
           if actual != expected:
               raise SystemExit("BUNDLE_SHA256_MISMATCH: refusing to import")
-          print(f"Verified archive: {target}")
+          print(f"Verified archive against committed trust pin: {target}")
           PY
 
       - name: Validate archive and import only the approved 20 source paths
@@ -171,8 +179,6 @@ jobs:
             src/ai-engine/PersianSemanticRepetitionEngine.test.ts \
             src/audio-renderer/AudioRenderEngine.test.ts \
             src/workflow/CanonicalProjectWorkflowAndDsp.test.ts
-          e02=0
-
           bun run tsx --test \
             src/audio-renderer/Engine03AudioRenderer.test.ts \
             src/audio-renderer/AudioRenderEngine.test.ts \
@@ -180,26 +186,24 @@ jobs:
             src/audio-renderer/StreamingArtifactValidator.test.ts \
             src/workflow/CanonicalProjectWorkflowAndDsp.test.ts \
             src/workflow/StudioWorkflowController.pass4.test.ts
-          e03=0
-
           bun run lint
-          lint=0
-
           bun run build
-          build=0
-
-          {
-            echo "engine02_exit_code=$e02"
-            echo "engine03_exit_code=$e03"
-            echo "typecheck_exit_code=$lint"
-            echo "build_exit_code=$build"
-          } >> "$GITHUB_OUTPUT"
-
           {
             echo "## AVP Engine 02 + 03 handoff checks"
-            echo "- Engine 02 test exit code: $e02"
-            echo "- Engine 03 test exit code: $e03"
-            echo "- TypeScript exit code: $lint"
-            echo "- Production build exit code: $build"
-            echo "- Note: the SHAHAB real-model vertical-slice test may be environment-blocked when pinned ONNX assets and sample.wav are unavailable."
+            echo "- Import/test job permissions: contents: read"
+            echo "- Checkout persist-credentials: false"
+            echo "- Digest authenticity: committed .github/avp-handoff-trust.json"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Optional follow-up: maintainers open a PR manually after reviewing the import branch.
+  # This job does not execute imported code and does not receive write credentials by default.
+  note-no-auto-pr:
+    name: No automatic draft PR (human follow-up required)
+    needs: import-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - run: |
+          echo "Handoff import verified under read-only permissions."
+          echo "Create any PR manually after human review; do not re-run imported code in a write-capable job."

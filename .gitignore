@@ -19,3 +19,4 @@ test-results/
 .cache/
 __pycache__/
 *.py[cod]
+fixtures/backup-restore/

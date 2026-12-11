@@ -4,7 +4,14 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {gzipSync} from 'node:zlib';
+import {createRequire} from 'node:module';
 import {defineConfig} from 'vite';
+
+const require = createRequire(import.meta.url);
+const {
+  buildReleaseProvenance,
+  assertReleaseManifestProvenance,
+} = require('./scripts/release-provenance.mjs') as typeof import('./scripts/release-provenance.mjs');
 
 function collectDistAssets(baseDir: string, currentDir: string): Array<{path: string; bytes: number; sha256: string}> {
   const results: Array<{path: string; bytes: number; sha256: string}> = [];
@@ -197,22 +204,25 @@ export default defineConfig(({mode}) => {
           const distDir = resolvedBuildOutDir;
           if (!fs.existsSync(distDir)) return;
           const assets = collectDistAssets(distDir, distDir);
+          const provenance = buildReleaseProvenance({
+            appVersion: '2.0.0-beta.1',
+            buildId: process.env.AVAPARDAZ_BUILD_ID?.trim() || undefined,
+          });
           const releaseManifest = {
             productName: 'Avapardaz',
-            appVersion: '2.0.0-beta.1',
-            buildId: process.env.AVAPARDAZ_BUILD_ID?.trim() || `avp-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-web`,
-            builtAtIso: new Date().toISOString(),
+            ...provenance,
             projectSchemaVersion: 2,
             edlSchemaVersion: 2,
             backupSchemaVersion: 1,
             modelManifestSchemaVersion: 1,
             renderCheckpointSchemaVersion: 1,
             supportedLocalModelRuntimes: ['sherpa-onnx-cpu', 'onnxruntime-web-wasm'],
-            serviceWorkerCacheVersion: `avapardaz-${process.env.AVAPARDAZ_BUILD_ID?.trim() || 'local-web-build'}`,
+            serviceWorkerCacheVersion: `avapardaz-${provenance.buildId}`,
             assetCount: assets.length,
             totalBytes: assets.reduce((sum, item) => sum + item.bytes, 0),
             assets,
           };
+          assertReleaseManifestProvenance(releaseManifest);
           fs.writeFileSync(
             path.join(distDir, 'release-manifest.json'),
             JSON.stringify(releaseManifest, null, 2),
