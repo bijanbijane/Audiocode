@@ -51,7 +51,9 @@ npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangle
 
 The Cloudflare-specific build emits `dist-cloudflare/`, including self-hosted
 ONNX Runtime JavaScript and gzip-compressed `.wasm.gz` assets. The Worker
-restores the browser-facing `.wasm` URL and `Content-Encoding: gzip`. Model
+restores the browser-facing `.wasm` URL with `Content-Encoding: gzip`,
+`encodeBody: "manual"` (prevents Workers double-gzip), and
+`Cache-Control: … no-transform` (prevents edge recompression). Model
 weights are excluded from the build output. The AVAPARDAZ CI dry-run is
 configured to use the explicit Staging Wrangler config; it does not deploy.
 

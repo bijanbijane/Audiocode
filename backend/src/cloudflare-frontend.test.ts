@@ -97,6 +97,7 @@ test('frontend Worker restores gzip Content-Encoding for oversized ONNX WASM ass
   assert.equal(response.headers.get('Content-Type'), 'application/wasm');
   assert.equal(response.headers.get('Content-Encoding'), 'gzip');
   assert.equal(response.headers.get('Cross-Origin-Resource-Policy'), 'same-origin');
+  assert.match(response.headers.get('Cache-Control') ?? '', /no-transform/);
   assert.deepEqual(gunzipSync(Buffer.from(await response.arrayBuffer())), Buffer.from('audiocode-test-wasm-runtime-bytes'));
 });
 
@@ -108,4 +109,5 @@ test('frontend Worker rewrites Vite-hashed ORT WASM asset URLs', async () => {
   assert.equal(calls.asset?.url, 'https://app.example.test' + path + '.gz');
   assert.equal(response.headers.get('Content-Type'), 'application/wasm');
   assert.equal(response.headers.get('Content-Encoding'), 'gzip');
+  assert.match(response.headers.get('Cache-Control') ?? '', /no-transform/);
 });

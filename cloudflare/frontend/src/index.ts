@@ -26,7 +26,15 @@ const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
 </urlset>
 `;
 
-function withSecurityHeaders(response: Response, extra?: HeadersInit): Response {
+type SecurityHeaderInit = {
+  readonly encodeBody?: 'manual' | 'automatic';
+};
+
+function withSecurityHeaders(
+  response: Response,
+  extra?: HeadersInit,
+  init?: SecurityHeaderInit,
+): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -60,11 +68,15 @@ function withSecurityHeaders(response: Response, extra?: HeadersInit): Response 
     const more = new Headers(extra);
     more.forEach((value, key) => headers.set(key, value));
   }
-  return new Response(response.body, {
+  const responseInit: ResponseInit & { encodeBody?: 'manual' | 'automatic' } = {
     status: response.status,
     statusText: response.statusText,
     headers,
-  });
+  };
+  if (init?.encodeBody) {
+    responseInit.encodeBody = init.encodeBody;
+  }
+  return new Response(response.body, responseInit);
 }
 
 function json(payload: unknown, status = 200): Response {
@@ -211,12 +223,18 @@ async function serveCompressedWasm(request: Request, env: Env): Promise<Response
     headers.set('Content-Type', 'application/wasm');
     headers.set('Content-Encoding', 'gzip');
     headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+    // Pre-gzipped ONNX Runtime WASM: Workers default encodeBody=automatic would
+    // gzip again when Content-Encoding is set (double compression → browser gets
+    // gzip-after-one-decode). encodeBody=manual + no-transform keep a single layer.
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable, no-transform');
     return withSecurityHeaders(
       new Response(request.method === 'HEAD' ? null : compressed.body, {
         status: compressed.status,
         statusText: compressed.statusText,
         headers,
       }),
+      undefined,
+      { encodeBody: 'manual' },
     );
   } catch {
     return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
@@ -252,11 +270,16 @@ export default {
     }
     const headers = new Headers(response.headers);
     headers.set('X-Request-Id', correlationId);
-    return new Response(response.body, {
+    const responseInit: ResponseInit & { encodeBody?: 'manual' | 'automatic' } = {
       status: response.status,
       statusText: response.statusText,
       headers,
-    });
+    };
+    // Preserve manual encoding for pre-compressed WASM (and any other pre-gzipped body).
+    if ((headers.get('Content-Encoding') ?? '').toLowerCase() === 'gzip') {
+      responseInit.encodeBody = 'manual';
+    }
+    return new Response(response.body, responseInit);
   },
 };
 

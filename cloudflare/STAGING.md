@@ -24,7 +24,29 @@ dated snapshots below are historical unless explicitly superseded.
 - Super Admin bootstrap: Worker secret/var `SYSTEM_ADMIN_BOOTSTRAP_EMAILS` + one-time `POST /api/v1/auth/admin/bootstrap` (no GET side-effect); Admin APIs require verified email + MFA for SUPER_ADMIN
 - Production Workers / Production D1: not modified by panel Staging deploys
 
-## Latest verified live Staging state — 2026-12-11 (admin remediation)
+## Latest verified live Staging state — 2026-12-11 (ORT WASM encodeBody manual)
+
+### Defect
+
+Live Staging returned **double-gzipped** ONNX Runtime WASM when clients sent
+`Accept-Encoding: gzip` (Workers `encodeBody` default is `automatic`). One
+browser decompress left gzip bytes (`1f8b`), so `WebAssembly` instantiation
+failed. With `Accept-Encoding: identity`, the body was single-gzip but
+`Content-Encoding` was stripped.
+
+### Fix
+
+- `cloudflare/frontend/src/index.ts` `serveCompressedWasm`: `encodeBody: "manual"`
+  + `Cache-Control: … no-transform`
+- Outer `fetch` wrapper preserves `encodeBody: "manual"` when
+  `Content-Encoding: gzip` is already set
+
+### Deploy provenance
+
+- Exact `origin/main` SHA: *(filled after push)*
+- Production Workers / Production D1 / DNS / R2: not modified
+
+## Previous verified live Staging state — 2026-12-11 (admin remediation)
 
 ### Deploy provenance
 
