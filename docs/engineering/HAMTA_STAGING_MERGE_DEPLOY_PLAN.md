@@ -7,9 +7,10 @@
 
 ## Exact source commit (feature branch tip after this slice)
 
-`066e4ebef20dbaa62fc1a0f89fc0eece7a0a851e` on `cursor/hamta-precision-e70d` (includes `92386b0` + session capability + real FC / fallback tests).
+Merge candidate branch: `cursor/hamta-precision-e70d`  
+At approval time: `git fetch origin && git rev-parse origin/cursor/hamta-precision-e70d` (do not merge a stale local tip).
 
-Validation commit: `24c8579f4cd20c8219ee419c854dffcbd4689992`  
+Functional validation SHA: `24c8579f4cd20c8219ee419c854dffcbd4689992` (`fix(hamta): prove FastConformer CTC WORD_LEVEL and session capability`)  
 Base handoff fix: `92386b045c49823b1c028488be8c19a3af802251`
 
 ## Current `main` HEAD (fetched)
