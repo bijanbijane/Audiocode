@@ -166,21 +166,76 @@ export default defineConfig(({mode}) => {
             return;
           }
           fs.mkdirSync(distOrtDir, {recursive: true});
+          type OrtIntegrityRecord = {
+            logicalPath: string;
+            packageVersion: string;
+            rawFileName: string;
+            rawBytes: number;
+            rawSha256: string;
+            compressedPath: string;
+            compressedBytes: number;
+            compressedSha256: string;
+            representation: 'raw-after-worker-decompress';
+          };
+          const ortRuntimeAssets: OrtIntegrityRecord[] = [];
+          const packageVersion = (() => {
+            try {
+              const pkg = JSON.parse(
+                fs.readFileSync(
+                  path.resolve(__dirname, 'node_modules/onnxruntime-web/package.json'),
+                  'utf8',
+                ),
+              ) as {version?: string};
+              return pkg.version || '1.31.1';
+            } catch {
+              return '1.31.1';
+            }
+          })();
+          const maxStaticAssetBytes = 24 * 1024 * 1024;
+
+          const recordCompressed = (
+            logicalPath: string,
+            rawFileName: string,
+            rawBuf: Buffer,
+            compressed: Buffer,
+            compressedPath: string,
+          ): void => {
+            ortRuntimeAssets.push({
+              logicalPath,
+              packageVersion,
+              rawFileName,
+              rawBytes: rawBuf.byteLength,
+              rawSha256: crypto.createHash('sha256').update(rawBuf).digest('hex'),
+              compressedPath,
+              compressedBytes: compressed.byteLength,
+              compressedSha256: crypto.createHash('sha256').update(compressed).digest('hex'),
+              representation: 'raw-after-worker-decompress',
+            });
+          };
+
           for (const entry of fs.readdirSync(ortDistDir)) {
             if (!entry.startsWith('ort-wasm')) continue;
             const sourcePath = path.join(ortDistDir, entry);
             if (entry.endsWith('.wasm')) {
               if (cloudflareStaticAssetsBuild) {
                 // Workers Static Assets has a 25 MiB per-file limit. Ship gzip-compressed
-                // WASM bytes and let the frontend Worker restore Content-Encoding: gzip.
-                const compressed = gzipSync(fs.readFileSync(sourcePath), {level: 9});
-                const maxStaticAssetBytes = 24 * 1024 * 1024;
+                // bytes; the Frontend Worker gunzips once and returns raw WASM (WASM-F001).
+                const rawBuf = fs.readFileSync(sourcePath);
+                const compressed = gzipSync(rawBuf, {level: 9});
                 if (compressed.byteLength > maxStaticAssetBytes) {
                   throw new Error(
                     `Compressed ONNX Runtime asset still exceeds the Cloudflare static asset budget: ${entry} (${compressed.byteLength} bytes)`,
                   );
                 }
-                fs.writeFileSync(path.join(distOrtDir, `${entry}.gz`), compressed);
+                const compressedName = `${entry}.gz`;
+                fs.writeFileSync(path.join(distOrtDir, compressedName), compressed);
+                recordCompressed(
+                  `/ort/${entry}`,
+                  entry,
+                  rawBuf,
+                  compressed,
+                  `/ort/${compressedName}`,
+                );
               } else {
                 // Preserve the ordinary Vite output for non-Cloudflare web/desktop packaging.
                 fs.copyFileSync(sourcePath, path.join(distOrtDir, entry));
@@ -197,17 +252,42 @@ export default defineConfig(({mode}) => {
               for (const entry of fs.readdirSync(viteAssetsDir)) {
                 if (!entry.startsWith('ort-wasm') || !entry.endsWith('.wasm')) continue;
                 const sourcePath = path.join(viteAssetsDir, entry);
-                const compressed = gzipSync(fs.readFileSync(sourcePath), {level: 9});
-                const maxStaticAssetBytes = 24 * 1024 * 1024;
+                const rawBuf = fs.readFileSync(sourcePath);
+                const compressed = gzipSync(rawBuf, {level: 9});
                 if (compressed.byteLength > maxStaticAssetBytes) {
                   throw new Error(
                     `Compressed bundled ONNX Runtime asset still exceeds the Cloudflare static asset budget: ${entry} (${compressed.byteLength} bytes)`,
                   );
                 }
-                fs.writeFileSync(path.join(viteAssetsDir, `${entry}.gz`), compressed);
+                const compressedName = `${entry}.gz`;
+                fs.writeFileSync(path.join(viteAssetsDir, compressedName), compressed);
+                recordCompressed(
+                  `/assets/${entry}`,
+                  entry,
+                  rawBuf,
+                  compressed,
+                  `/assets/${compressedName}`,
+                );
                 fs.unlinkSync(sourcePath);
               }
             }
+            // Sidecar for Worker integrity validation (also embedded into release-manifest).
+            fs.writeFileSync(
+              path.join(distOrtDir, 'ort-wasm-integrity.json'),
+              JSON.stringify(
+                {
+                  packageVersion,
+                  representation: 'raw-after-worker-decompress',
+                  assets: ortRuntimeAssets,
+                },
+                null,
+                2,
+              ),
+              'utf-8',
+            );
+            // Stash on globalThis for the release-manifest plugin in the same build.
+            (globalThis as {__AVAPARDAZ_ORT_RUNTIME_ASSETS__?: OrtIntegrityRecord[]}).__AVAPARDAZ_ORT_RUNTIME_ASSETS__ =
+              ortRuntimeAssets;
           }
         },
       },
@@ -256,6 +336,17 @@ export default defineConfig(({mode}) => {
             `avp-${builtAtIso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-web`;
           const buildWorkflowRunId =
             process.env.GITHUB_RUN_ID?.trim() || process.env.AVAPARDAZ_WORKFLOW_RUN_ID?.trim() || 'local-dev';
+          const ortRuntimeAssets =
+            (globalThis as {__AVAPARDAZ_ORT_RUNTIME_ASSETS__?: unknown}).__AVAPARDAZ_ORT_RUNTIME_ASSETS__ ??
+            [];
+          const ortPackageVersion =
+            Array.isArray(ortRuntimeAssets) &&
+            ortRuntimeAssets.length > 0 &&
+            typeof (ortRuntimeAssets[0] as {packageVersion?: string}).packageVersion === 'string'
+              ? (ortRuntimeAssets[0] as {packageVersion: string}).packageVersion
+              : '1.31.1';
+          // F006: ORT SW cache identity follows release/build, not ORT semver alone.
+          const serviceWorkerCacheVersion = `avapardaz-${buildId}-ort-${ortPackageVersion}`;
           const draft: Record<string, unknown> = {
             productName: 'Avapardaz',
             appVersion: '2.0.0-beta.1',
@@ -274,7 +365,10 @@ export default defineConfig(({mode}) => {
             modelManifestSchemaVersion: 1,
             renderCheckpointSchemaVersion: 1,
             supportedLocalModelRuntimes: ['sherpa-onnx-cpu', 'onnxruntime-web-wasm'],
-            serviceWorkerCacheVersion: `avapardaz-${buildId}`,
+            serviceWorkerCacheVersion,
+            // WASM-F010: additive raw vs compressed ORT identities (backward compatible).
+            ortPackageVersion,
+            ortRuntimeAssets,
             seoPath: 'B',
             publicReleaseBlocked: true,
             assetCount: assets.length,

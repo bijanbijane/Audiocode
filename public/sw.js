@@ -1,6 +1,9 @@
 // Avapardaz Offline-First Service Worker (classic script — no ES module export syntax)
 var APP_SHELL_CACHE_VERSION = "paudio-shell-v1.3.2";
+// WASM-F006: default ORT cache identity; release-manifest buildId overrides at runtime when available.
 var ORT_OFFLINE_CACHE_VERSION = "avapardaz-ort-v1.31.1";
+var ORT_WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d];
+var ORT_GZIP_MAGIC = [0x1f, 0x8b];
 var APP_SHELL_CRITICAL_ASSETS = [
   "/",
   "/index.html",
@@ -23,6 +26,49 @@ var APP_SHELL_CRITICAL_ASSETS = [
 
 function isOrtOfflineAssetPath(pathname) {
   return pathname === "/ort" || pathname.indexOf("/ort/") === 0;
+}
+
+function bytesStartWith(bytes, magic) {
+  if (!bytes || bytes.length < magic.length) return false;
+  for (var i = 0; i < magic.length; i++) {
+    if (bytes[i] !== magic[i]) return false;
+  }
+  return true;
+}
+
+/** WASM-F003: only cache verified raw WASM (or non-WASM ORT assets that are OK). */
+async function isSafeOrtResponseToCache(pathname, response) {
+  if (!response || !response.ok || response.status === 206) return false;
+  if (!/\.wasm$/i.test(pathname)) return true;
+  try {
+    var clone = response.clone();
+    var buf = new Uint8Array(await clone.arrayBuffer());
+    if (buf.byteLength === 0) return false;
+    if (bytesStartWith(buf, ORT_GZIP_MAGIC)) return false;
+    if (!bytesStartWith(buf, ORT_WASM_MAGIC)) return false;
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+async function resolveOrtCacheName() {
+  try {
+    var res = await fetch("/release-manifest.json", { cache: "no-store" });
+    if (!res.ok) return ORT_OFFLINE_CACHE_VERSION;
+    var manifest = await res.json();
+    if (manifest && typeof manifest.serviceWorkerCacheVersion === "string" && manifest.serviceWorkerCacheVersion) {
+      return manifest.serviceWorkerCacheVersion;
+    }
+    if (manifest && typeof manifest.buildId === "string" && manifest.buildId) {
+      var ortVer =
+        typeof manifest.ortPackageVersion === "string" && manifest.ortPackageVersion
+          ? manifest.ortPackageVersion
+          : "1.31.1";
+      return "avapardaz-" + manifest.buildId + "-ort-" + ortVer;
+    }
+  } catch (_e) {}
+  return ORT_OFFLINE_CACHE_VERSION;
 }
 
 function shouldBypassShellInterception(url, origin, requestHeaders) {
@@ -125,18 +171,48 @@ function registerOfflineFirstServiceWorkerListeners(scope) {
     if (isOrtOfflineAssetPath(url.pathname)) {
       event.respondWith(
         (async function () {
-          var ortCache = await scope.caches.open(ORT_OFFLINE_CACHE_VERSION);
+          var cacheName = await resolveOrtCacheName();
+          var ortCache = await scope.caches.open(cacheName);
           var cachedOrt = await ortCache.match(request);
           if (cachedOrt) {
-            return enforceCrossOriginIsolationHeaders(cachedOrt);
+            // Re-validate cached WASM before reuse (WASM-F003).
+            if (/\.wasm$/i.test(url.pathname)) {
+              var cachedOk = await isSafeOrtResponseToCache(url.pathname, cachedOrt.clone());
+              if (!cachedOk) {
+                try {
+                  await ortCache.delete(request);
+                } catch (_del) {}
+                cachedOrt = null;
+              }
+            }
+            if (cachedOrt) {
+              return enforceCrossOriginIsolationHeaders(cachedOrt);
+            }
           }
           try {
             var ortNetwork = await fetch(request);
-            if (ortNetwork.ok && ortNetwork.status !== 206) {
+            if (await isSafeOrtResponseToCache(url.pathname, ortNetwork)) {
               try {
                 await ortCache.put(request, ortNetwork.clone());
               } catch (_q) {}
             }
+            // Migrate away from legacy package-version-only ORT caches without broad purge.
+            try {
+              var keys = await scope.caches.keys();
+              for (var ki = 0; ki < keys.length; ki++) {
+                var key = keys[ki];
+                if (
+                  key.indexOf("avapardaz-ort-") === 0 &&
+                  key !== cacheName &&
+                  key.indexOf("avapardaz-") === 0
+                ) {
+                  // Only delete legacy semver-only ORT namespaces, not shell caches.
+                  if (/^avapardaz-ort-v?\d/.test(key)) {
+                    await scope.caches.delete(key);
+                  }
+                }
+              }
+            } catch (_mig) {}
             return enforceCrossOriginIsolationHeaders(ortNetwork);
           } catch (_offlineOrt) {
             return enforceCrossOriginIsolationHeaders(

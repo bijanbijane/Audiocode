@@ -8,14 +8,43 @@ export const ORT_PACKAGE_VERSION = '1.31.1';
 
 export interface OrtAssetPin {
   readonly path: string;
+  /** Trusted raw (post-decompress) SHA-256 when known; empty means presence-only. */
   readonly sha256Hex: string;
+  readonly rawBytes?: number;
+  readonly compressedSha256Hex?: string;
+  readonly compressedBytes?: number;
 }
 
-/** Pins filled at build/dev time; tests inject fixtures. Empty sha means "presence-only" until hashed. */
+/**
+ * Default pin table. WASM-F007: prefer pins from release-manifest.ortRuntimeAssets
+ * via `pinsFromReleaseManifest()` at runtime; empty sha is presence-only fallback.
+ */
 export const ORT_ASSET_PINS: readonly OrtAssetPin[] = [
   { path: '/ort/ort-wasm-simd-threaded.jsep.mjs', sha256Hex: '' },
   { path: '/ort/ort-wasm-simd-threaded.jsep.wasm', sha256Hex: '' },
+  { path: '/ort/ort-wasm-simd-threaded.wasm', sha256Hex: '' },
+  { path: '/ort/ort-wasm-simd.wasm', sha256Hex: '' },
 ];
+
+/** WASM-F007/F010: map additive release-manifest ORT records into verifier pins. */
+export function pinsFromReleaseManifest(manifest: {
+  readonly ortRuntimeAssets?: ReadonlyArray<{
+    readonly logicalPath: string;
+    readonly rawSha256: string;
+    readonly rawBytes?: number;
+    readonly compressedSha256?: string;
+    readonly compressedBytes?: number;
+  }>;
+}): OrtAssetPin[] {
+  const assets = manifest.ortRuntimeAssets ?? [];
+  return assets.map((a) => ({
+    path: a.logicalPath,
+    sha256Hex: (a.rawSha256 || '').toLowerCase(),
+    rawBytes: a.rawBytes,
+    compressedSha256Hex: a.compressedSha256?.toLowerCase(),
+    compressedBytes: a.compressedBytes,
+  }));
+}
 
 export class OrtIntegrityError extends Error {
   readonly code: 'ORT_ASSET_MISSING' | 'ORT_HASH_MISMATCH' | 'ORT_PACKAGE_INCOMPLETE';
@@ -53,13 +82,44 @@ export async function verifyOrtAssetBytes(params: {
   readonly path: string;
   readonly bytes: ArrayBuffer | Uint8Array;
   readonly expectedSha256Hex?: string;
+  readonly expectedRawBytes?: number;
 }): Promise<void> {
   if (!params.bytes || (params.bytes as ArrayBuffer).byteLength === 0) {
     throw new OrtIntegrityError('ORT_ASSET_MISSING', params.path);
   }
+  const view =
+    params.bytes instanceof Uint8Array ? params.bytes : new Uint8Array(params.bytes);
+  // WASM-F002/F007: reject GZIP-labeled-as-WASM before hash compare.
+  if (/\.wasm$/i.test(params.path)) {
+    if (view.byteLength >= 2 && view[0] === 0x1f && view[1] === 0x8b) {
+      throw new OrtIntegrityError(
+        'ORT_HASH_MISMATCH',
+        params.path,
+        'body begins with GZIP magic; expected raw WASM 00 61 73 6d',
+      );
+    }
+    if (view.byteLength < 4 || view[0] !== 0x00 || view[1] !== 0x61 || view[2] !== 0x73 || view[3] !== 0x6d) {
+      throw new OrtIntegrityError(
+        'ORT_HASH_MISMATCH',
+        params.path,
+        'missing WASM magic 00 61 73 6d',
+      );
+    }
+  }
+  if (
+    typeof params.expectedRawBytes === 'number' &&
+    Number.isFinite(params.expectedRawBytes) &&
+    view.byteLength !== params.expectedRawBytes
+  ) {
+    throw new OrtIntegrityError(
+      'ORT_HASH_MISMATCH',
+      params.path,
+      `size ${view.byteLength} != expected ${params.expectedRawBytes}`,
+    );
+  }
   const expected = params.expectedSha256Hex?.trim().toLowerCase();
   if (!expected) return;
-  const actual = (await sha256HexOfBytes(params.bytes)).toLowerCase();
+  const actual = (await sha256HexOfBytes(view)).toLowerCase();
   if (actual !== expected) {
     throw new OrtIntegrityError('ORT_HASH_MISMATCH', params.path, `expected ${expected}, got ${actual}`);
   }
@@ -79,6 +139,7 @@ export async function verifyOrtOfflinePackage(params: {
       path: pin.path,
       bytes,
       expectedSha256Hex: pin.sha256Hex || undefined,
+      expectedRawBytes: pin.rawBytes,
     });
     verified.push(pin.path);
   }

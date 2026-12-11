@@ -879,8 +879,26 @@ export class BrowserOnnxAsrRuntimeAdapter implements LocalAsrRuntimeAdapter {
     } else if (workerCode === 'WORKER_TIMEOUT' || /TIMEOUT|TIMED OUT/i.test(rawMsg)) {
       code = 'INFERENCE_TIMEOUT';
       retryable = true;
-    } else if (workerCode === 'LOCAL_RUNTIME_UNAVAILABLE' || /WASM|onnxruntime/i.test(rawMsg)) {
+    } else if (
+      workerCode === 'WASM_COMPILE_FAILED' ||
+      workerCode === 'WASM_INVALID_MAGIC_BYTES' ||
+      workerCode === 'WASM_DECOMPRESSION_FAILED' ||
+      workerCode === 'WASM_INTEGRITY_FAILED' ||
+      workerCode === 'WASM_FETCH_FAILED' ||
+      workerCode === 'WASM_HTTP_ERROR' ||
+      workerCode === 'WASM_UNEXPECTED_CONTENT_TYPE' ||
+      workerCode === 'WASM_INITIALIZATION_FAILED' ||
+      workerCode === 'WASM_RUNTIME_VERSION_MISMATCH' ||
+      /CompileError|doesn't start with|GZIP magic|Invalid WASM magic/i.test(rawMsg)
+    ) {
+      // WASM-F005: keep runtime-init failures distinct from generic unavailability.
+      code = 'RUNTIME_INITIALIZATION_FAILED';
+    } else if (workerCode === 'STORAGE_UNAVAILABLE' || workerCode === 'STORAGE_QUOTA_EXCEEDED') {
+      code = 'RESOURCE_LIMIT_EXCEEDED';
+    } else if (workerCode === 'BACKEND_UNAVAILABLE' || workerCode === 'LOCAL_RUNTIME_UNAVAILABLE') {
       code = 'RUNTIME_UNAVAILABLE';
+    } else if (/onnxruntime/i.test(rawMsg)) {
+      code = 'RUNTIME_INITIALIZATION_FAILED';
     }
 
     return new AsrRuntimeError({

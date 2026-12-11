@@ -1,15 +1,53 @@
 import { describe, expect, it, vi } from 'vitest';
-import worker, { isKnownAppHtmlPath, type Env } from './index';
+import { gzipSync } from 'node:zlib';
+import worker, {
+  isKnownAppHtmlPath,
+  resetOrtManifestCacheForTests,
+  type Env,
+} from './index';
+import { WASM_MAGIC, isGzipMagic, isRawWasmMagic } from './wasmAssetDelivery';
 
-function makeEnv() {
+function makeMinimalWasm(): Uint8Array {
+  const bytes = new Uint8Array(48);
+  bytes.set(WASM_MAGIC, 0);
+  bytes[4] = 1;
+  return bytes;
+}
+
+function makeEnv(overrides?: {
+  readonly wasmGz?: Uint8Array;
+  readonly htmlOnWasmGz?: boolean;
+}) {
   let assetsFetch: ReturnType<typeof vi.fn>;
   let backendFetch: ReturnType<typeof vi.fn>;
+  const raw = makeMinimalWasm();
+  const wasmGz = overrides?.wasmGz ?? new Uint8Array(gzipSync(Buffer.from(raw)));
   assetsFetch = vi.fn(async (request: Request) => {
     const url = new URL(request.url);
     if (url.pathname === '/index.html' || url.pathname === '/') {
       return new Response('<!doctype html><html lang="fa"><head><title>آواپرداز</title><meta name="robots" content="noindex, nofollow"/></head><body><div id="root"></div></body></html>', {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (url.pathname.endsWith('.wasm.gz')) {
+      if (overrides?.htmlOnWasmGz) {
+        return new Response('<html>spa</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      // Simulate Static Assets returning stored gzip bytes (no Content-Encoding).
+      return new Response(new Blob([Uint8Array.from(wasmGz)]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      });
+    }
+    if (url.pathname === '/release-manifest.json') {
+      return Response.json({
+        buildId: 'test-build',
+        ortPackageVersion: '1.31.1',
+        ortRuntimeAssets: [],
       });
     }
     return new Response('asset', {
@@ -27,6 +65,8 @@ function makeEnv() {
     } as Env,
     assetsFetch,
     backendFetch,
+    raw,
+    wasmGz,
   };
 }
 
@@ -144,5 +184,66 @@ describe('Cloudflare frontend Worker routing', () => {
     }
     expect(assetsFetch).toHaveBeenCalled();
     expect(backendFetch).not.toHaveBeenCalled();
+  });
+
+  it('WASM-F001: /ort/*.wasm returns raw \\0asm without Content-Encoding gzip', async () => {
+    resetOrtManifestCacheForTests();
+    const { env, assetsFetch } = makeEnv();
+    const response = await worker.fetch(
+      new Request('https://staging.example/ort/ort-wasm-simd-threaded.jsep.wasm', {
+        headers: { 'Accept-Encoding': 'gzip, deflate, br' },
+      }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('application/wasm');
+    expect(response.headers.get('Content-Encoding')).toBeNull();
+    expect(response.headers.get('X-Avapardaz-Wasm-Representation')).toBe('raw');
+    const body = new Uint8Array(await response.arrayBuffer());
+    expect(isRawWasmMagic(body)).toBe(true);
+    expect(isGzipMagic(body)).toBe(false);
+    const gzCall = assetsFetch.mock.calls.find((c) =>
+      String(c[0].url).endsWith('.wasm.gz'),
+    );
+    expect(gzCall).toBeTruthy();
+    expect(gzCall![0].headers.get('Accept-Encoding')).toBe('identity');
+  });
+
+  it('WASM-F001: HEAD /ort/*.wasm agrees with GET (no body, raw headers)', async () => {
+    resetOrtManifestCacheForTests();
+    const { env } = makeEnv();
+    const response = await worker.fetch(
+      new Request('https://staging.example/ort/ort-wasm-simd.wasm', { method: 'HEAD' }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('application/wasm');
+    expect(response.headers.get('Content-Encoding')).toBeNull();
+    expect(Number(response.headers.get('Content-Length'))).toBeGreaterThan(0);
+    expect((await response.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  it('WASM-F002: HTML SPA fallback on .wasm.gz is rejected', async () => {
+    resetOrtManifestCacheForTests();
+    const { env } = makeEnv({ htmlOnWasmGz: true });
+    const response = await worker.fetch(
+      new Request('https://staging.example/ort/ort-wasm-simd.wasm'),
+      env,
+    );
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'WASM_UNEXPECTED_CONTENT_TYPE' });
+  });
+
+  it('WASM-RT-007: hashed /assets/ort-wasm*.wasm uses the same raw contract', async () => {
+    resetOrtManifestCacheForTests();
+    const { env } = makeEnv();
+    const response = await worker.fetch(
+      new Request('https://staging.example/assets/ort-wasm-simd-threaded-AbCdEf.wasm'),
+      env,
+    );
+    expect(response.status).toBe(200);
+    const body = new Uint8Array(await response.arrayBuffer());
+    expect(isRawWasmMagic(body)).toBe(true);
+    expect(response.headers.get('Content-Encoding')).toBeNull();
   });
 });
