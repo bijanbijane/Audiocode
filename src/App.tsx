@@ -594,7 +594,6 @@ export default function App() {
     () => interactionModeControllerRef.current.getMode(),
   );
   const wordDeletionServiceRef = useRef<WordDeletionService | null>(null);
-  const wordDeletionBaseTracksRef = useRef<Track[] | null>(null);
   const [wordDeletionDecisions, setWordDeletionDecisions] = useState<
     readonly WordDeletionDecision[]
   >([]);
@@ -1127,9 +1126,6 @@ export default function App() {
       projectId: activeProjectId,
     });
     setWordDeletionMode('NAVIGATION');
-    if (!wordDeletionBaseTracksRef.current) {
-      wordDeletionBaseTracksRef.current = cloneTracks(currentProject.tracks);
-    }
     wordDeletionServiceRef.current = new WordDeletionService({
       projectId: activeProjectId,
       sourceAssetId: primaryAsset.id,
@@ -1370,7 +1366,6 @@ export default function App() {
         setProject(hydratedProject);
         advanceProjectSession();
         setTracks(hydratedTracks);
-        wordDeletionBaseTracksRef.current = cloneTracks(hydratedTracks);
         setTokens(hydratedTokens);
         setRecommendations(hydratedRecs);
         setWordDeletionDecisions(
@@ -1546,7 +1541,6 @@ export default function App() {
       // Keep both live revision cursors aligned before the first autosave/edit/checkpoint.
       activeEditRevisionRef.current = 1;
       projectRevisionRef.current = 1;
-      wordDeletionBaseTracksRef.current = cloneTracks(imported.tracks);
       setTracks(cloneTracks(imported.tracks));
       let nextTokens = cloneTokens(imported.tokens);
 
@@ -1740,7 +1734,6 @@ export default function App() {
     projectRevisionRef.current = 1;
     setProject(sampleProject);
     setTracks(cloneTracks(sampleProject.tracks));
-    wordDeletionBaseTracksRef.current = cloneTracks(sampleProject.tracks);
     setWordDeletionMode(
       interactionModeControllerRef.current.reset({
         projectId: `avapardaz-${Object.keys(sampleProject.assets)[0]?.replace(/[^A-Za-z0-9_-]/g, '_') ?? 'demo-ep42'}`,
@@ -5432,7 +5425,6 @@ export default function App() {
       setWordDeletionSnapshotId(null);
       setWordDeletionSnapshotDigest(null);
       setWordDeletionSnapshot(null);
-      wordDeletionBaseTracksRef.current = cloneTracks(loaded.tracks);
       setCustomMarkers([]);
       setTracks(cloneTracks(loaded.tracks));
       setTokens(cloneTokens(loaded.tokens));
@@ -6528,6 +6520,9 @@ export default function App() {
                   assets: project.assets,
                   pcmSources: project.pcmSources,
                   tokens,
+                  deletedWordTokenIds: wordDeletionDecisions
+                    .filter((decision) => decision.state === 'ACTIVE')
+                    .map((decision) => decision.originalTokenId),
                   recommendations,
                   selectedRecId,
                   playheadSec,

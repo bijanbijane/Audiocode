@@ -40,6 +40,7 @@ import {
   isTrackAudible,
 } from '../utils/waveformCanvasLogic';
 import { shouldUseCompactMobileWaveform } from '../studio/layoutUtils';
+import { buildSoftDeleteWaveformOverlays } from '../engine/word-deletion/SoftDeleteWaveformOverlay';
 
 export interface TimelineMarkerItem {
   id: string;
@@ -52,6 +53,8 @@ interface WaveformCanvasProps {
   assets: Record<string, AudioAsset>;
   pcmSources?: Record<string, Float32Array>;
   tokens?: readonly PersianWordToken[];
+  /** ACTIVE soft-delete token ids — painted as muted overlays on the waveform. */
+  deletedWordTokenIds?: readonly string[];
   recommendations: SmartRecommendation[];
   selectedRecId: string | null;
   playheadSec: number;
@@ -94,6 +97,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   assets,
   pcmSources,
   tokens = [],
+  deletedWordTokenIds = [],
   recommendations,
   selectedRecId,
   playheadSec,
@@ -684,6 +688,24 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     const plotWidth = Math.max(1, width - CANVAS_PAD_X * 2);
     const secToX = (sec: number) => CANVAS_PAD_X + ((sec - viewStartSec) / visibleSec) * plotWidth;
 
+    const softDeleteOverlays = buildSoftDeleteWaveformOverlays({
+      tokens,
+      deletedWordTokenIds,
+    });
+    const softDeleteTokenIdSet = new Set(deletedWordTokenIds);
+    const softDeleteOverlaysByTrack = new Map<
+      string,
+      Array<(typeof softDeleteOverlays)[number]>
+    >();
+    for (const overlay of softDeleteOverlays) {
+      const existing = softDeleteOverlaysByTrack.get(overlay.trackId);
+      if (existing) {
+        existing.push(overlay);
+      } else {
+        softDeleteOverlaysByTrack.set(overlay.trackId, [overlay]);
+      }
+    }
+
     // 3. Pending Smart Suggestion Edit Regions & Active Selection Overlay
     tracks.forEach((track, tIdx) => {
       const top = tracksTopY + tIdx * trackHeight;
@@ -729,11 +751,36 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         }
       }
 
+      // 3a. Soft-delete overlays (text Mark Deleted → muted band; audio EDL unchanged)
+      if (showEditRegions && softDeleteOverlaysByTrack.has(track.id)) {
+        const viewEndSec = viewStartSec + visibleSec;
+        for (const overlay of softDeleteOverlaysByTrack.get(track.id)!) {
+          if (overlay.endSec < viewStartSec || overlay.startSec > viewEndSec) continue;
+          const ox0 = Math.max(CANVAS_PAD_X, secToX(overlay.startSec));
+          const ox1 = Math.min(width - CANVAS_PAD_X, secToX(overlay.endSec));
+          const ow = Math.max(2, ox1 - ox0);
+          ctx.fillStyle = colorWithAlpha(palette.textMuted, 0.28);
+          ctx.fillRect(ox0, top + 6, ow, trackHeight - 12);
+          ctx.strokeStyle = colorWithAlpha(palette.textMuted, 0.7);
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ox0 + 0.5, top + 6.5, ow - 1, trackHeight - 13);
+          ctx.setLineDash([]);
+          if (ow > 42) {
+            ctx.fillStyle = colorWithAlpha(palette.waveText, 0.85);
+            ctx.font = '10px ui-sans-serif, system-ui, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText(isFa ? 'حذف متن' : 'Text Del', ox0 + 4, top + 18);
+          }
+        }
+      }
+
       // 3b. HAMTA Word / Segment Alignment Strip Overlay along bottom edge of track lane
       if (!isCompactMobileWaveform && trackHeight >= 54 && tokens.length > 0) {
         const stripH = 11;
         const stripY = top + trackHeight - stripH - 1;
         const viewEndSec = viewStartSec + visibleSec;
+        const deletedTokenIdSet = softDeleteTokenIdSet;
         for (const tok of tokens) {
           if (tok.trackId !== track.id) continue;
           const wStartSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
@@ -743,6 +790,20 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
           const wx0 = Math.max(CANVAS_PAD_X, secToX(wStartSec));
           const wx1 = Math.min(width - CANVAS_PAD_X, secToX(Math.max(wStartSec, wEndSec)));
           const segW = wx1 - wx0;
+
+          if (deletedTokenIdSet.has(tok.id)) {
+            if (segW >= 1) {
+              ctx.fillStyle = colorWithAlpha(palette.textMuted, 0.55);
+              ctx.fillRect(wx0, stripY, segW, stripH);
+              ctx.strokeStyle = colorWithAlpha(palette.textMuted, 0.9);
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(wx0 + 1, stripY + stripH / 2);
+              ctx.lineTo(wx1 - 1, stripY + stripH / 2);
+              ctx.stroke();
+            }
+            continue;
+          }
 
           const isNeedsRealign = tok.alignmentProvenance === 'USER_EDITED_NEEDS_REALIGNMENT';
           const isError =
@@ -941,6 +1002,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     assets,
     pcmSources,
     tokens,
+    deletedWordTokenIds,
     totalClipsCount,
     recommendations,
     selectedRecId,
@@ -961,6 +1023,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     trackHeight,
     isCompactMobileWaveform,
     persianDigits,
+    isFa,
     themeRevision,
   ]);
 
