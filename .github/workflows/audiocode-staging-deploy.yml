@@ -97,20 +97,17 @@ jobs:
         run: |
           set -euo pipefail
           test -f dist-cloudflare/release-manifest.json
-          node -e '
-            const m=require("./dist-cloudflare/release-manifest.json");
-            for (const k of ["gitSha","gitBranch","gitDirty","lockfileDigest","buildId","builtAtIso","appVersion","toolchain"]) {
-              if (m[k]===undefined || m[k]===null) { console.error("missing", k); process.exit(1); }
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { assertReleaseManifestProvenance } from "./scripts/release-provenance.mjs";
+            const m = JSON.parse(fs.readFileSync("dist-cloudflare/release-manifest.json","utf8"));
+            assertReleaseManifestProvenance(m);
+            const expected = process.env.EXPECTED_SHA;
+            if (m.gitSha !== expected) {
+              console.error("manifest.gitSha mismatch", m.gitSha, expected);
+              process.exit(1);
             }
-            const expected=process.env.EXPECTED_SHA;
-            if (m.gitSha !== expected && !String(m.gitSha).startsWith(String(expected).slice(0,7))) {
-              // Accept full SHA equality; builds embed exact HEAD.
-              if (m.gitSha !== expected) {
-                console.error("manifest.gitSha mismatch", m.gitSha, expected);
-                process.exit(1);
-              }
-            }
-            console.log("provenance_ok", m.gitSha, m.buildId);
+            console.log("provenance_ok", m.gitSha, m.buildId, m.gitBranch);
           '
           ANNOTATION="$(node scripts/wrangler-deploy-annotation.mjs dist-cloudflare/release-manifest.json)"
           echo "deploy_annotation=${ANNOTATION}" >> "$GITHUB_OUTPUT"

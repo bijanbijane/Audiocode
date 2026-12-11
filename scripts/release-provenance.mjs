@@ -92,25 +92,64 @@ export function buildReleaseProvenance(params = {}) {
   };
 }
 
-export function assertReleaseManifestProvenance(manifest) {
+/**
+ * Normalize AUD-14 Vite manifest aliases onto the AC-11-001 field names so
+ * staging deploy annotation and SEO provenance share one contract.
+ */
+export function normalizeReleaseManifestProvenance(manifest) {
   if (!manifest || typeof manifest !== 'object') {
+    return manifest;
+  }
+  const out = { ...manifest };
+  if (out.gitBranch == null && typeof out.gitRef === 'string') {
+    out.gitBranch = out.gitRef;
+  }
+  if (out.gitDirty == null && typeof out.dirtyState === 'boolean') {
+    out.gitDirty = out.dirtyState;
+  }
+  if (out.lockfileDigest == null && typeof out.dependencyLockDigest === 'string') {
+    out.lockfileDigest = out.dependencyLockDigest;
+  }
+  if (out.toolchain == null) {
+    out.toolchain = {
+      node: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      source: 'normalized-from-build-host',
+    };
+  }
+  return out;
+}
+
+export function assertReleaseManifestProvenance(manifest) {
+  const normalized = normalizeReleaseManifestProvenance(manifest);
+  if (!normalized || typeof normalized !== 'object') {
     throw new Error('MANIFEST_MISSING');
   }
   for (const field of REQUIRED_PROVENANCE_FIELDS) {
-    if (!(field in manifest) || manifest[field] === undefined || manifest[field] === null) {
+    if (!(field in normalized) || normalized[field] === undefined || normalized[field] === null) {
       throw new Error(`MANIFEST_MISSING_FIELD:${field}`);
     }
   }
-  if (typeof manifest.gitSha !== 'string' || !/^[0-9a-f]{40}$|^UNKNOWN$/i.test(manifest.gitSha)) {
-    if (typeof manifest.gitSha !== 'string' || manifest.gitSha.length < 7) {
+  if (typeof normalized.gitSha !== 'string' || !/^[0-9a-f]{40}$|^UNKNOWN$/i.test(normalized.gitSha)) {
+    if (typeof normalized.gitSha !== 'string' || normalized.gitSha.length < 7) {
       throw new Error('MANIFEST_INVALID_GIT_SHA');
     }
   }
-  if (typeof manifest.gitDirty !== 'boolean') {
+  if (typeof normalized.gitDirty !== 'boolean') {
     throw new Error('MANIFEST_INVALID_GIT_DIRTY');
   }
-  if (typeof manifest.lockfileDigest !== 'string' || !/^[0-9a-f]{64}$/i.test(manifest.lockfileDigest)) {
+  if (typeof normalized.lockfileDigest !== 'string' || !/^[0-9a-f]{64}$/i.test(normalized.lockfileDigest)) {
     throw new Error('MANIFEST_INVALID_LOCKFILE_DIGEST');
+  }
+  // Mutate caller's object so deploy annotation sees normalized fields.
+  if (manifest && typeof manifest === 'object') {
+    Object.assign(manifest, {
+      gitBranch: normalized.gitBranch,
+      gitDirty: normalized.gitDirty,
+      lockfileDigest: normalized.lockfileDigest,
+      toolchain: normalized.toolchain,
+    });
   }
   return true;
 }
