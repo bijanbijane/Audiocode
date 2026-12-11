@@ -85,6 +85,14 @@ test('buildStudioRouteUrl produces clean canonical URLs for projects, studio, an
   }
 });
 
+test('AC-05-012: unknown path is notFound (not silent Hub)', () => {
+  const parsed = parseStudioRoute({ pathname: '/this-route-does-not-exist', search: '' });
+  assert.equal(parsed.notFound, true);
+  assert.equal(parseStudioRoute({ pathname: '/', search: '' }).notFound, undefined);
+  assert.equal(parseStudioRoute({ pathname: '/projects', search: '' }).notFound, undefined);
+  assert.equal(parseStudioRoute({ pathname: '/studio/p1', search: '' }).notFound, undefined);
+});
+
 test('shouldShowStudioWorkbenchChrome returns true only for studio or non-lab mode', () => {
   assert.equal(shouldShowStudioWorkbenchChrome(false, 'studio'), true);
   assert.equal(shouldShowStudioWorkbenchChrome(true, 'studio'), true);

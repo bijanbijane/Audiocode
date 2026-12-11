@@ -44,13 +44,16 @@ import {
   findTokensInTimeRange,
   resolvePlayheadTranscriptSync,
   resolveSelectionAudioRange,
-  searchTranscriptTokens,
   selectContiguousTokenRange,
   shouldBreakTranscriptParagraph,
   reconcileSelectedTokenIds,
   findTrackAwareTokensInTimeRange,
   type InterWordGap,
 } from '../utils/transcriptSync';
+import {
+  IndexedTranscriptSearch,
+  createSearchDebouncer,
+} from '../utils/indexedTranscriptSearch';
 import type { WaveformSelectionState } from './AuditionTransportBar';
 import { detectContentDirection, detectContentLang } from '../utils/bidi';
 import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters';
@@ -578,6 +581,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       .join(' '),
   );
   const [phoneticQuery, setPhoneticQuery] = useState<string>('');
+  /** Debounced query used for costly search (AC-05-011). */
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>('');
+  const searchDebouncerRef = useRef(createSearchDebouncer(120));
+  const transcriptSearchIndexRef = useRef(new IndexedTranscriptSearch([]));
   const [showMobileSearch, setShowMobileSearch] = useState<boolean>(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
   const [showScriptDiffDrawer, setShowScriptDiffDrawer] = useState<boolean>(false);
@@ -757,19 +764,33 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     return new Set(matched.map((t) => t.id));
   }, [tokens, timelineSelection]);
 
-  // Combined Persian/Arabic/ZWNJ + phonetic search
+  // AC-05-011: rebuild inverted index when token corpus changes.
+  useEffect(() => {
+    transcriptSearchIndexRef.current.rebuild(tokens);
+  }, [tokens]);
+
+  // AC-05-011: debounce search input before expensive work.
+  useEffect(() => {
+    const debouncer = searchDebouncerRef.current;
+    debouncer.schedule(phoneticQuery, setDebouncedSearchQuery);
+    return () => debouncer.cancel();
+  }, [phoneticQuery]);
+
+  // Combined Persian/Arabic/ZWNJ (indexed) + phonetic (windowed when large)
   const normalizedSearchResult = useMemo(
-    () => searchTranscriptTokens(tokens, phoneticQuery),
-    [tokens, phoneticQuery],
+    () => transcriptSearchIndexRef.current.search(debouncedSearchQuery),
+    [tokens, debouncedSearchQuery],
   );
 
-  const phoneticHits = useMemo(
-    () =>
-      phoneticQuery.trim().length > 0 && tokens.length <= 15_000
-        ? searchTranscriptPhonetically(tokens, phoneticQuery)
-        : [],
-    [tokens, phoneticQuery],
-  );
+  const phoneticHits = useMemo(() => {
+    if (!debouncedSearchQuery.trim()) return [];
+    // Cost ceiling: full phonetic only for moderate corpora; else search visible window.
+    const corpus =
+      tokens.length <= 5_000
+        ? tokens
+        : tokens.slice(visibleSliceStart, visibleSliceStart + HIGH_SCALE_PAGE_SIZE);
+    return searchTranscriptPhonetically(corpus, debouncedSearchQuery);
+  }, [tokens, debouncedSearchQuery, visibleSliceStart]);
 
   const searchMatchedIds = useMemo(() => {
     const ordered: string[] = [];
@@ -795,7 +816,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
   useEffect(() => {
     setActiveMatchIdx(0);
-  }, [phoneticQuery]);
+  }, [debouncedSearchQuery]);
 
   const currentSearchMatchId =
     searchMatchedIds.length > 0
