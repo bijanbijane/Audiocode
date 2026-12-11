@@ -317,7 +317,13 @@ export default function App() {
   const [globalSettings, setGlobalSettings] = useState<GlobalSettingsV1>(() => loadGlobalSettings());
   const [inspectorRequestedFocus, setInspectorRequestedFocus] =
     useState<EditorialInspectorFocus | null>(null);
+  const [inspectorFocusNonce, setInspectorFocusNonce] = useState(0);
   const [transcriptFocusNonce, setTranscriptFocusNonce] = useState(0);
+
+  const requestInspectorFocus = useCallback((focus: EditorialInspectorFocus) => {
+    setInspectorRequestedFocus(focus);
+    setInspectorFocusNonce((n) => n + 1);
+  }, []);
 
   // Transport & Adobe Audition Selection state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -6254,8 +6260,9 @@ export default function App() {
       setStudioNextStepPhase('FINAL_CONFIRM');
       setWorkflowStepOverride('review');
       setMobileStudioPane('suggestions');
+      requestInspectorFocus('edl');
       setStatusNotice(
-        `تحلیل محلی رویدادها و EDL کامل شد: ${res.eventResult?.events.length ?? 0} رویداد و ${res.edl.proposals.length} پیشنهاد تدوین. مرحله آخر: تأیید ویرایش نهایی در پنل پیشنهادها.`,
+        `تحلیل موتور سوم کامل شد: ${res.eventResult?.events.length ?? 0} رویداد و ${res.edl.proposals.length} پیشنهاد EDL. مرحله آخر: تأیید و اعمال حذف‌ها در بازبینی EDL.`,
       );
     } else if (!res.ok) {
       setStatusNotice('تحلیل رویدادها و EDL ناموفق بود یا به‌دلیل تغییر جلسه لغو شد.');
@@ -6336,10 +6343,13 @@ export default function App() {
       await handleRunMissionEdlAnalysis();
       return;
     }
-    // FINAL_CONFIRM: no next-step CTA — confirmation lives in suggestions panel.
+    // FINAL_CONFIRM: no next-step CTA — confirmation lives in EDL / Engine III review.
     setWorkflowStepOverride('review');
     setMobileStudioPane('suggestions');
-    setStatusNotice('مرحله آخر تأیید ویرایش نهایی است؛ از پنل پیشنهادها طرح را تأیید و اعمال کنید.');
+    requestInspectorFocus('edl');
+    setStatusNotice(
+      'مرحله آخر تأیید ویرایش نهایی است؛ در بازبینی EDL پیشنهادها را تأیید و «تأیید و اعمال حذف‌ها» را بزنید.',
+    );
   };
 
   const handlePreviewEdlProposal = (proposal: EditProposal, mode: 'before' | 'after') => {
@@ -6624,7 +6634,7 @@ export default function App() {
       setTranscriptFocusNonce((n) => n + 1);
     } else if (step === 'review') {
       setMobileStudioPane('suggestions');
-      setInspectorRequestedFocus('suggestions');
+      requestInspectorFocus('edl');
     } else if (step === 'export') {
       setRenderModalOpen(true);
     }
@@ -6940,6 +6950,7 @@ export default function App() {
                   canUndoEdl: workflowState.edlUndoStack.length > 0,
                   canRedoEdl: workflowState.edlRedoStack.length > 0,
                   requestedFocus: inspectorRequestedFocus,
+                  requestedFocusNonce: inspectorFocusNonce,
                   onSelectSuggestion: (id) => setSelectedRecId(id),
                   onPreviewSuggestion: handlePreviewRecommendation,
                   onPreviewSuggestionWithContext: handlePreviewSuggestionWithContext,
