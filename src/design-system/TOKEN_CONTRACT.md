@@ -22,3 +22,15 @@
 ## Out of scope for R3
 
 Forcing identical layout between full-bleed Web Studio and 440×760 CEP panel.
+
+## Button variants (UX audit §30)
+
+| Class | Use |
+|---|---|
+| `.avp-btn-primary` | Product create / play / export only |
+| `.avp-btn-lab` | Enable lab mode & R&D entry — never primary brand solid |
+| `.avp-btn-runtime` | Engine / runtime identity actions |
+
+## Workspace chrome layer budget
+
+See `CHROME_LAYERS.md` — Studio may stack at most: Header → Stage coach → Runtime identity (collapsed) → Failure banner (conditional) → Pane toolbars → Selection bar → Transport.

@@ -772,7 +772,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
             </div>
           </div>
 
-          {/* Output File Name & Primary Audio Format */}
+          {/* UX-006: filename stays primary; encoding/sample-rate live under Advanced */}
           <div className="space-y-3">
             <div>
               <label
@@ -800,78 +800,19 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 </span>
               </div>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="select-export-format"
-                  className="block text-xs font-semibold text-[var(--avp-text)] mb-1.5"
-                >
-                  {isFa ? 'فرمت فایل صوتی' : 'Audio Encoding'}
-                </label>
-                <select
-                  id="select-export-format"
-                  data-testid="select-export-format"
-                  value={encoding}
-                  disabled={isRunning}
-                  onChange={(e) => {
-                    setEncoding(e.target.value as RenderExportEncoding);
-                    setExportResultDirty(true);
-                  }}
-                  className="avp-select w-full min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs cursor-pointer"
-                >
-                  <option value="pcm16">
-                    {isFa ? 'WAV · 16-bit PCM (استاندارد)' : 'WAV · 16-bit PCM (Standard)'}
-                  </option>
-                  <option value="pcm24">
-                    {isFa ? 'WAV · 24-bit PCM (مسترینگ)' : 'WAV · 24-bit PCM (Mastering)'}
-                  </option>
-                  <option value="float32">
-                    {isFa ? 'WAV · 32-bit Float (داینامیک کامل)' : 'WAV · 32-bit Float (Full Range)'}
-                  </option>
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="select-export-samplerate"
-                  className="block text-xs font-semibold text-[var(--avp-text)] mb-1.5"
-                >
-                  {isFa ? 'نرخ نمونه‌برداری' : 'Sample Rate'}
-                </label>
-                <select
-                  id="select-export-samplerate"
-                  data-testid="select-export-samplerate"
-                  value={targetSampleRate}
-                  disabled={isRunning}
-                  onChange={(e) => {
-                    setTargetSampleRate(Number(e.target.value) as SampleRate);
-                    setExportResultDirty(true);
-                  }}
-                  className="avp-select w-full min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs cursor-pointer"
-                >
-                  <option value={48000}>
-                    {isFa ? '48 kHz · استودیو و پادکست' : '48 kHz · Studio / Podcast'}
-                  </option>
-                  <option value={44100}>
-                    {isFa ? '44.1 kHz · استاندارد پخش' : '44.1 kHz · CD / Broadcast'}
-                  </option>
-                  <option value={32000}>
-                    {isFa ? '32 kHz · گفتار فشرده' : '32 kHz · Compact Speech'}
-                  </option>
-                  <option value={16000}>
-                    {isFa ? '16 kHz · پردازش گفتار' : '16 kHz · Speech ASR'}
-                  </option>
-                </select>
-              </div>
-            </div>
+            <p className="text-[11px] text-[var(--avp-text-secondary)]" data-testid="export-preset-summary">
+              {isFa
+                ? `پیش‌فرض انتخاب‌شده کدگذاری و نرخ نمونه را تنظیم می‌کند. جزئیات فنی در «پیشرفته».`
+                : `The selected preset sets encoding and sample rate. Technical overrides live under Advanced.`}
+            </p>
           </div>
 
-          {/* Progressive Disclosure: Advanced Mastering Settings */}
+          {/* Progressive Disclosure: Advanced encoding + mastering (UX-006) */}
           <div className="rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] overflow-hidden">
             <button
               type="button"
               aria-expanded={showAdvancedMastering}
+              data-testid="btn-export-advanced-toggle"
               onClick={() => setShowAdvancedMastering((v) => !v)}
               className="w-full min-h-[44px] sm:min-h-[40px] px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-[var(--avp-text-secondary)] hover:text-[var(--avp-text)] hover:bg-[var(--avp-hover)] transition-colors cursor-pointer"
             >
@@ -879,15 +820,80 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                 <Sliders className="w-3.5 h-3.5 text-[var(--avp-brand)]" />
                 <span>
                   {isFa
-                    ? `تنظیمات پیشرفته گذار صوتی (Crossfade: ${formatNumberForLocale(crossfadeMs, { persianDigits })}ms)`
-                    : `Advanced Mastering & Splice Crossfade (${crossfadeMs}ms)`}
+                    ? `پیشرفته: کدگذاری، نرخ نمونه و گذار (${formatNumberForLocale(crossfadeMs, { persianDigits })}ms)`
+                    : `Advanced: encoding, sample rate & crossfade (${crossfadeMs}ms)`}
                 </span>
               </span>
               {showAdvancedMastering ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
 
             {showAdvancedMastering && (
-              <div className="p-3.5 pt-2 border-t border-[var(--avp-border-subtle)] grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 pt-2 border-t border-[var(--avp-border-subtle)] space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="select-export-format"
+                      className="block text-xs font-semibold text-[var(--avp-text)] mb-1.5"
+                    >
+                      {isFa ? 'فرمت فایل صوتی' : 'Audio Encoding'}
+                    </label>
+                    <select
+                      id="select-export-format"
+                      data-testid="select-export-format"
+                      value={encoding}
+                      disabled={isRunning}
+                      onChange={(e) => {
+                        setEncoding(e.target.value as RenderExportEncoding);
+                        setExportResultDirty(true);
+                      }}
+                      className="avp-select w-full min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs cursor-pointer"
+                    >
+                      <option value="pcm16">
+                        {isFa ? 'WAV · 16-bit PCM (استاندارد)' : 'WAV · 16-bit PCM (Standard)'}
+                      </option>
+                      <option value="pcm24">
+                        {isFa ? 'WAV · 24-bit PCM (مسترینگ)' : 'WAV · 24-bit PCM (Mastering)'}
+                      </option>
+                      <option value="float32">
+                        {isFa ? 'WAV · 32-bit Float (داینامیک کامل)' : 'WAV · 32-bit Float (Full Range)'}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="select-export-samplerate"
+                      className="block text-xs font-semibold text-[var(--avp-text)] mb-1.5"
+                    >
+                      {isFa ? 'نرخ نمونه‌برداری' : 'Sample Rate'}
+                    </label>
+                    <select
+                      id="select-export-samplerate"
+                      data-testid="select-export-samplerate"
+                      value={targetSampleRate}
+                      disabled={isRunning}
+                      onChange={(e) => {
+                        setTargetSampleRate(Number(e.target.value) as SampleRate);
+                        setExportResultDirty(true);
+                      }}
+                      className="avp-select w-full min-h-[44px] sm:min-h-[36px] sm:h-9 px-3 text-xs cursor-pointer"
+                    >
+                      <option value={48000}>
+                        {isFa ? '48 kHz · استودیو و پادکست' : '48 kHz · Studio / Podcast'}
+                      </option>
+                      <option value={44100}>
+                        {isFa ? '44.1 kHz · استاندارد پخش' : '44.1 kHz · CD / Broadcast'}
+                      </option>
+                      <option value={32000}>
+                        {isFa ? '32 kHz · گفتار فشرده' : '32 kHz · Compact Speech'}
+                      </option>
+                      <option value={16000}>
+                        {isFa ? '16 kHz · پردازش گفتار' : '16 kHz · Speech ASR'}
+                      </option>
+                    </select>
+                  </div>
+                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label
                     htmlFor="select-export-container"
@@ -947,6 +953,7 @@ export const RenderExportModal: React.FC<RenderExportModalProps> = ({
                     <span>{isFa ? 'محافظ پیک صدا (Limiter)' : 'Peak Limiter'}</span>
                   </label>
                 </div>
+              </div>
               </div>
             )}
           </div>

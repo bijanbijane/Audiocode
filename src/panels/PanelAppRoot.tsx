@@ -158,8 +158,8 @@ function AccountPage({
         en: 'Use /projects and /studio for local files. Account sign-in remains optional.',
       },
       'shahab-local': {
-        fa: 'وضعیت موتور شهاب فقط به‌صورت محلی نمایش داده می‌شود؛ مسیر ابری برای محتوای صوت وجود ندارد.',
-        en: 'SHAHAB engine status is local-only; there is no cloud path for audio content.',
+        fa: 'این صفحه مرز حساب/پلتفرم برای شهاب محلی است — نه کنسول استودیو. برای رونویسی و وضعیت موتور به /studio بروید؛ اینجا فقط توضیح می‌دهد که صوت کاربر از مسیر ابری عبور نمی‌کند.',
+        en: 'This is an account/platform boundary page for local SHAHAB — not the Studio engine console. Use /studio for transcription and runtime status; this page only clarifies that user audio does not travel a cloud ASR path.',
       },
       integrations: {
         fa: 'یکپارچه‌سازی سازمانی جدا از System Admin است و تا تأیید membership پایدار در این پنل فقط توضیح داده می‌شود.',

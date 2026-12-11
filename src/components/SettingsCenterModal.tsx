@@ -56,6 +56,7 @@ interface SettingsCenterModalProps {
       | 'graph'
       | 'storage'
       | 'shahab'
+      | 'hamta-benchmark'
       | 'asr-lab'
       | 'security'
       | 'dev-portal'
@@ -1236,23 +1237,40 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                   </p>
                 </div>
 
-                {/* Honest Adobe Audition Capability Matrix */}
+                {/* Honest Adobe Audition Capability Matrix — UX-018: localize or mark EN-only */}
                 <div className="rounded-xl border border-[var(--avp-border)] bg-[var(--avp-bg)] p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-bold">
                       {isFa
                         ? 'ماتریس قابلیت‌های واقعی Adobe Audition'
                         : 'Adobe Audition Host Capability Matrix'}
                     </h4>
-                    <span className="text-[11px] font-mono text-[var(--avp-text-muted)]">
-                      SESX v1.9 + Companion IPC
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {isFa && (
+                        <span
+                          className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border border-[var(--avp-border)] text-[var(--avp-text-muted)]"
+                          data-testid="capability-matrix-en-only-badge"
+                          title="Technical host operation strings remain English"
+                        >
+                          EN-only
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono text-[var(--avp-text-muted)]">
+                        SESX v1.9 + Companion IPC
+                      </span>
+                    </div>
                   </div>
+                  {isFa && (
+                    <p className="text-[11px] text-[var(--avp-text-secondary)] leading-relaxed">
+                      نام عملیات میزبان و سازوکار یکپارچه‌سازی به‌صورت فنی انگلیسی باقی مانده‌اند؛ وضعیت تأیید به فارسی نمایش داده می‌شود.
+                    </p>
+                  )}
                   <div className="space-y-2">
                     {auditionCapabilities.map((cap) => (
                       <div
                         key={cap.feature_id}
                         className="rounded-lg border border-[var(--avp-border)] bg-[var(--avp-surface)] p-2.5 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        lang="en"
                       >
                         <div>
                           <div className="font-semibold text-[var(--avp-text)]">
@@ -1263,6 +1281,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           </div>
                         </div>
                         <span
+                          lang={isFa ? 'fa' : 'en'}
                           className={`px-2 py-0.5 rounded font-mono text-[11px] shrink-0 ${
                             cap.verification_state === 'VERIFIED_CONTRACT_AND_SCHEMA'
                               ? 'bg-[var(--avp-ready-bg)] text-[var(--avp-ready-text)]'
@@ -1335,6 +1354,10 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                           {(
                             [
                               { id: 'shahab' as const, label: isFa ? 'شهاب LAB' : 'SHAHAB LAB' },
+                              {
+                                id: 'hamta-benchmark' as const,
+                                label: isFa ? 'بنچمارک همتا' : 'HAMTA Benchmark',
+                              },
                               { id: 'asr-lab' as const, label: isFa ? 'آزمایشگاه ASR' : 'ASR Lab' },
                               { id: 'dev-portal' as const, label: isFa ? 'پورتال توسعه‌دهنده' : 'Developer Portal' },
                             ]
@@ -1357,7 +1380,7 @@ export const SettingsCenterModal: React.FC<SettingsCenterModalProps> = ({
                         <a
                           href={buildLabModeHref()}
                           data-testid="btn-enable-labs-from-settings"
-                          className="avp-btn avp-btn-primary inline-flex min-h-[44px] sm:min-h-[34px]"
+                          className="avp-btn avp-btn-lab inline-flex min-h-[44px] sm:min-h-[34px]"
                           onClick={() => onClose()}
                         >
                           {isFa ? 'فعال‌سازی حالت آزمایشگاه' : 'Enable Lab Mode'}

@@ -42,6 +42,11 @@ import {
   studioWorkflowStepLabel,
 } from './studio/useStudioWorkflowStage';
 import { evaluateProjectOpenPreconditions } from './studio/projectOpenPreconditions';
+import {
+  describeEnginePhaseChip,
+  enginePhasesForWorkflowStage,
+} from './studio/enginePhaseUnderStage';
+import { RuntimeIdentityChrome } from './studio/components/RuntimeIdentityChrome';
 import { ProjectsHubView } from './components/ProjectsHubView';
 import {
   applyAccessibilityAttributesToDocument,
@@ -6299,7 +6304,7 @@ export default function App() {
       setTranscriptFocusNonce((n) => n + 1);
     } else if (step === 'review') {
       setMobileStudioPane('suggestions');
-      setInspectorRequestedFocus('unified');
+      setInspectorRequestedFocus('suggestions');
     } else if (step === 'export') {
       setRenderModalOpen(true);
     }
@@ -6310,6 +6315,7 @@ export default function App() {
       | 'graph'
       | 'storage'
       | 'shahab'
+      | 'hamta-benchmark'
       | 'asr-lab'
       | 'security'
       | 'dev-portal'
@@ -6325,7 +6331,12 @@ export default function App() {
       setLifecycleModalOpen(true);
     } else if (!isLabMode) {
       return;
-    } else if (target === 'graph' || target === 'storage' || target === 'shahab') {
+    } else if (
+      target === 'graph' ||
+      target === 'storage' ||
+      target === 'shahab' ||
+      target === 'hamta-benchmark'
+    ) {
       setAppView('studio');
       setActiveTab(target);
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: target });
@@ -6501,22 +6512,64 @@ export default function App() {
             />
           )}
 
-          {/* R2 stage coaching — one job per stage, local-processing honest copy */}
+          {/* R2 + UX-001: stage coach primary; engine phases nested under Transcribe/Review */}
           {showStudioChrome && !activeFailure && (
             <div
               role="status"
               data-testid="studio-workflow-stage-coach"
               data-workflow-step={activeWorkflowStep}
-              className="border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 px-4 py-2 text-xs text-[var(--avp-text-secondary)]"
+              className="border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 px-4 py-2 text-xs text-[var(--avp-text-secondary)] space-y-1.5"
             >
-              <span className="font-semibold text-[var(--avp-text)]">
-                {studioWorkflowStepLabel(activeWorkflowStep, isFa)}
-              </span>
-              <span className="mx-2 text-[var(--avp-text-subtle)]" aria-hidden="true">
-                ·
-              </span>
-              <span>{activeWorkflowStepDescription}</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-semibold text-[var(--avp-text)]">
+                  {studioWorkflowStepLabel(activeWorkflowStep, isFa)}
+                </span>
+                <span className="text-[var(--avp-text-subtle)]" aria-hidden="true">
+                  ·
+                </span>
+                <span className="min-w-0">{activeWorkflowStepDescription}</span>
+              </div>
+              {enginePhasesForWorkflowStage(activeWorkflowStep).length > 0 && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="studio-engine-phase-substeps"
+                  aria-label={isFa ? 'زیرمراحل موتور در این مرحله' : 'Engine sub-steps for this stage'}
+                >
+                  {enginePhasesForWorkflowStage(activeWorkflowStep).map((phase) => {
+                    const active = phase === studioNextStepPhase;
+                    return (
+                      <span
+                        key={phase}
+                        data-engine-phase={phase}
+                        data-active={active ? 'true' : 'false'}
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] ${
+                          active
+                            ? 'border-[var(--avp-brand)] bg-[var(--avp-brand-soft)] text-[var(--avp-accent-text)] font-semibold'
+                            : 'border-[var(--avp-border)] text-[var(--avp-text-muted)]'
+                        }`}
+                      >
+                        {describeEnginePhaseChip(phase, isFa)}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+          )}
+
+          {/* UX-002/003 + UX-012: mount runtime identity; collapsed by default to limit chrome */}
+          {showStudioChrome && activeTab === 'studio' && (
+            <RuntimeIdentityChrome
+              isFa={isFa}
+              locale={currentLocale}
+              shahabRuntimeStatus={shahabRuntimeStatus}
+              shahabBrowserPrep={shahabBrowserPrep}
+              isTranscribingAsr={isTranscribingAsr}
+              shahabStatusCheckedOnce={shahabStatusCheckedOnce}
+              isRefreshingShahabStatus={isRefreshingShahabStatus}
+              shahabStatusLastCheckedMs={shahabStatusLastCheckedMs}
+              onRefreshShahab={() => void refreshShahabRuntimeStatus(true)}
+            />
           )}
 
           {/* 3. Main Edge-to-Edge Split-Pane Studio Workspace or Dedicated Lab View */}

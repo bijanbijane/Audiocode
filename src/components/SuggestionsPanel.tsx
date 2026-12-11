@@ -464,13 +464,14 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
                 aria-selected={active}
                 tabIndex={active ? 0 : -1}
                 onClick={() => setCategoryFilter(cat)}
-                className={`min-h-[44px] sm:min-h-[32px] sm:h-[32px] px-1 text-[11px] font-medium transition-colors flex items-center justify-center gap-1 border-b-2 -mb-px cursor-pointer whitespace-nowrap ${
+                title={label}
+                className={`min-h-[44px] sm:min-h-[32px] sm:h-[32px] px-0.5 sm:px-1 text-[10px] sm:text-[11px] font-medium transition-colors flex items-center justify-center gap-0.5 sm:gap-1 border-b-2 -mb-px cursor-pointer ${
                   active
                     ? 'border-[var(--avp-accent)] text-[var(--avp-accent-text)] font-semibold'
                     : 'border-transparent text-[var(--avp-text-muted)] hover:text-[var(--avp-text)]'
                 }`}
               >
-                <span>{label}</span>
+                <span className="whitespace-normal text-center leading-tight">{label}</span>
                 <span
                   className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-[var(--avp-radius-sm)] font-mono text-[11px] leading-none ${
                     active
@@ -730,7 +731,11 @@ export const SuggestionsPanel: React.FC<SuggestionsPanelProps> = ({
                         </span>
                       </button>
                     )}
-                    <span className="font-bold text-[11px] text-[var(--avp-text)] truncate">
+                    <span
+                      className="font-bold text-[11px] text-[var(--avp-text)] whitespace-nowrap shrink-0"
+                      title={CATEGORY_LABELS[item.category][locale]}
+                      data-testid={`suggestion-category-badge-${item.category}`}
+                    >
                       {CATEGORY_LABELS[item.category][locale]}
                     </span>
                     <span className="text-[var(--avp-text-faint)]" aria-hidden="true">

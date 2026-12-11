@@ -54,12 +54,33 @@ function renderHub(overrides: Partial<React.ComponentProps<typeof ProjectsHubVie
 }
 
 test('AC-04-006: projects search keeps stable accessible name before/after typed value', () => {
-  const empty = renderHub();
-  assert.match(empty, /aria-label="جستجوی پروژه‌ها"/);
-  assert.match(empty, /htmlFor="projects-hub-search"|id="projects-hub-search"/);
+  // Search UI is intentionally gated to libraries with ≥8 projects (R2 density).
+  const many = Array.from({ length: 8 }, (_, i) => ({
+    id: `p${i + 1}`,
+    schemaVersion: 1 as const,
+    name: `پروژه ${i + 1}`,
+    sourceFileName: `a${i}.wav`,
+    sourceFileType: 'audio/wav',
+    sourceFileSizeBytes: 1024,
+    audioBlobId: `blob-${i}`,
+    durationSec: 12,
+    sampleRate: 48000,
+    trackCount: 1,
+    wordCount: 10,
+    pendingSuggestionCount: 0,
+    status: 'editing' as const,
+    storageState: 'memory-fallback' as const,
+    createdAtMs: Date.now(),
+    updatedAtMs: Date.now(),
+    lastOpenedAtMs: Date.now(),
+    waveformPreviewPeaks: null,
+  }));
+  const html = renderHub({ projects: many });
+  assert.match(html, /aria-label="جستجوی پروژه‌ها"/);
+  assert.match(html, /htmlFor="projects-hub-search"|id="projects-hub-search"/);
   // SSR cannot type, but accessible name is not the placeholder:
   assert.doesNotMatch(
-    empty.match(/id="projects-hub-search"[\s\S]*?>/)?.[0] ?? '',
+    html.match(/id="projects-hub-search"[\s\S]*?>/)?.[0] ?? '',
     /aria-label="جستجو در نام پروژه یا فایل/,
   );
 });

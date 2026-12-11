@@ -215,6 +215,8 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
     }
   };
 
+  const [showAdvancedDsp, setShowAdvancedDsp] = useState(false);
+
   return (
     <div
       data-testid="unified-selection-action-bar"
@@ -384,46 +386,60 @@ export const UnifiedSelectionActionBar: React.FC<UnifiedSelectionActionBarProps>
 
           <button
             type="button"
-            data-testid="btn-roomtone-cut-words"
-            onClick={handleRoomTone}
-            className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
+            data-testid="btn-toggle-selection-advanced"
+            aria-expanded={showAdvancedDsp}
+            onClick={() => setShowAdvancedDsp((v) => !v)}
+            className="avp-btn avp-btn-sm avp-btn-ghost min-h-[44px] sm:min-h-[28px]"
           >
-            <VolumeX className="w-3 h-3" aria-hidden="true" />
-            <span>{isFa ? 'سکوت درجا (Room Tone)' : 'In-Place Room Tone'}</span>
+            <span>{isFa ? (showAdvancedDsp ? 'بستن پیشرفته' : 'ابزار پیشرفته') : showAdvancedDsp ? 'Hide advanced' : 'Advanced'}</span>
           </button>
 
-          {barModel.kind === 'words' && onRedactSelectedWords && (
-            <button
-              type="button"
-              data-testid="btn-redact-bleep-words"
-              onClick={() => {
-                if (onRedactSelectedWords(selectedTokenIds, 'BROADCAST_BLEEP_1KHZ') !== false) {
-                  onClearSelection();
-                }
-              }}
-              title={isFa ? 'بوق سانسور ۱ کیلوهرتز' : '1kHz Bleep Redaction'}
-              className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
-            >
-              <ShieldAlert className="w-3 h-3 text-[var(--avp-warning)]" aria-hidden="true" />
-              <span>{isFa ? 'بوق 1kHz' : '1kHz Bleep'}</span>
-            </button>
-          )}
+          {showAdvancedDsp && (
+            <>
+              <button
+                type="button"
+                data-testid="btn-roomtone-cut-words"
+                onClick={handleRoomTone}
+                className="avp-btn avp-btn-sm avp-btn-tonal min-h-[44px] sm:min-h-[28px]"
+              >
+                <VolumeX className="w-3 h-3" aria-hidden="true" />
+                <span>{isFa ? 'سکوت درجا (Room Tone)' : 'In-Place Room Tone'}</span>
+              </button>
 
-          {barModel.kind === 'words' && onWsolaTimeStretchSelectedWords && (
-            <button
-              type="button"
-              data-testid="btn-wsola-fast-words"
-              onClick={() => {
-                if (onWsolaTimeStretchSelectedWords(selectedTokenIds, 1.2) !== false) {
-                  onClearSelection();
-                }
-              }}
-              title={isFa ? 'تند کردن گفتار انتخابی (WSOLA 1.2x)' : 'Speed up selection (WSOLA 1.2x)'}
-              className="hidden xl:inline-flex avp-btn avp-btn-sm avp-btn-outline min-h-[28px]"
-            >
-              <Gauge className="w-3 h-3" aria-hidden="true" />
-              <bdi dir="ltr" className="avp-bidi-num">1.2x</bdi>
-            </button>
+              {barModel.kind === 'words' && onRedactSelectedWords && (
+                <button
+                  type="button"
+                  data-testid="btn-redact-bleep-words"
+                  onClick={() => {
+                    if (onRedactSelectedWords(selectedTokenIds, 'BROADCAST_BLEEP_1KHZ') !== false) {
+                      onClearSelection();
+                    }
+                  }}
+                  title={isFa ? 'بوق سانسور ۱ کیلوهرتز' : '1kHz Bleep Redaction'}
+                  className="avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
+                >
+                  <ShieldAlert className="w-3 h-3 text-[var(--avp-warning)]" aria-hidden="true" />
+                  <span>{isFa ? 'بوق 1kHz' : '1kHz Bleep'}</span>
+                </button>
+              )}
+
+              {barModel.kind === 'words' && onWsolaTimeStretchSelectedWords && (
+                <button
+                  type="button"
+                  data-testid="btn-wsola-fast-words"
+                  onClick={() => {
+                    if (onWsolaTimeStretchSelectedWords(selectedTokenIds, 1.2) !== false) {
+                      onClearSelection();
+                    }
+                  }}
+                  title={isFa ? 'تند کردن گفتار انتخابی (WSOLA 1.2x)' : 'Speed up selection (WSOLA 1.2x)'}
+                  className="inline-flex avp-btn avp-btn-sm avp-btn-outline min-h-[44px] sm:min-h-[28px]"
+                >
+                  <Gauge className="w-3 h-3" aria-hidden="true" />
+                  <bdi dir="ltr" className="avp-bidi-num">1.2x</bdi>
+                </button>
+              )}
+            </>
           )}
 
           <button
