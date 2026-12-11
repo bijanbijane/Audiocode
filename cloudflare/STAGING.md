@@ -6,19 +6,19 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
-## Latest verified live Staging state — 2026-12-11T20:21Z (merge-all + Engine III beb02e9)
+## Latest verified live Staging state — 2026-12-11T20:30Z (analytics A1 + remaining branch ancestry)
 
-**Generated:** 2026-12-11T20:22Z  
-**Git SHA (deployed):** `1a5d3aedd5d1dbe6634c6a029f5234a185b2116b` (`main` tip; includes Engine III `beb02e9`)  
-**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48867558699  
-**Release manifest `gitSha`:** `1a5d3aedd5d1dbe6634c6a029f5234a185b2116b`  
-**Build ID:** `avp-20261211T202009Z-web`  
+**Generated:** 2026-12-11T20:31Z  
+**Git SHA (deployed):** `44d2369353860686b3679730f07215cfb53a6559` (`main` tip)  
+**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48869193607  
+**Release manifest `gitSha`:** `44d2369353860686b3679730f07215cfb53a6559`  
+**Build ID:** `avp-20261211T202927Z-web`  
 **Freshness:** `EXACT_MAIN_MATCH` (`node scripts/check-staging-freshness.mjs`)
 
 | Worker | Version ID | URL |
 |---|---|---|
-| `audiocode-frontend-staging` | `d15fb081-c737-4501-863d-95ca9b53fb2c` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
-| `audiocode-backend-staging` | `ad2f20f1-e5e0-40fe-a4f0-9f0c362bfaea` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
+| `audiocode-frontend-staging` | `c5ac6a12-4216-4fd9-b4dd-f2c63993f9ba` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
+| `audiocode-backend-staging` | `9c640d8b-f231-40b0-81ce-9d2a57df7dc0` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
 
 ### Smoke matrix (live)
 
@@ -26,19 +26,21 @@ dated snapshots below are historical unless explicitly superseded.
 |---|---|
 | Frontend `/healthz` | HEALTHY |
 | Backend `/healthz` | HEALTHY + `database: connected` |
-| `release-manifest.json` `gitSha` | matches `main` tip `1a5d3ae` |
-| Workflow smoke FE→BE binding | PASS (`/platform-api/api/v1/auth/me` → 401) |
-| Merged feature set | Shahab storage resilience + capability copy; Engine III through `beb02e9`; HAMTA browser-stub E2E harden |
+| `release-manifest.json` `gitSha` | matches `main` tip `44d2369` |
+| FE→BE `/platform-api/api/v1/auth/me` | 401 |
+| `POST /api/v1/analytics/events` (FE proxy + BE) | 202 accepted |
+| `GET /api/v1/admin/analytics/traffic` (no bearer) | 401 `MISSING_BEARER_TOKEN` |
+| D1 migrations | additive `0007_admin_rbac_users_role` + `0008_analytics_core` applied via Staging workflow |
 
 **Production:** not deployed. See `PRODUCTION-READINESS/AUDIT/FINAL-PRODUCTION-READINESS-REPORT.md`.
 
+### Prior tip note — 2026-12-11T20:21Z (Engine III `1a5d3ae` / docs `026b128`)
+
+- Feature tip `1a5d3ae` (workflow `48867558699`) and docs tip `026b128` (workflow `48867978638`) superseded by `44d2369`.
+
 ### Prior tip note — 2026-12-11T20:19Z (code tip `2f2f3d3`)
 
-- Tip `2f2f3d3` (workflow `48867221917`, BE `e5e5a21d-8f3a-49cd-a135-801018f8aee4`, FE `00c9a5c3-ebb0-48b0-a822-f065cfe23899`) shipped Engine III through `3b78e2f` before `beb02e9` landed; superseded by `1a5d3ae`.
-
-### Prior tip note — 2026-12-11T19:17Z (HAMTA stubs / docs `90ba43a`)
-
-- Tip `90ba43aeb3f2960b8138a11d906938ef59de4cb7` (workflow `48856397673`) and earlier `3077114` stubs notes superseded.
+- Tip `2f2f3d3` (workflow `48867221917`) superseded.
 
 ## Remediation branch note — 2026-12-11 (audit roadmap)
 
