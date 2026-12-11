@@ -41,6 +41,15 @@ export interface WordDeletionDecision {
   readonly quality: WordDeletionQualityAssessment;
 }
 
+/**
+ * Soft-delete segment kinds for Engine03 / playback / export:
+ * - retained: audible source audio mapped 1:1 onto the effective timeline
+ * - silence: Mark Deleted — occupies effective time as silence (not ripple-removed)
+ *
+ * Ripple shortening remains an explicit audio Cut path, not soft-delete.
+ */
+export type WordDeletionSegmentKind = 'retained' | 'silence';
+
 export interface WordDeletionTimelineSegment {
   readonly segmentId: string;
   readonly trackId: string;
@@ -48,7 +57,9 @@ export interface WordDeletionTimelineSegment {
   readonly sourceEndFlicks: number;
   readonly effectiveStartFlicks: number;
   readonly effectiveEndFlicks: number;
+  /** @deprecated Prefer `kind`. true iff kind === 'retained'. */
   readonly retained: boolean;
+  readonly kind: WordDeletionSegmentKind;
   readonly deletedDecisionId: string | null;
   readonly originalTokenIds: readonly string[];
 }

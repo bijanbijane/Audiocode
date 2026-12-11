@@ -122,6 +122,7 @@ export function buildWordDeletionProjection(params: {
           effectiveStartFlicks: effectiveCursor,
           effectiveEndFlicks: effectiveCursor + length,
           retained: true,
+          kind: 'retained',
           deletedDecisionId: null,
           originalTokenIds: [],
         });
@@ -130,17 +131,21 @@ export function buildWordDeletionProjection(params: {
 
       const deletion = activeByToken.get(token.id);
       if (deletion) {
+        // Soft-delete = silence: keep effective duration so playhead/transcript stay on source time.
+        const length = token.range.endFlicks - token.range.startFlicks;
         segments.push({
-          segmentId: `${trackId}:deleted:${token.range.startFlicks}:${token.range.endFlicks}:${token.id}`,
+          segmentId: `${trackId}:silence:${token.range.startFlicks}:${token.range.endFlicks}:${token.id}`,
           trackId,
           sourceStartFlicks: token.range.startFlicks,
           sourceEndFlicks: token.range.endFlicks,
           effectiveStartFlicks: effectiveCursor,
-          effectiveEndFlicks: effectiveCursor,
+          effectiveEndFlicks: effectiveCursor + length,
           retained: false,
+          kind: 'silence',
           deletedDecisionId: deletion.decisionId,
           originalTokenIds: [token.id],
         });
+        effectiveCursor += length;
         deletedTokenIds.push(token.id);
       } else {
         const length = token.range.endFlicks - token.range.startFlicks;
@@ -152,6 +157,7 @@ export function buildWordDeletionProjection(params: {
           effectiveStartFlicks: effectiveCursor,
           effectiveEndFlicks: effectiveCursor + length,
           retained: true,
+          kind: 'retained',
           deletedDecisionId: null,
           originalTokenIds: [token.id],
         });

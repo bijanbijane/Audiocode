@@ -87,6 +87,10 @@ import {
   applySoftDeleteSilenceToPcm,
   buildSoftDeletePlaybackTracks,
 } from './engine/word-deletion/SoftDeletePlaybackTracks';
+import {
+  applySoftDeleteEngine03SilenceToPcm,
+  buildSoftDeleteEngine03RenderPlan,
+} from './engine/word-deletion/SoftDeleteRenderSegments';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -5919,11 +5923,23 @@ export default function App() {
     const ctrl = workflowRef.current!;
     const sampleRate = (project.sampleRate as SampleRate) || 48000;
     // Ephemeral silenced copy for soft-delete; source PCM / IndexedDB blob stay immutable.
-    const renderPcm = applySoftDeleteSilenceToPcm({
-      pcm,
-      sampleRate,
-      decisions: wordDeletionDecisions,
-    });
+    // Prefer Engine03 retain/silence plan from the validated projection when a snapshot exists.
+    let renderPcm: Float32Array;
+    if (wordDeletionSnapshot) {
+      const softDeletePlan = buildSoftDeleteEngine03RenderPlan({
+        projection: wordDeletionSnapshot.effectiveProjection,
+        trackId: primaryTrack.id,
+        sampleRate,
+        totalSourceSamples: pcm.length,
+      });
+      renderPcm = applySoftDeleteEngine03SilenceToPcm({ pcm, plan: softDeletePlan });
+    } else {
+      renderPcm = applySoftDeleteSilenceToPcm({
+        pcm,
+        sampleRate,
+        decisions: wordDeletionDecisions,
+      });
+    }
 
     if (!ctrl.getState().edlSnapshot) {
       await ctrl.analyzeSpeechEventsAndBuildEdl({
@@ -5940,7 +5956,7 @@ export default function App() {
         sourceAudioId: primaryAssetId,
         sourceAudioHash: primaryAsset.contentHash,
         sampleRate,
-        channels: [renderPcm],
+        channels: [pcm],
       });
       const contract = buildCanonicalRenderContract({
         projectId: activeProjectId,
