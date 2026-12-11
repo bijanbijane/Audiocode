@@ -13,13 +13,15 @@ export type AdminAuditEventInput = {
   safeMetadata?: Record<string, unknown>;
 };
 
+export type BoundD1Statement = {
+  run(): Promise<{ success: boolean; meta?: { changes?: number }; results?: unknown[] }>;
+  first?<T = unknown>(): Promise<T | null>;
+  all?<T = unknown>(): Promise<{ results: T[] }>;
+};
+
 export type PreparedAuditInsert = {
   readonly eventId: string;
-  readonly statement: {
-    bind(...values: unknown[]): {
-      run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
-    };
-  };
+  readonly statement: BoundD1Statement;
   readonly integrityHash: string;
   readonly integrityPrev: string | null;
 };
@@ -117,27 +119,24 @@ export async function prepareAdminAuditInsert(
   return { eventId, statement, integrityHash, integrityPrev };
 }
 
-export function prepareAuditHeadUpdate(
-  db: D1Like,
-  audit: PreparedAuditInsert,
-): {
-  bind(...values: unknown[]): {
-    run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
-  };
-} {
+export function prepareAuditHeadUpdate(db: D1Like, audit: PreparedAuditInsert): BoundD1Statement {
   // Conditional update prevents concurrent forks: only advance if tip still matches.
   if (audit.integrityPrev === null) {
-    return db.prepare(
+    return db
+      .prepare(
+        `UPDATE admin_audit_head
+         SET last_event_id = ?, last_integrity_hash = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE singleton = 1 AND last_integrity_hash IS NULL`,
+      )
+      .bind(audit.eventId, audit.integrityHash);
+  }
+  return db
+    .prepare(
       `UPDATE admin_audit_head
        SET last_event_id = ?, last_integrity_hash = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE singleton = 1 AND last_integrity_hash IS NULL`,
-    ).bind(audit.eventId, audit.integrityHash);
-  }
-  return db.prepare(
-    `UPDATE admin_audit_head
-     SET last_event_id = ?, last_integrity_hash = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE singleton = 1 AND last_integrity_hash = ?`,
-  ).bind(audit.eventId, audit.integrityHash, audit.integrityPrev);
+       WHERE singleton = 1 AND last_integrity_hash = ?`,
+    )
+    .bind(audit.eventId, audit.integrityHash, audit.integrityPrev);
 }
 
 export async function appendAdminAudit(
@@ -201,10 +200,10 @@ export async function verifyAdminAuditChain(
     integrity_hash: string;
   }> = [];
   if (typeof bound.all === 'function') {
-    rows = (await bound.all()).results;
+    rows = (await bound.all<typeof rows[number]>()).results;
   } else {
     const ran = await bound.run();
-    rows = (ran.results as typeof rows | undefined) ?? [];
+    rows = ((ran.results as typeof rows | undefined) ?? []) as typeof rows;
   }
 
   let prev: string | null = null;

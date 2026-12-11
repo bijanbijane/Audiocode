@@ -146,9 +146,13 @@ async function requireAdmin(
   return admin;
 }
 
+type RunnableStatement = {
+  run(): Promise<{ success: boolean; meta?: { changes?: number }; results?: unknown[] }>;
+};
+
 async function runMutationWithAudit(
   env: PanelsEnv,
-  domainStatements: unknown[],
+  domainStatements: RunnableStatement[],
   auditEvent: Parameters<typeof appendAdminAudit>[1],
 ): Promise<{ eventId: string } | { error: 'AUDIT_WRITE_FAILED' | 'MUTATION_FAILED' }> {
   const prepared = await prepareAdminAuditInsert(env.DB, auditEvent);
@@ -165,8 +169,7 @@ async function runMutationWithAudit(
       return { eventId: prepared.eventId };
     }
     for (const statement of domainStatements) {
-      const bound = statement as { run(): Promise<{ success: boolean; meta?: { changes?: number } }> };
-      const result = await bound.run();
+      const result = await statement.run();
       if (!result.success) return { error: 'MUTATION_FAILED' };
     }
     const insertResult = await prepared.statement.run();
@@ -1047,7 +1050,7 @@ async function handleAdmin(
       if (!stepped) return errorEnvelope('MFA_STEP_UP_REQUIRED', 403, requestId);
     }
 
-    const statements: unknown[] = [];
+    const statements: RunnableStatement[] = [];
     if (grant.action === 'GRANT') {
       const membershipId = `sam_${crypto.randomUUID()}`;
       statements.push(
