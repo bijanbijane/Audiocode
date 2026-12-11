@@ -25,6 +25,24 @@ export const COMPANION_ENDPOINT_STORAGE_KEY = 'avapardaz.companion.endpoint.v1';
 
 export type CompanionEndpointKind = 'SAME_ORIGIN_PROXY' | 'LOOPBACK_DAEMON';
 
+/**
+ * Host classes for Companion discovery (AUDIT-001).
+ * PUBLIC_CLOUD_WEB = Cloudflare Workers / public staging where same-origin Companion
+ * routes and loopback CSP are unavailable. ASR must use Browser local ONNX/WASM.
+ */
+export type CompanionHostCapabilityClass =
+  | 'LOCAL_DEV_OR_DESKTOP'
+  | 'PUBLIC_CLOUD_WEB'
+  | 'UNKNOWN';
+
+export interface CompanionHostCapability {
+  readonly hostClass: CompanionHostCapabilityClass;
+  readonly sameOriginCompanionSupported: boolean;
+  readonly loopbackCompanionSupported: boolean;
+  readonly summaryFa: string;
+  readonly summaryEn: string;
+}
+
 export interface CompanionEndpointValidationResult {
   readonly valid: boolean;
   readonly normalizedEndpoint: string;
@@ -34,7 +52,8 @@ export interface CompanionEndpointValidationResult {
     | 'EMPTY_ENDPOINT'
     | 'INVALID_URL_SYNTAX'
     | 'UNSUPPORTED_PROTOCOL'
-    | 'REMOTE_HOST_BLOCKED';
+    | 'REMOTE_HOST_BLOCKED'
+    | 'HOST_CAPABILITY_UNSUPPORTED';
   readonly errorMessageFa: string | null;
   readonly errorMessageEn: string | null;
 }
@@ -71,8 +90,107 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
+/** Hostnames / suffixes that serve the SPA without a local Companion route. */
+const PUBLIC_CLOUD_WEB_HOST_SUFFIXES = [
+  '.workers.dev',
+  '.pages.dev',
+  '.cloudflareworkers.com',
+] as const;
+
 function stripTrailingSlashes(value: string): string {
   return value.replace(/\/+$/, '');
+}
+
+export interface LocationLike {
+  readonly hostname?: string;
+  readonly protocol?: string;
+  readonly href?: string;
+}
+
+/**
+ * Detect whether the current browser host can reach a Local Companion.
+ * Public Cloudflare Staging/Production web hosts do not expose `/api/v2/companion`
+ * and block loopback via CSP — do not probe them as if Companion were available.
+ */
+export function detectCompanionHostCapability(
+  locationLike?: LocationLike | null,
+): CompanionHostCapability {
+  const loc =
+    locationLike ??
+    (typeof window !== 'undefined' && window.location
+      ? {
+          hostname: window.location.hostname,
+          protocol: window.location.protocol,
+          href: window.location.href,
+        }
+      : null);
+
+  if (!loc || !loc.hostname) {
+    return {
+      hostClass: 'UNKNOWN',
+      sameOriginCompanionSupported: true,
+      loopbackCompanionSupported: true,
+      summaryFa: 'میزبان نامشخص؛ مسیر Companion فقط پس از بررسی در دسترس بودن استفاده می‌شود.',
+      summaryEn: 'Host unknown; Companion routes are used only after a live capability check.',
+    };
+  }
+
+  const hostname = loc.hostname.toLowerCase();
+  if (LOOPBACK_HOSTS.has(hostname)) {
+    return {
+      hostClass: 'LOCAL_DEV_OR_DESKTOP',
+      sameOriginCompanionSupported: true,
+      loopbackCompanionSupported: true,
+      summaryFa: 'میزبان محلی؛ Companion هم‌دامنه یا Loopback مجاز است.',
+      summaryEn: 'Local host; same-origin or loopback Companion is allowed.',
+    };
+  }
+
+  const isPublicCloud = PUBLIC_CLOUD_WEB_HOST_SUFFIXES.some((suffix) =>
+    hostname.endsWith(suffix),
+  );
+  if (isPublicCloud) {
+    return {
+      hostClass: 'PUBLIC_CLOUD_WEB',
+      sameOriginCompanionSupported: false,
+      loopbackCompanionSupported: false,
+      summaryFa:
+        'این میزبان وب ابری از Companion محلی پشتیبانی نمی‌کند. رونویسی فقط از مسیر مرورگر محلی (ONNX/WASM) انجام می‌شود.',
+      summaryEn:
+        'This public cloud web host does not support Local Companion. Transcription uses the Browser local ONNX/WASM path only.',
+    };
+  }
+
+  // Non-loopback custom domains: same-origin Companion only if a local host serves it;
+  // loopback is typically CSP-blocked on HTTPS public sites.
+  const isHttps = (loc.protocol ?? '').toLowerCase() === 'https:';
+  return {
+    hostClass: isHttps ? 'PUBLIC_CLOUD_WEB' : 'LOCAL_DEV_OR_DESKTOP',
+    sameOriginCompanionSupported: !isHttps,
+    loopbackCompanionSupported: !isHttps,
+    summaryFa: isHttps
+      ? 'میزبان HTTPS عمومی؛ Companion محلی در دسترس نیست — از مسیر مرورگر محلی استفاده کنید.'
+      : 'میزبان توسعه غیر-Loopback؛ Companion هم‌دامنه در صورت وجود سرور محلی مجاز است.',
+    summaryEn: isHttps
+      ? 'Public HTTPS host; Local Companion is unavailable — use Browser local ASR.'
+      : 'Non-loopback development host; same-origin Companion is allowed when a local server exposes it.',
+  };
+}
+
+/**
+ * Default Companion endpoint for the current host.
+ * On public cloud web, same-origin `/api/v2/companion` is not offered (AUDIT-001).
+ */
+export function resolveDefaultCompanionEndpointForHost(
+  locationLike?: LocationLike | null,
+): string {
+  const capability = detectCompanionHostCapability(locationLike);
+  if (!capability.sameOriginCompanionSupported) {
+    // Prefer documenting the standalone endpoint; probes still fail closed under CSP.
+    // Callers must treat host capability before starting Companion jobs.
+    return STANDALONE_COMPANION_ENDPOINT;
+  }
+  return DEFAULT_COMPANION_ENDPOINT;
 }
 
 /**
@@ -81,6 +199,7 @@ function stripTrailingSlashes(value: string): string {
  */
 export function normalizeAndValidateCompanionEndpoint(
   rawInput: string,
+  options?: { readonly locationLike?: LocationLike | null },
 ): CompanionEndpointValidationResult {
   const trimmed = rawInput.trim();
   if (!trimmed) {
@@ -107,6 +226,17 @@ export function normalizeAndValidateCompanionEndpoint(
       };
     }
     const normalized = stripTrailingSlashes(trimmed) || '/';
+    const hostCapability = detectCompanionHostCapability(options?.locationLike);
+    if (!hostCapability.sameOriginCompanionSupported) {
+      return {
+        valid: false,
+        normalizedEndpoint: normalized,
+        kind: 'SAME_ORIGIN_PROXY',
+        errorCode: 'HOST_CAPABILITY_UNSUPPORTED',
+        errorMessageFa: hostCapability.summaryFa,
+        errorMessageEn: hostCapability.summaryEn,
+      };
+    }
     return {
       valid: true,
       normalizedEndpoint: normalized,
@@ -156,6 +286,20 @@ export function normalizeAndValidateCompanionEndpoint(
     };
   }
 
+  const hostCapability = detectCompanionHostCapability(options?.locationLike);
+  if (!hostCapability.loopbackCompanionSupported) {
+    const cleanPathBlocked = stripTrailingSlashes(parsed.pathname);
+    const normalizedBlocked = `${parsed.origin}${cleanPathBlocked}`;
+    return {
+      valid: false,
+      normalizedEndpoint: normalizedBlocked,
+      kind: 'LOOPBACK_DAEMON',
+      errorCode: 'HOST_CAPABILITY_UNSUPPORTED',
+      errorMessageFa: hostCapability.summaryFa,
+      errorMessageEn: hostCapability.summaryEn,
+    };
+  }
+
   const cleanPath = stripTrailingSlashes(parsed.pathname);
   const normalized = `${parsed.origin}${cleanPath}`;
   return {
@@ -170,25 +314,28 @@ export function normalizeAndValidateCompanionEndpoint(
 
 export function loadConfiguredCompanionEndpoint(
   storage?: Pick<Storage, 'getItem'> | null,
+  locationLike?: LocationLike | null,
 ): string {
+  const hostOpts = { locationLike };
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
     const saved = store?.getItem(COMPANION_ENDPOINT_STORAGE_KEY);
     if (saved) {
-      const check = normalizeAndValidateCompanionEndpoint(saved);
+      const check = normalizeAndValidateCompanionEndpoint(saved, hostOpts);
       if (check.valid) return check.normalizedEndpoint;
     }
   } catch {
     // Ignore restricted storage environments
   }
-  return DEFAULT_COMPANION_ENDPOINT;
+  return resolveDefaultCompanionEndpointForHost(locationLike);
 }
 
 export function saveConfiguredCompanionEndpoint(
   endpoint: string,
   storage?: Pick<Storage, 'setItem'> | null,
+  locationLike?: LocationLike | null,
 ): CompanionEndpointValidationResult {
-  const validation = normalizeAndValidateCompanionEndpoint(endpoint);
+  const validation = normalizeAndValidateCompanionEndpoint(endpoint, { locationLike });
   if (!validation.valid) return validation;
   try {
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
@@ -250,17 +397,21 @@ export async function runCompanionConnectionDiagnostic(options: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: FetchLike;
+  readonly locationLike?: LocationLike | null;
 }): Promise<CompanionConnectionReport> {
   const startedAll = nowMs();
   const checkedAtIso = new Date().toISOString();
   const fetchFn: FetchLike = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const timeoutMs = options.timeoutMs ?? 8_000;
 
-  const validation = normalizeAndValidateCompanionEndpoint(options.endpoint);
+  const validation = normalizeAndValidateCompanionEndpoint(options.endpoint, {
+    locationLike: options.locationLike,
+  });
   if (!validation.valid) {
+    const hostUnsupported = validation.errorCode === 'HOST_CAPABILITY_UNSUPPORTED';
     return {
       endpoint: options.endpoint.trim(),
-      endpointKind: null,
+      endpointKind: validation.kind,
       overallStatus: 'INVALID_ENDPOINT',
       checkedAtIso,
       totalLatencyMs: Math.max(0, Math.round(nowMs() - startedAll)),
@@ -278,10 +429,12 @@ export async function runCompanionConnectionDiagnostic(options: {
       health: null,
       capabilityCount: null,
       sessionVerified: false,
-      remediationFa:
-        'نشانی را به /api/v2/companion (میزبان فعلی) یا http://127.0.0.1:47291/api/v2/companion تغییر دهید.',
-      remediationEn:
-        'Set the endpoint to /api/v2/companion (same-origin) or http://127.0.0.1:47291/api/v2/companion.',
+      remediationFa: hostUnsupported
+        ? 'این میزبان وب از Companion پشتیبانی نمی‌کند. برای رونویسی از مسیر مرورگر محلی (ONNX/WASM) استفاده کنید؛ فایل صوتی به ابر ارسال نمی‌شود.'
+        : 'نشانی را به /api/v2/companion (میزبان محلی) یا http://127.0.0.1:47291/api/v2/companion تغییر دهید.',
+      remediationEn: hostUnsupported
+        ? 'This web host does not support Local Companion. Use Browser local ONNX/WASM transcription; audio is never uploaded to the cloud.'
+        : 'Set the endpoint to /api/v2/companion (local host) or http://127.0.0.1:47291/api/v2/companion.',
     };
   }
 

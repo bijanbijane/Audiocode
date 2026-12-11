@@ -418,6 +418,15 @@ export async function fetchShahabRuntimeStatusProbe(
         signal: controller.signal,
       });
       if (!res.ok) {
+        // AUDIT-007 adjacent: public Cloudflare Workers do not expose /api/shahab/*.
+        // Treat 404 as "not available on this host" without implying a fatal engine crash.
+        if (res.status === 404) {
+          return {
+            status: null,
+            errorFa:
+              'موتور HTTP شهاب روی این میزبان وب در دسترس نیست؛ از مسیر مرورگر محلی استفاده می‌شود.',
+          };
+        }
         return {
           status: null,
           errorFa: `بررسی وضعیت موتور شهاب ناموفق بود (HTTP ${res.status}).`,

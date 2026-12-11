@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_COMPANION_ENDPOINT,
   STANDALONE_COMPANION_ENDPOINT,
+  detectCompanionHostCapability,
   loadConfiguredCompanionEndpoint,
   normalizeAndValidateCompanionEndpoint,
+  resolveDefaultCompanionEndpointForHost,
   runCompanionConnectionDiagnostic,
   saveConfiguredCompanionEndpoint,
   type FetchLike,
@@ -18,19 +20,63 @@ function makeJsonResponse(body: unknown, status = 200): Response {
 }
 
 test('normalizeAndValidateCompanionEndpoint accepts same-origin and loopback endpoints', () => {
-  const sameOrigin = normalizeAndValidateCompanionEndpoint(' /api/v2/companion/ ');
+  const localHost = { hostname: '127.0.0.1', protocol: 'http:' };
+  const sameOrigin = normalizeAndValidateCompanionEndpoint(' /api/v2/companion/ ', {
+    locationLike: localHost,
+  });
   assert.equal(sameOrigin.valid, true);
   assert.equal(sameOrigin.normalizedEndpoint, '/api/v2/companion');
   assert.equal(sameOrigin.kind, 'SAME_ORIGIN_PROXY');
 
-  const loopbackIp = normalizeAndValidateCompanionEndpoint('http://127.0.0.1:47291/api/v2/companion/');
+  const loopbackIp = normalizeAndValidateCompanionEndpoint(
+    'http://127.0.0.1:47291/api/v2/companion/',
+    { locationLike: localHost },
+  );
   assert.equal(loopbackIp.valid, true);
   assert.equal(loopbackIp.normalizedEndpoint, 'http://127.0.0.1:47291/api/v2/companion');
   assert.equal(loopbackIp.kind, 'LOOPBACK_DAEMON');
 
-  const localhost = normalizeAndValidateCompanionEndpoint('http://localhost:3000/api/v2/companion');
+  const localhost = normalizeAndValidateCompanionEndpoint(
+    'http://localhost:3000/api/v2/companion',
+    { locationLike: localHost },
+  );
   assert.equal(localhost.valid, true);
   assert.equal(localhost.kind, 'LOOPBACK_DAEMON');
+});
+
+test('AUDIT-001: public cloud web host rejects same-origin Companion and prefers browser-local path', () => {
+  const staging = {
+    hostname: 'audiocode-frontend-staging.bijanbijane-1.workers.dev',
+    protocol: 'https:',
+  };
+  const capability = detectCompanionHostCapability(staging);
+  assert.equal(capability.hostClass, 'PUBLIC_CLOUD_WEB');
+  assert.equal(capability.sameOriginCompanionSupported, false);
+  assert.equal(capability.loopbackCompanionSupported, false);
+  assert.equal(
+    resolveDefaultCompanionEndpointForHost(staging),
+    STANDALONE_COMPANION_ENDPOINT,
+  );
+
+  const sameOrigin = normalizeAndValidateCompanionEndpoint('/api/v2/companion', {
+    locationLike: staging,
+  });
+  assert.equal(sameOrigin.valid, false);
+  assert.equal(sameOrigin.errorCode, 'HOST_CAPABILITY_UNSUPPORTED');
+
+  const loopback = normalizeAndValidateCompanionEndpoint(STANDALONE_COMPANION_ENDPOINT, {
+    locationLike: staging,
+  });
+  assert.equal(loopback.valid, false);
+  assert.equal(loopback.errorCode, 'HOST_CAPABILITY_UNSUPPORTED');
+
+  assert.equal(
+    loadConfiguredCompanionEndpoint(
+      { getItem: () => '/api/v2/companion' },
+      staging,
+    ),
+    STANDALONE_COMPANION_ENDPOINT,
+  );
 });
 
 test('normalizeAndValidateCompanionEndpoint blocks remote hosts, empty strings, and invalid schemes', () => {

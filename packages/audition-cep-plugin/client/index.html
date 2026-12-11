@@ -20,16 +20,16 @@
     <div class="offline-pill" id="offlineBadge">۱۰۰٪ محلی و آفلاین</div>
   </header>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="workspace" role="tab" aria-selected="true">رونویسی</button>
-    <button class="tab" data-tab="editor" role="tab" aria-selected="false">ویرایشگر متن</button>
-    <button class="tab" data-tab="export" role="tab" aria-selected="false">خروجی زیرنویس</button>
-    <button class="tab" data-tab="settings" role="tab" aria-selected="false">تنظیمات</button>
+  <nav class="tabs" role="tablist" aria-label="بخش‌های افزونه آواپرداز">
+    <button id="tab-btn-workspace" class="tab active" data-tab="workspace" role="tab" aria-selected="true" aria-controls="tab-workspace" tabindex="0">رونویسی</button>
+    <button id="tab-btn-editor" class="tab" data-tab="editor" role="tab" aria-selected="false" aria-controls="tab-editor" tabindex="-1">ویرایشگر متن</button>
+    <button id="tab-btn-export" class="tab" data-tab="export" role="tab" aria-selected="false" aria-controls="tab-export" tabindex="-1">خروجی زیرنویس</button>
+    <button id="tab-btn-settings" class="tab" data-tab="settings" role="tab" aria-selected="false" aria-controls="tab-settings" tabindex="-1">تنظیمات</button>
   </nav>
 
   <main>
     <!-- WORKSPACE TAB -->
-    <section id="tab-workspace" class="panel active">
+    <section id="tab-workspace" class="panel active" role="tabpanel" aria-labelledby="tab-btn-workspace" tabindex="0">
       <div class="card">
         <h2>منبع صوتی Adobe Audition</h2>
         <div class="source-meta" id="auditionDocInfo">فایل فعالی انتخاب نشده است.</div>
@@ -66,6 +66,7 @@
         <div class="row actions">
           <button id="btnStartJob" class="btn primary">شروع رونویسی محلی</button>
           <button id="btnCancelJob" class="btn danger" disabled>لغو پردازش</button>
+          <button id="btnRetryJob" class="btn secondary" hidden>تلاش مجدد اتصال</button>
         </div>
         <div class="progress-wrap" id="progressWrap" hidden>
           <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
@@ -79,7 +80,7 @@
     </section>
 
     <!-- EDITOR TAB -->
-    <section id="tab-editor" class="panel">
+    <section id="tab-editor" class="panel" role="tabpanel" aria-labelledby="tab-btn-editor" tabindex="0" hidden>
       <div class="card">
         <div class="row between">
           <h2>ویرایشگر متن (RTL / LTR)</h2>
@@ -90,20 +91,26 @@
           </div>
         </div>
         <div class="grid-2">
-          <input id="searchInput" type="text" placeholder="جستجو در متن..." />
-          <div class="row">
-            <input id="replaceInput" type="text" placeholder="جایگزینی با..." />
-            <button id="btnReplaceAll" class="btn sm secondary">جایگزین</button>
+          <div class="field">
+            <label for="searchInput">جستجو در متن</label>
+            <input id="searchInput" type="text" placeholder="مثال: سلام" aria-label="جستجو در متن رونویسی" />
+          </div>
+          <div class="field">
+            <label for="replaceInput">جایگزینی</label>
+            <div class="row">
+              <input id="replaceInput" type="text" placeholder="متن جایگزین" aria-label="متن جایگزین" />
+              <button id="btnReplaceAll" class="btn sm secondary">جایگزین</button>
+            </div>
           </div>
         </div>
-        <div id="segmentsList" class="segments-list">
+        <div id="segmentsList" class="segments-list" aria-label="فهرست بخش‌های متن زمان‌دار">
           <p class="muted">هنوز متنی تولید نشده است. از تب «رونویسی» پردازش را آغاز کنید.</p>
         </div>
       </div>
     </section>
 
     <!-- EXPORT TAB -->
-    <section id="tab-export" class="panel">
+    <section id="tab-export" class="panel" role="tabpanel" aria-labelledby="tab-btn-export" tabindex="0" hidden>
       <div class="card">
         <h2>مرکز خروجی زیرنویس و متن (UTF-8)</h2>
         <div class="field">
@@ -121,7 +128,7 @@
     </section>
 
     <!-- SETTINGS TAB -->
-    <section id="tab-settings" class="panel">
+    <section id="tab-settings" class="panel" role="tabpanel" aria-labelledby="tab-btn-settings" tabindex="0" hidden>
       <div class="card">
         <h2>اتصال سرویس محلی Companion</h2>
         <div class="field">
@@ -141,6 +148,7 @@
     </section>
   </main>
 
+  <script src="./cepJobLifecycle.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

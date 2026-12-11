@@ -10,6 +10,11 @@
 
   var MAX_CEP_TRANSFER_SLICE_BYTES = 192 * 1024; // 192 KiB raw slice (<= 256 KiB Companion network chunk limit)
 
+  var JobLife = window.AvpCepJobLifecycle;
+  if (!JobLife) {
+    throw new Error("AvpCepJobLifecycle is required (load cepJobLifecycle.js before app.js)");
+  }
+
   var state = {
     companionUrl: "http://127.0.0.1:47291/api/v2/companion",
     sessionId: null,
@@ -24,6 +29,8 @@
     activeSourceIsAuditionDocument: false,
     currentAuditionSourceIdentity: null,
     pollTimer: null,
+    reconnectTimer: null,
+    jobLifecycle: JobLife.createInitialJobLifecycle(),
     selectedFile: null,
     selectedFileBase64: null,
     selectedFileName: "",
@@ -31,6 +38,29 @@
     undoStack: [],
     redoStack: [],
   };
+
+  function applyJobLifecycle(event) {
+    state.jobLifecycle = JobLife.reduceJobLifecycle(state.jobLifecycle, event);
+    var life = state.jobLifecycle;
+    if (life.clearJobId) {
+      state.activeJobId = null;
+      state.activeSourceIdentity = null;
+      state.activeSourceIsAuditionDocument = false;
+      persistActiveJob();
+    } else if (event && event.jobId) {
+      state.activeJobId = event.jobId;
+      persistActiveJob();
+    }
+    var startBtn = $("btnStartJob");
+    var cancelBtn = $("btnCancelJob");
+    var retryBtn = $("btnRetryJob");
+    if (startBtn) startBtn.disabled = life.startDisabled;
+    if (cancelBtn) cancelBtn.disabled = life.cancelDisabled;
+    if (retryBtn) {
+      retryBtn.hidden = !life.retryVisible;
+      retryBtn.disabled = !life.retryVisible;
+    }
+  }
 
   function persistActiveJob() {
     try {
@@ -644,6 +674,10 @@
   }
 
   async function startTranscription() {
+    if (state.activeJobId || state.jobLifecycle.startDisabled) {
+      showNotice("پردازش قبلی هنوز تعیین تکلیف نشده است. ابتدا اتصال را بازیابی یا آن را لغو کنید.", true);
+      return;
+    }
     var filePath = $("manualFilePath").value.trim();
     var isAuditionDocumentSource =
       !state.selectedFile &&
@@ -676,6 +710,7 @@
 
     $("btnStartJob").disabled = true;
     $("btnCancelJob").disabled = false;
+    if ($("btnRetryJob")) $("btnRetryJob").hidden = true;
     $("progressWrap").hidden = false;
     $("progressFill").style.width = "5%";
     $("progressLabel").textContent = "در حال ارسال به موتور محلی...";
@@ -697,17 +732,31 @@
       }
 
       var res = await sendIpc("JOB_SUBMIT", payload);
-      state.activeJobId = res.job.jobId;
       state.activeSourceIdentity = sourceIdentity;
       state.activeSourceIsAuditionDocument = Boolean(isAuditionDocumentSource);
-      persistActiveJob();
+      applyJobLifecycle({ type: "JOB_STARTED", jobId: res.job.jobId });
       showNotice("پردازش محلی با مدل " + res.job.modelId + " آغاز شد.", false);
       pollJobStatus();
     } catch (err) {
-      $("btnStartJob").disabled = false;
-      $("btnCancelJob").disabled = true;
+      applyJobLifecycle({ type: "JOB_FAILED" });
       showNotice("خطا در شروع رونویسی: " + err.message, true);
     }
+  }
+
+  function scheduleReconnectAfterLoss(errMessage) {
+    applyJobLifecycle({ type: "POLL_TRANSPORT_ERROR" });
+    showNotice(
+      "قطع ارتباط با Companion: " +
+        (errMessage || "خطای شبکه") +
+        ". شناسه پردازش حفظ شد — می‌توانید تلاش مجدد یا لغو کنید.",
+      true
+    );
+    clearTimeout(state.reconnectTimer);
+    var attempt = state.jobLifecycle.reconnectAttempts;
+    var delay = JobLife.computeBackoffMs(attempt);
+    state.reconnectTimer = setTimeout(function () {
+      void retryReconnectActiveJob({ automatic: true });
+    }, delay);
   }
 
   function pollJobStatus() {
@@ -730,12 +779,7 @@
             state.activeSourceIsAuditionDocument &&
             !isSourceIdentityMatching(expectedSrc, state.currentAuditionSourceIdentity)
           ) {
-            $("btnStartJob").disabled = false;
-            $("btnCancelJob").disabled = true;
-            state.activeJobId = null;
-            state.activeSourceIdentity = null;
-            state.activeSourceIsAuditionDocument = false;
-            persistActiveJob();
+            applyJobLifecycle({ type: "JOB_FAILED" });
             showNotice(
               "SOURCE_CHANGED: سند فعال Adobe Audition در حین پردازش تغییر کرده است؛ نتیجه منقضی‌شده به‌طور خودکار اعمال نشد.",
               true
@@ -756,12 +800,7 @@
           });
           saveDraftLocal();
           renderSegments();
-          $("btnStartJob").disabled = false;
-          $("btnCancelJob").disabled = true;
-          state.activeJobId = null;
-          state.activeSourceIdentity = null;
-          state.activeSourceIsAuditionDocument = false;
-          persistActiveJob();
+          applyJobLifecycle({ type: "JOB_COMPLETED" });
           showNotice(
             "رونویسی کامل شد | RTF=" + job.result.realTimeFactor + " | زبان: " + job.result.dominantLanguage,
             false
@@ -769,22 +808,70 @@
           return;
         }
         if (job.status === "CANCELLED" || job.status === "FAILED") {
-          $("btnStartJob").disabled = false;
-          $("btnCancelJob").disabled = true;
-          state.activeJobId = null;
-          state.activeSourceIdentity = null;
-          state.activeSourceIsAuditionDocument = false;
-          persistActiveJob();
+          applyJobLifecycle({
+            type: job.status === "CANCELLED" ? "JOB_CANCELLED" : "JOB_FAILED",
+          });
           showNotice(job.errorMessage || "پردازش متوقف شد.", true);
           return;
         }
+        applyJobLifecycle({ type: "POLL_OK_RUNNING" });
         pollJobStatus();
       } catch (err) {
-        $("btnStartJob").disabled = false;
-        $("btnCancelJob").disabled = true;
-        showNotice("قطع ارتباط با Companion: " + err.message, true);
+        // AUDIT-002: keep job id; do not re-enable Start while job may still be running.
+        scheduleReconnectAfterLoss(err && err.message ? err.message : String(err));
       }
     }, 450);
+  }
+
+  async function retryReconnectActiveJob(opts) {
+    var automatic = opts && opts.automatic === true;
+    if (!state.activeJobId) return;
+    if (
+      state.jobLifecycle.state !== JobLife.JOB_STATES.CONNECTION_LOST &&
+      state.jobLifecycle.state !== JobLife.JOB_STATES.RECONNECTING &&
+      !automatic
+    ) {
+      return;
+    }
+    applyJobLifecycle({ type: "RECONNECT_STARTED" });
+    try {
+      var res = await sendIpc("JOB_RECONNECT", { jobId: state.activeJobId });
+      if (res && res.ok && res.job) {
+        state.activeSourceIdentity = res.job.sourceIdentity || state.activeSourceIdentity;
+        if (res.job.status === "RUNNING" || res.job.status === "QUEUED") {
+          applyJobLifecycle({ type: "RECONNECT_OK", jobId: res.job.jobId });
+          $("progressWrap").hidden = false;
+          showNotice("اتصال مجدد به پردازش فعال انجام شد.", false);
+          pollJobStatus();
+          return;
+        }
+        if (res.job.status === "COMPLETED") {
+          applyJobLifecycle({ type: "RECONNECT_OK", jobId: res.job.jobId });
+          pollJobStatus();
+          return;
+        }
+        applyJobLifecycle({
+          type: res.job.status === "CANCELLED" ? "JOB_CANCELLED" : "JOB_FAILED",
+        });
+        showNotice(res.job.errorMessage || "پردازش دیگر فعال نیست.", true);
+        return;
+      }
+      applyJobLifecycle({ type: "RECONNECT_FAILED" });
+      if (state.jobLifecycle.retryVisible) {
+        showNotice("اتصال مجدد ناموفق بود. دوباره تلاش کنید یا پردازش را لغو کنید.", true);
+        scheduleReconnectAfterLoss("reconnect rejected");
+      } else {
+        showNotice("اتصال مجدد پس از چند تلاش ناموفق متوقف شد. می‌توانید رونویسی جدید شروع کنید.", true);
+      }
+    } catch (err) {
+      applyJobLifecycle({ type: "RECONNECT_FAILED" });
+      if (state.jobLifecycle.retryVisible) {
+        showNotice("اتصال مجدد انجام نشد: " + err.message, true);
+        scheduleReconnectAfterLoss(err.message);
+      } else {
+        showNotice("اتصال مجدد پس از چند تلاش ناموفق متوقف شد: " + err.message, true);
+      }
+    }
   }
 
   async function tryReconnectPersistedJob() {
@@ -793,21 +880,12 @@
       if (!raw) return;
       var saved = JSON.parse(raw);
       if (!saved || !saved.jobId) return;
-      var res = await sendIpc("JOB_RECONNECT", { jobId: saved.jobId });
-      if (res && res.ok && res.job) {
-        state.activeJobId = res.job.jobId;
-        state.activeSourceIdentity = res.job.sourceIdentity || saved.sourceIdentity || null;
-        state.activeSourceIsAuditionDocument = saved.sourceIsAuditionDocument === true;
-        if (res.job.status === "RUNNING" || res.job.status === "QUEUED") {
-          $("btnStartJob").disabled = true;
-          $("btnCancelJob").disabled = false;
-          $("progressWrap").hidden = false;
-          showNotice("اتصال مجدد به پردازش فعال انجام شد.", false);
-          pollJobStatus();
-        } else {
-          persistActiveJob();
-        }
-      }
+      state.activeJobId = saved.jobId;
+      state.activeSourceIdentity = saved.sourceIdentity || null;
+      state.activeSourceIsAuditionDocument = saved.sourceIsAuditionDocument === true;
+      applyJobLifecycle({ type: "JOB_STARTED", jobId: saved.jobId });
+      applyJobLifecycle({ type: "POLL_TRANSPORT_ERROR" });
+      await retryReconnectActiveJob({ automatic: true });
     } catch (err) {
       showNotice("اتصال مجدد به پردازش انجام نشد: " + err.message, true);
     }
@@ -815,6 +893,8 @@
 
   async function cancelActiveJob() {
     state.transferCancelled = true;
+    clearTimeout(state.reconnectTimer);
+    clearTimeout(state.pollTimer);
     if (state.activeTransferId) {
       try {
         var tid = state.activeTransferId;
@@ -825,12 +905,19 @@
         });
       } catch (_e) {}
     }
-    if (!state.activeJobId) return;
+    if (!state.activeJobId) {
+      applyJobLifecycle({ type: "JOB_CANCELLED" });
+      return;
+    }
+    applyJobLifecycle({ type: "CANCEL_REQUESTED" });
     try {
       await sendIpc("JOB_CANCEL", { jobId: state.activeJobId });
+      applyJobLifecycle({ type: "JOB_CANCELLED" });
       showNotice("درخواست لغو پردازش ارسال شد.", false);
     } catch (err) {
-      showNotice("خطا در لغو: " + err.message, true);
+      // Keep job id so user can retry cancel / reconnect; Start stays locked.
+      applyJobLifecycle({ type: "POLL_TRANSPORT_ERROR" });
+      showNotice("خطا در لغو: " + err.message + " — شناسه پردازش حفظ شد.", true);
     }
   }
 
@@ -861,25 +948,61 @@
     }
   }
 
+  function activateCepTab(tabBtn) {
+    if (!tabBtn) return;
+    var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab"));
+    tabs.forEach(function (b) {
+      var selected = b === tabBtn;
+      b.classList.toggle("active", selected);
+      b.setAttribute("aria-selected", selected ? "true" : "false");
+      b.tabIndex = selected ? 0 : -1;
+    });
+    document.querySelectorAll(".panel").forEach(function (p) {
+      var isActive = p.id === "tab-" + tabBtn.dataset.tab;
+      p.classList.toggle("active", isActive);
+      if (isActive) {
+        p.removeAttribute("hidden");
+      } else {
+        p.setAttribute("hidden", "hidden");
+      }
+    });
+  }
+
   function wireUi() {
-    document.querySelectorAll(".tab").forEach(function (btn) {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll(".tab"));
+    tabs.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        document.querySelectorAll(".tab").forEach(function (b) {
-          b.classList.remove("active");
-          b.setAttribute("aria-selected", "false");
-        });
-        document.querySelectorAll(".panel").forEach(function (p) {
-          p.classList.remove("active");
-        });
-        btn.classList.add("active");
-        btn.setAttribute("aria-selected", "true");
-        $("tab-" + btn.dataset.tab).classList.add("active");
+        activateCepTab(btn);
+      });
+      btn.addEventListener("keydown", function (ev) {
+        var key = ev.key;
+        if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") {
+          return;
+        }
+        ev.preventDefault();
+        var idx = tabs.indexOf(btn);
+        if (idx < 0) return;
+        var nextIdx = idx;
+        // RTL tablist: ArrowRight moves to previous visual sibling.
+        if (key === "ArrowRight") nextIdx = idx - 1;
+        if (key === "ArrowLeft") nextIdx = idx + 1;
+        if (key === "Home") nextIdx = 0;
+        if (key === "End") nextIdx = tabs.length - 1;
+        if (nextIdx < 0) nextIdx = tabs.length - 1;
+        if (nextIdx >= tabs.length) nextIdx = 0;
+        activateCepTab(tabs[nextIdx]);
+        tabs[nextIdx].focus();
       });
     });
 
     $("btnSyncAudition").addEventListener("click", syncAuditionDocument);
     $("btnStartJob").addEventListener("click", startTranscription);
     $("btnCancelJob").addEventListener("click", cancelActiveJob);
+    if ($("btnRetryJob")) {
+      $("btnRetryJob").addEventListener("click", function () {
+        void retryReconnectActiveJob({ automatic: false });
+      });
+    }
     $("searchInput").addEventListener("input", renderSegments);
 
     $("localFileInput").addEventListener("change", function (ev) {
