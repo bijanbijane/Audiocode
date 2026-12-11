@@ -38,10 +38,8 @@ import type {
   DetectedLanguageTag,
   NormalizationProfileId,
 } from './CoreAsrContracts';
-import type {
-  LocalNeuralSegment,
-  LocalNeuralTranscriptionResult,
-} from './LocalSherpaNeuralEngine';
+import type { LocalNeuralSegment, LocalNeuralTranscriptionResult } from './LocalSherpaNeuralEngine';
+import { materializeLocalNeuralTranscriptionContractFields } from './LocalSherpaNeuralEngine';
 import type {
   TranscriptDocument,
   TranscriptToken,
@@ -1220,6 +1218,7 @@ export class StreamingTranscriptAssembler {
       })),
     }));
 
+    const audioSha256 = options?.audioSha256 ?? `sha_${snap.sessionId}`;
     return {
       modelId: snap.modelId,
       architecture: 'nemo-ctc',
@@ -1235,7 +1234,11 @@ export class StreamingTranscriptAssembler {
       segments,
       sampleRateHz: snap.sourceSampleRateHz,
       channelCount: options?.channelCount ?? 1,
-      audioSha256: options?.audioSha256 ?? `sha_${snap.sessionId}`,
+      audioSha256,
+      ...materializeLocalNeuralTranscriptionContractFields(segments, {
+        audioSha256,
+        modelId: snap.modelId,
+      }),
     };
   }
 

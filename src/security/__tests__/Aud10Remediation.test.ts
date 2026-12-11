@@ -114,9 +114,7 @@ test('AC-10-001 red/green: unauthenticated HAMTA matrix is denied', async () => 
       rateLimitBucket: 'hamta-mutation',
       rateLimitMax: 20,
     }),
-    createHamtaBenchmarkHttpRouter(registry, {
-      onAudit: (evt) => events.push(evt),
-    }),
+    createHamtaBenchmarkHttpRouter(registry),
   );
   const server = http.createServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));

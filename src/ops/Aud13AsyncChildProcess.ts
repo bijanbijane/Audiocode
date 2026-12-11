@@ -31,7 +31,7 @@ export async function runAsyncChild(params: {
       child = spawn(params.command, [...params.args], {
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
-      }) as ChildProcessWithoutNullStreams;
+      }) as unknown as ChildProcessWithoutNullStreams;
     } catch (err) {
       reject(err);
       return;

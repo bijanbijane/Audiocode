@@ -33,9 +33,12 @@ import {
 } from '../lifecycle/CanonicalModelProvenance';
 import { detectTextLanguageTag, normalizeWithProfile } from './CoreNormalizationAndLanguage';
 import type { NativeCompanionTransport } from './NativeCompanionTransport';
-import type {
+import type { TimestampGranularity } from './CoreAsrContracts';
+import type { LocalNeuralSegment } from './LocalSherpaNeuralEngine';
+import {
   LocalNeuralTranscriptionResult,
   LocalSherpaNeuralEngine,
+  materializeLocalNeuralTranscriptionContractFields,
 } from './LocalSherpaNeuralEngine';
 import {
   getSharedMemoryBudgetManager,
@@ -348,20 +351,8 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
           'EN-NORM-V1': normalizeWithProfile(text, 'EN-NORM-V1') || text,
           'MIXED-NORM-V1': normalizeWithProfile(text, 'MIXED-NORM-V1') || text,
         });
-        nativeResult = {
-          modelId: companionRes.modelId,
-          architecture: mappedArchitecture,
-          quantization: mappedQuantization,
-          // AC-15-005 — intermediate nativeResult flag; canonical offlineVerified gated on digest later.
-          offlineVerified: isRealModelSha256Hex(this.activeModelSha256) as true,
-          durationSec: companionRes.durationSec,
-          processingTimeMs: companionRes.processingTimeMs,
-          realTimeFactor: companionRes.realTimeFactor,
-          dominantLanguage: mappedDominantLang,
-          rawText: companionRes.rawText,
-          normalizedByProfile: makeNormMap(companionRes.rawText),
-          timestampGranularity: companionRes.timestampGranularity,
-          segments: companionRes.segments.map((seg, idx) => ({
+        {
+          const segments: LocalNeuralSegment[] = companionRes.segments.map((seg, idx) => ({
             id: seg.id,
             index: typeof seg.index === 'number' ? seg.index : idx,
             startSec: seg.startSec,
@@ -369,17 +360,37 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
             text: seg.text,
             normalizedByProfile: makeNormMap(seg.text),
             language: detectTextLanguageTag(seg.text).language,
-            timestampGranularity: seg.timestampGranularity ?? companionRes.timestampGranularity,
+            timestampGranularity: (seg.timestampGranularity ??
+              companionRes.timestampGranularity) as TimestampGranularity,
             words: seg.words.map((w) => ({
               word: w.word,
               startSec: w.startSec,
               endSec: w.endSec,
             })),
-          })),
-          sampleRateHz: 16000,
-          channelCount: 1,
-          audioSha256: request.sourceAssetSha256,
-        };
+          }));
+          nativeResult = {
+            modelId: companionRes.modelId,
+            architecture: mappedArchitecture,
+            quantization: mappedQuantization,
+            // AC-15-005 — intermediate nativeResult flag; canonical offlineVerified gated on digest later.
+            offlineVerified: isRealModelSha256Hex(this.activeModelSha256) as true,
+            durationSec: companionRes.durationSec,
+            processingTimeMs: companionRes.processingTimeMs,
+            realTimeFactor: companionRes.realTimeFactor,
+            dominantLanguage: mappedDominantLang,
+            rawText: companionRes.rawText,
+            normalizedByProfile: makeNormMap(companionRes.rawText),
+            timestampGranularity: companionRes.timestampGranularity as TimestampGranularity,
+            segments,
+            sampleRateHz: 16000,
+            channelCount: 1,
+            audioSha256: request.sourceAssetSha256,
+            ...materializeLocalNeuralTranscriptionContractFields(segments, {
+              audioSha256: request.sourceAssetSha256,
+              modelId: companionRes.modelId,
+            }),
+          };
+        }
       } else if (this.client && durationSec <= 30) {
         // Bounded compatibility path for legacy transports; large recordings are never copied whole.
         const pcm = await request.readSourceRange(0, request.totalSamples);
@@ -411,19 +422,8 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
               ? ('qwen3-asr' as const)
               : ('nemo-ctc' as const);
         const mappedQuantization = companionRes.quantization === 'FP32' ? ('FP32' as const) : ('INT8' as const);
-        nativeResult = {
-          modelId: companionRes.modelId,
-          architecture: mappedArchitecture,
-          quantization: mappedQuantization,
-          offlineVerified: isRealModelSha256Hex(this.activeModelSha256) as true,
-          durationSec: companionRes.durationSec,
-          processingTimeMs: companionRes.processingTimeMs,
-          realTimeFactor: companionRes.realTimeFactor,
-          dominantLanguage: detectTextLanguageTag(companionRes.rawText).language,
-          rawText: companionRes.rawText,
-          normalizedByProfile: buildNativeNormalizationProfiles(companionRes.rawText),
-          timestampGranularity: companionRes.timestampGranularity,
-          segments: companionRes.segments.map((seg, idx) => ({
+        {
+          const segments: LocalNeuralSegment[] = companionRes.segments.map((seg, idx) => ({
             id: seg.id,
             index: typeof seg.index === 'number' ? seg.index : idx,
             startSec: seg.startSec,
@@ -431,13 +431,32 @@ export class NativeCompanionAsrRuntimeAdapter implements LocalAsrRuntimeAdapter 
             text: seg.text,
             normalizedByProfile: buildNativeNormalizationProfiles(seg.text),
             language: detectTextLanguageTag(seg.text).language,
-            timestampGranularity: seg.timestampGranularity ?? companionRes.timestampGranularity,
+            timestampGranularity: (seg.timestampGranularity ??
+              companionRes.timestampGranularity) as TimestampGranularity,
             words: seg.words.map((w) => ({ word: w.word, startSec: w.startSec, endSec: w.endSec })),
-          })),
-          sampleRateHz: 16_000,
-          channelCount: 1,
-          audioSha256: request.sourceAssetSha256,
-        };
+          }));
+          nativeResult = {
+            modelId: companionRes.modelId,
+            architecture: mappedArchitecture,
+            quantization: mappedQuantization,
+            offlineVerified: isRealModelSha256Hex(this.activeModelSha256) as true,
+            durationSec: companionRes.durationSec,
+            processingTimeMs: companionRes.processingTimeMs,
+            realTimeFactor: companionRes.realTimeFactor,
+            dominantLanguage: detectTextLanguageTag(companionRes.rawText).language,
+            rawText: companionRes.rawText,
+            normalizedByProfile: buildNativeNormalizationProfiles(companionRes.rawText),
+            timestampGranularity: companionRes.timestampGranularity as TimestampGranularity,
+            segments,
+            sampleRateHz: 16_000,
+            channelCount: 1,
+            audioSha256: request.sourceAssetSha256,
+            ...materializeLocalNeuralTranscriptionContractFields(segments, {
+              audioSha256: request.sourceAssetSha256,
+              modelId: companionRes.modelId,
+            }),
+          };
+        }
       } else if (this.client) {
         throw new AsrRuntimeError({
           code: 'RESOURCE_LIMIT_EXCEEDED',
@@ -674,7 +693,7 @@ export function normalizeNativeResultToCanonical(params: {
       confidence: words.length > 0
         ? Number((words.reduce((acc, w) => acc + w.confidence, 0) / words.length).toFixed(4))
         : 0,
-      timestampGranularity: seg.timestampGranularity,
+      timestampGranularity: normalizeCompanionFacingTimestampGranularity(seg.timestampGranularity),
       words,
     });
   }
@@ -710,10 +729,30 @@ export function normalizeNativeResultToCanonical(params: {
     dominantLanguage: detectTextLanguageTag(normalizedText || rawText).language,
     rawText,
     normalizedText,
-    timestampGranularity: nativeResult.timestampGranularity,
+    timestampGranularity: normalizeCompanionFacingTimestampGranularity(nativeResult.timestampGranularity),
     segments,
     peakMemoryBytes: params.peakMemoryBytes,
   };
+}
+
+type CompanionFacingTimestampGranularity = AvapardazTranscriptResult['timestampGranularity'];
+
+function normalizeCompanionFacingTimestampGranularity(
+  granularity: TimestampGranularity | string | null | undefined,
+): CompanionFacingTimestampGranularity {
+  switch (granularity) {
+    case 'WORD':
+    case 'SEGMENT':
+    case 'RECORDING':
+    case 'UNAVAILABLE':
+      return granularity;
+    case 'MIXED':
+      return 'SEGMENT';
+    case 'TIMING_UNAVAILABLE':
+      return 'UNAVAILABLE';
+    default:
+      return 'UNAVAILABLE';
+  }
 }
 
 function buildNativeNormalizationProfiles(text: string): Readonly<Record<'RAW_UNMODIFIED' | 'FA-STRICT-V1' | 'FA-RELAXED-V1' | 'EN-NORM-V1' | 'MIXED-NORM-V1', string>> {

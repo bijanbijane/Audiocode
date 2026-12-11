@@ -15,7 +15,7 @@ function tx(id: string): EditTransaction {
     commitStatus: 'committed',
     description: id,
     coalescingKey: '',
-    type: 'CUT',
+    type: 'sync-locked-ripple-cut',
     beforeTracks: [],
     afterTracks: [],
   };

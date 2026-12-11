@@ -72,6 +72,13 @@ export interface PersistedProjectSummary {
   readonly ownerAccountId?: string | null;
 }
 
+export interface PersistedTranscriptLineageSnapshot {
+  readonly rawTranscriptVersion: import('../workflow/StudioWorkflowController').TranscriptVersionRecord | null;
+  readonly transcriptVersions: readonly import('../workflow/StudioWorkflowController').TranscriptVersionRecord[];
+  readonly activeTranscriptVersionId: string | null;
+  readonly baselineAvailability: 'RESTORED' | 'LEGACY_BASELINE_UNAVAILABLE' | 'EMPTY';
+}
+
 export interface PersistedProjectRecord extends PersistedProjectSummary {
   readonly tracks: Track[];
   readonly tokens: PersianWordToken[];
@@ -83,6 +90,34 @@ export interface PersistedProjectRecord extends PersistedProjectSummary {
   readonly sourceSha256?: string;
   readonly sourceIntegrityState?: 'VERIFIED' | 'UNVERIFIED_LEGACY';
   readonly latestJournalSequence?: number;
+  /** AC-15-017 — raw baseline + version graph for honest reopen lineage. */
+  readonly transcriptLineage?: PersistedTranscriptLineageSnapshot;
+}
+
+export function buildTranscriptLineageForReopen(
+  record: Pick<PersistedProjectRecord, 'transcriptLineage'>,
+): PersistedTranscriptLineageSnapshot {
+  const lineage = record.transcriptLineage;
+  if (!lineage) {
+    return {
+      rawTranscriptVersion: null,
+      transcriptVersions: [],
+      activeTranscriptVersionId: null,
+      baselineAvailability: 'LEGACY_BASELINE_UNAVAILABLE',
+    };
+  }
+  if (lineage.baselineAvailability === 'RESTORED') {
+    const hasVerifiedRaw =
+      lineage.rawTranscriptVersion != null &&
+      lineage.rawTranscriptVersion.kind === 'RAW_ASR_IMMUTABLE';
+    if (!hasVerifiedRaw) {
+      return {
+        ...lineage,
+        baselineAvailability: 'LEGACY_BASELINE_UNAVAILABLE',
+      };
+    }
+  }
+  return lineage;
 }
 
 export interface PersistedAudioBlobMeta {
@@ -261,6 +296,9 @@ export function buildDuplicatedProjectRecord(
     recommendations: structuredClone(source.recommendations),
     wordDeletionDecisions: source.wordDeletionDecisions
       ? structuredClone(source.wordDeletionDecisions)
+      : undefined,
+    transcriptLineage: source.transcriptLineage
+      ? structuredClone(source.transcriptLineage)
       : undefined,
     projectPreferences: source.projectPreferences
       ? structuredClone(source.projectPreferences)

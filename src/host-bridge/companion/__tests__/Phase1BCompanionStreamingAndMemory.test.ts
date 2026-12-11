@@ -48,7 +48,10 @@ import {
   buildCompanionHandshakeCanonicalMessage,
 } from '../CompanionIpcBridge';
 import { LocalCompanionService } from '../LocalCompanionService';
-import type { LocalNeuralTranscriptionResult } from '../../../asr-core/LocalSherpaNeuralEngine';
+import {
+  type LocalNeuralTranscriptionResult,
+  materializeLocalNeuralTranscriptionContractFields,
+} from '../../../asr-core/LocalSherpaNeuralEngine';
 import { CANONICAL_CONTRACT_VERSION } from '../../../processing-engine/capabilities/CanonicalCapabilityContracts';
 
 function makeSignedHandshake() {
@@ -806,6 +809,20 @@ test('Scenario 16: Real drain backpressure verification, RF64 (>4 GiB) header bu
           SUBTITLE_CLEAN: 'تست استریم آواپرداز',
           SEARCH_INDEX: 'تست استریم آواپرداز',
         } as unknown as LocalNeuralTranscriptionResult['normalizedByProfile'];
+        const segments: LocalNeuralTranscriptionResult['segments'] = [
+          {
+            id: 'seg_1',
+            index: 0,
+            startSec: 0,
+            endSec: 0.1,
+            text: 'تست استریم آواپرداز',
+            normalizedByProfile: norm,
+            language: 'fa',
+            timestampGranularity: 'WORD',
+            words: [],
+          },
+        ];
+        const audioSha256 = '0'.repeat(64);
         return {
           modelId: 'shenava-rizeh-fa-int8',
           architecture: 'nemo-ctc',
@@ -820,20 +837,12 @@ test('Scenario 16: Real drain backpressure verification, RF64 (>4 GiB) header bu
           timestampGranularity: 'WORD',
           sampleRateHz: 16000,
           channelCount: 1,
-          audioSha256: '0'.repeat(64),
-          segments: [
-            {
-              id: 'seg_1',
-              index: 0,
-              startSec: 0,
-              endSec: 0.1,
-              text: 'تست استریم آواپرداز',
-              normalizedByProfile: norm,
-              language: 'fa',
-              timestampGranularity: 'WORD',
-              words: [],
-            },
-          ],
+          audioSha256,
+          segments,
+          ...materializeLocalNeuralTranscriptionContractFields(segments, {
+            audioSha256,
+            modelId: 'shenava-rizeh-fa-int8',
+          }),
         };
       };
 

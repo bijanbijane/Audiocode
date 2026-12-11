@@ -15,6 +15,7 @@ import type {
   LocalNeuralTranscriptionResult,
   LocalSherpaNeuralEngine,
 } from '../../../asr-core/LocalSherpaNeuralEngine';
+import { materializeLocalNeuralTranscriptionContractFields } from '../../../asr-core/LocalSherpaNeuralEngine';
 
 const MODEL: InstalledLocalNeuralModel = {
   modelId: 'test/shahab-persian-fixture',
@@ -88,6 +89,18 @@ test('Browser Companion client streams a 48 kHz source through file-backed trans
       'EN-NORM-V1': text,
       'MIXED-NORM-V1': text,
     };
+    const segments: LocalNeuralTranscriptionResult['segments'] = [{
+      id: 'seg_0',
+      index: 0,
+      startSec: 0,
+      endSec: 10,
+      text,
+      normalizedByProfile: profiles,
+      language: 'fa',
+      timestampGranularity: 'SEGMENT',
+      words: [],
+    }];
+    const audioSha256 = 'a'.repeat(64);
     return {
       modelId: MODEL.modelId,
       architecture: 'nemo-ctc',
@@ -100,20 +113,14 @@ test('Browser Companion client streams a 48 kHz source through file-backed trans
       rawText: text,
       normalizedByProfile: profiles,
       timestampGranularity: 'SEGMENT',
-      segments: [{
-        id: 'seg_0',
-        index: 0,
-        startSec: 0,
-        endSec: 10,
-        text,
-        normalizedByProfile: profiles,
-        language: 'fa',
-        timestampGranularity: 'SEGMENT',
-        words: [],
-      }],
+      segments,
       sampleRateHz: 16_000,
       channelCount: 1,
-      audioSha256: 'a'.repeat(64),
+      audioSha256,
+      ...materializeLocalNeuralTranscriptionContractFields(segments, {
+        audioSha256,
+        modelId: MODEL.modelId,
+      }),
     };
   });
 

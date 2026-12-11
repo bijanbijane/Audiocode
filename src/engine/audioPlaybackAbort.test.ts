@@ -74,10 +74,12 @@ function installFakeAudioWindow(): () => void {
   (globalThis as { requestAnimationFrame: typeof raf }).requestAnimationFrame = raf;
   (globalThis as { cancelAnimationFrame: typeof caf }).cancelAnimationFrame = caf;
   return () => {
-    if (prevWindow === undefined) delete g.window;
-    else g.window = prevWindow;
-    if (prevAC === undefined) delete g.AudioContext;
-    else g.AudioContext = prevAC;
+    if (prevWindow === undefined) {
+      (g as { window?: Window & typeof globalThis }).window = undefined;
+    } else g.window = prevWindow;
+    if (prevAC === undefined) {
+      (g as { AudioContext?: typeof AudioContext }).AudioContext = undefined;
+    } else g.AudioContext = prevAC;
     if (prevRaf === undefined) {
       delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
     } else {
@@ -155,7 +157,7 @@ test('AC-05-009: stop mid-read aborts pending range render (no stale commit)', a
       durationFlicks: 705_600_000,
       channelCount: 1,
       acousticProfile: { noiseFloorDb: -60, spectralCentroidHz: 1000, flatness: 0.1 },
-    } as AudioAsset,
+    } as unknown as AudioAsset,
   };
 
   const transport = new StudioAudioTransport();
@@ -227,7 +229,7 @@ test('AC-05-009: StudioAudioTransport.stop aborts armed playback controller', ()
           durationFlicks: 705_600_000 * 8,
           channelCount: 1,
           acousticProfile: { noiseFloorDb: -60, spectralCentroidHz: 1000, flatness: 0.1 },
-        } as AudioAsset,
+        } as unknown as AudioAsset,
       },
       pcmSources: {},
       readAssetRange: async (_a, _s, _l) => {
@@ -290,7 +292,7 @@ test('AC-05-009: rapid seek leaves no armed abort after final stop', () => {
             durationFlicks: 705_600_000 * 4,
             channelCount: 1,
             acousticProfile: { noiseFloorDb: -60, spectralCentroidHz: 1000, flatness: 0.1 },
-          } as AudioAsset,
+          } as unknown as AudioAsset,
         },
         pcmSources: { a1: new Float32Array(48000 * 4) },
         sampleRate: 48000,

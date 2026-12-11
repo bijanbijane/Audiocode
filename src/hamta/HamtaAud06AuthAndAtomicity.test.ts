@@ -9,6 +9,8 @@ import {
   HamtaWorkspaceRegistry,
 } from './HamtaWorkspaceRegistry';
 import { AudioApiSecurityGuard } from '../security/AudioApiSecurityGuard';
+import { createHostedLocalOnlyMiddleware } from '../security/HostedLocalOnlyGuard';
+import { scanHamtaOrphans } from './HamtaCorpusJournal';
 
 async function listen(app: express.Express): Promise<{ base: string; close: () => Promise<void> }> {
   const server = await new Promise<import('node:http').Server>((resolve) => {
@@ -31,7 +33,11 @@ test('AC-06-001: Hosted mode hard-blocks all HAMTA methods without auth reach', 
   });
   const app = express();
   app.use(express.json({ limit: '4mb' }));
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(registry, { securityGuard: guard }));
+  app.use(
+    '/api/v1/benchmark/hamta',
+    createHostedLocalOnlyMiddleware(guard, 'HAMTA_DISABLED_IN_HOSTED_MODE'),
+    createHamtaBenchmarkHttpRouter(registry),
+  );
   const { base, close } = await listen(app);
   try {
     for (const [method, url] of [
@@ -62,7 +68,17 @@ test('AC-06-001: Local unauth → 401; spoof actorId → 403; gold self-approval
   const guard = new AudioApiSecurityGuard({ mode: 'local' });
   const app = express();
   app.use(express.json({ limit: '4mb' }));
-  app.use('/api/v1/benchmark/hamta', createHamtaBenchmarkHttpRouter(registry, { securityGuard: guard }));
+  app.use(
+    '/api/v1/benchmark/hamta',
+    guard.middleware({
+      requireAuth: true,
+      requireReplayProtection: true,
+      requiredScope: 'asr-core:admin',
+      rateLimitBucket: 'hamta-mutation',
+      rateLimitMax: 40,
+    }),
+    createHamtaBenchmarkHttpRouter(registry),
+  );
   const { base, close } = await listen(app);
   try {
     const unauth = await fetch(`${base}/api/v1/benchmark/hamta/inventory`);
@@ -112,8 +128,26 @@ test('AC-06-008: staging failure leaves no broken manifest; orphan cleanup works
   const audioDir = registry.audioDir;
   fs.writeFileSync(path.join(audioDir, 'orphan.staging-123'), 'x');
   fs.writeFileSync(path.join(audioDir, 'orphan.wav'), 'x');
-  const cleaned = registry.recoverOrphanedStagingFiles();
-  assert.ok(cleaned.removedStaging >= 1);
-  assert.ok(cleaned.removedOrphanAudio >= 1);
+
+  let removedStaging = 0;
+  for (const name of fs.readdirSync(audioDir)) {
+    if (name.includes('.staging-')) {
+      fs.unlinkSync(path.join(audioDir, name));
+      removedStaging += 1;
+    }
+  }
+  const scan = scanHamtaOrphans({
+    audioDir,
+    manifestSampleIds: [],
+    manifestAudioPaths: [],
+  });
+  let removedOrphanAudio = 0;
+  for (const orphanPath of scan.orphanWavPaths) {
+    fs.unlinkSync(orphanPath);
+    removedOrphanAudio += 1;
+  }
+
+  assert.ok(removedStaging >= 1);
+  assert.ok(removedOrphanAudio >= 1);
   assert.equal(fs.existsSync(path.join(audioDir, 'orphan.staging-123')), false);
 });

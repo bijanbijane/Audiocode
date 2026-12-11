@@ -16,6 +16,12 @@ import {
   StudioBootstrapSnapshot,
 } from './StudioBootstrapState';
 
+export { runStudioBootstrapEnvironment } from './StudioBootstrapEnvironment';
+export type {
+  StudioBootstrapEnvironmentOptions,
+  StudioBootstrapEnvironmentResult,
+} from './StudioBootstrapEnvironment';
+
 export interface BootstrapDiagnosticSummary {
   readonly crossOriginIsolated: boolean;
   readonly opfsPersisted: boolean;

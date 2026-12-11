@@ -165,6 +165,40 @@ export interface LocalNeuralTranscriptionResult {
   readonly executionManifest: AsrExecutionManifestV1;
 }
 
+export function materializeLocalNeuralTranscriptionContractFields(
+  segments: readonly LocalNeuralSegment[],
+  params: { readonly audioSha256: string; readonly modelId: string },
+): Pick<
+  LocalNeuralTranscriptionResult,
+  'wordTimingCoverage' | 'rawChunkSegments' | 'canonicalSegments' | 'executionManifest'
+> {
+  const timingAgg = aggregateTimestampGranularity(segments);
+  return {
+    wordTimingCoverage: timingAgg.wordTimingCoverage,
+    rawChunkSegments: segments.map((s) => ({
+      id: s.id,
+      index: s.index,
+      startSec: s.startSec,
+      endSec: s.endSec,
+      text: s.text,
+      role: 'raw_chunk',
+    })),
+    canonicalSegments: segments.map((s) => ({
+      id: s.id,
+      index: s.index,
+      startSec: s.startSec,
+      endSec: s.endSec,
+      text: s.text,
+      role: 'canonical',
+      seamTrimmedPrefixWords: 0,
+    })),
+    executionManifest: buildAsrExecutionManifest({
+      audioSha256: params.audioSha256,
+      modelId: params.modelId,
+    }),
+  };
+}
+
 export interface SherpaJsonOutput {
   lang?: string;
   text?: string;
@@ -2043,10 +2077,10 @@ export class LocalSherpaNeuralEngine {
       audioSha256,
       modelId: model.modelId,
       modelRevisionOrHash:
-        typeof (model as { revision?: string }).revision === 'string'
-          ? (model as { revision: string }).revision
-          : typeof (model as { modelHash?: string }).modelHash === 'string'
-            ? (model as { modelHash: string }).modelHash
+        typeof (model as unknown as { revision?: string }).revision === 'string'
+          ? (model as unknown as { revision: string }).revision
+          : typeof (model as unknown as { modelHash?: string }).modelHash === 'string'
+            ? (model as unknown as { modelHash: string }).modelHash
             : 'UNKNOWN',
       runtimeVersion: SHENAVA_RIZEH_RUNTIME_RELEASE.runtimeVersion || 'UNKNOWN',
       decoder: model.architecture || 'UNKNOWN',
