@@ -22,6 +22,7 @@ import {
   EditProposal,
   EditProposalStatus,
   EditValidationFailure,
+  isWordBoundReviewOverrideCandidate,
 } from './EditDecisionTypes';
 import {
   createSourceSampleInterval,
@@ -497,37 +498,52 @@ export class EditDecisionEngine {
     }
 
     if (target.risk.overallLevel === 'CRITICAL' || target.risk.overallLevel === 'UNKNOWN') {
-      return {
-        ok: false,
-        snapshot: edl,
-        updatedProposal: target,
-        failure: {
-          code: 'CRITICAL_OR_UNKNOWN_RISK',
-          severity: 'ERROR',
-          proposalId,
-          message: `Cannot approve proposal "${proposalId}" because risk level is ${target.risk.overallLevel}.`,
-          actionableFix: 'Resolve blocking risks or reject this proposal.',
-        },
-      };
+      // Engine III: word-bound REVIEW_* may be approved despite CRITICAL overlap risk.
+      // Segment-only / UNKNOWN anchors stay blocked (never fabricate word cuts).
+      if (!isWordBoundReviewOverrideCandidate(target)) {
+        return {
+          ok: false,
+          snapshot: edl,
+          updatedProposal: target,
+          failure: {
+            code: 'CRITICAL_OR_UNKNOWN_RISK',
+            severity: 'ERROR',
+            proposalId,
+            message: `Cannot approve proposal "${proposalId}" because risk level is ${target.risk.overallLevel}.`,
+            actionableFix: 'Resolve blocking risks or reject this proposal.',
+          },
+        };
+      }
     }
 
     // Check unresolved conflicts
     const unresolved = edl.conflicts.filter(
       (c) => !c.resolved && c.involvedProposalIds.includes(proposalId),
     );
+    let resolveConflictIds: readonly string[] = [];
     if (unresolved.length > 0) {
-      return {
-        ok: false,
-        snapshot: edl,
-        updatedProposal: target,
-        failure: {
-          code: 'UNRESOLVED_CONFLICT',
-          severity: 'ERROR',
-          proposalId,
-          message: `Cannot approve proposal "${proposalId}" while unresolved conflicts exist (${unresolved.map((u) => u.type).join(', ')}).`,
-          actionableFix: 'Reject conflicting proposals or revise boundaries so intervals do not collide.',
-        },
-      };
+      // Approving a word-bound mandatory-review op is the human resolution for overlap notices.
+      const humanResolvable = unresolved.every(
+        (c) =>
+          c.resolutionAction === 'REQUIRES_HUMAN_REVIEW' ||
+          c.type === 'PROTECTED_EVENT_OVERLAP' ||
+          c.type === 'SHARED_WORD_CONFLICT',
+      );
+      if (!(isWordBoundReviewOverrideCandidate(target) && humanResolvable)) {
+        return {
+          ok: false,
+          snapshot: edl,
+          updatedProposal: target,
+          failure: {
+            code: 'UNRESOLVED_CONFLICT',
+            severity: 'ERROR',
+            proposalId,
+            message: `Cannot approve proposal "${proposalId}" while unresolved conflicts exist (${unresolved.map((u) => u.type).join(', ')}).`,
+            actionableFix: 'Reject conflicting proposals or revise boundaries so intervals do not collide.',
+          },
+        };
+      }
+      resolveConflictIds = unresolved.map((c) => c.conflictId);
     }
 
     // Ensure no already-approved proposal removes overlapping samples on the same track
@@ -560,6 +576,7 @@ export class EditDecisionEngine {
       reason: options?.reason ?? 'Human reviewer approved proposal (no audio modified yet).',
       actorId: options?.actorId,
       nowMs,
+      resolveConflictIds,
     });
   }
 
@@ -1101,7 +1118,13 @@ export class EditDecisionEngine {
     target: EditProposal,
     nextStatus: EditProposalStatus,
     action: EditDecisionHistoryEntry['action'],
-    options: { readonly reason?: string; readonly actorId?: string; readonly nowMs: number },
+    options: {
+      readonly reason?: string;
+      readonly actorId?: string;
+      readonly nowMs: number;
+      /** Conflict IDs the human decision acknowledges/resolves (Engine III REVIEW_* approve). */
+      readonly resolveConflictIds?: readonly string[];
+    },
   ): HumanDecisionResult {
     const updatedProp: EditProposal = {
       ...target,
@@ -1126,10 +1149,19 @@ export class EditDecisionEngine {
       p.proposalId === target.proposalId ? updatedProp : p,
     );
 
+    const resolveSet = new Set(options.resolveConflictIds ?? []);
+    const nextConflicts =
+      resolveSet.size === 0
+        ? edl.conflicts
+        : edl.conflicts.map((c) =>
+            resolveSet.has(c.conflictId) ? { ...c, resolved: true as const } : c,
+          );
+
     const draft: EditDecisionListSnapshot = {
       ...edl,
       edlVersion: edl.edlVersion + 1,
       proposals: nextProposals,
+      conflicts: nextConflicts,
       decisionHistory: [...edl.decisionHistory, historyEntry],
       modifiedAtMs: options.nowMs,
     };

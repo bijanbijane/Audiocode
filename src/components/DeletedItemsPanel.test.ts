@@ -45,3 +45,13 @@ test('SuggestionsPanel confirm CTA uses product contract copy', () => {
   assert.match(src, /Confirm and Apply Deletions/);
   assert.match(src, /تأیید و اعمال حذف‌ها/);
 });
+
+test('TranscriptPanel keyboard Mark Deleted requires confirmation modal', () => {
+  const src = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/TranscriptPanel.tsx'),
+    'utf8',
+  );
+  assert.match(src, /dataTestId="transcript-confirm-soft-delete-modal"/);
+  assert.match(src, /setConfirmSoftDeleteTokenIds\(ids\)/);
+  assert.match(src, /data-testid="btn-confirm-transcript-soft-delete"/);
+});

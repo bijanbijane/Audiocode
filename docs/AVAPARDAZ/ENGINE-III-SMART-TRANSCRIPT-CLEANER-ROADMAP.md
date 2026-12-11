@@ -65,6 +65,8 @@ Transcript (+ optional PCM / word timings)
 | E3-G06 | Side-by-side original vs cleaned excerpt incomplete on EDL cards | P2 | **Fixed** |
 | E3-G07 | Word-end timing from ASR still estimated (`R03-14`) — acoustic cut precision debt | P0 (upstream) | Retained; not invented timestamps |
 | E3-G08 | Full Persian human-reviewed precision/recall benchmark dataset incomplete | P1 (eval) | Retained blocker |
+| E3-G09 | Keyboard Delete applied soft-delete without modal | P1 | **Fixed** (`TranscriptPanel` confirm) |
+| E3-G10 | Approved `REVIEW_FALSE_START` blocked from ApplicationReady / Engine 03 render | P1 | **Fixed** (still requires explicit APPROVE; never auto) |
 
 ---
 

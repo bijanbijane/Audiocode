@@ -64,6 +64,7 @@ import { formatNumberForLocale, formatStudioTimecode } from '../utils/formatters
 import type { AlignmentResult } from '../hamta/HamtaAlignmentEngine';
 import type { HamtaWorkflowState } from '../workflow/StudioWorkflowController';
 import { AlignmentDiagnosticsPanel } from './shahab/AlignmentDiagnosticsPanel';
+import { AccessibleModal } from './AccessibleModal';
 import {
   isStudioNextStepCtaVisible,
   labelsForStudioNextStepPhase,
@@ -666,6 +667,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   const [windowPage, setWindowPage] = useState<number>(0);
   const [showInterWordPauses, setShowInterWordPauses] = useState<boolean>(true);
   const [focusPulseActive, setFocusPulseActive] = useState<boolean>(false);
+  const [confirmSoftDeleteTokenIds, setConfirmSoftDeleteTokenIds] = useState<readonly string[] | null>(
+    null,
+  );
 
   const hasLocalAsrReady = Boolean(
     shahabRuntimeStatus?.available ||
@@ -1086,7 +1090,12 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         if (deletedWordTokenIds.includes(tok.id)) {
           onRestoreWord?.(tok.id);
         } else {
-          onDeleteSelectedWords?.([tok.id]);
+          // Engine III product contract: manual deletion requires explicit confirmation.
+          const ids =
+            selectedTokenIds.includes(tok.id) && selectedTokenIds.length > 0
+              ? selectedTokenIds
+              : [tok.id];
+          setConfirmSoftDeleteTokenIds(ids);
         }
         return;
       }
@@ -1125,10 +1134,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       anchorTokenIndex,
       deletedWordTokenIds,
       isFa,
-      onDeleteSelectedWords,
       onRestoreWord,
       onSeekSec,
       onSyncTimelineSelection,
+      selectedTokenIds,
       setSelectedTokenIds,
       syncSelectionToTimeline,
       tokens,
@@ -2622,6 +2631,53 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           </div>
         )}
       </div>
+
+      <AccessibleModal
+        isOpen={confirmSoftDeleteTokenIds !== null}
+        onClose={() => setConfirmSoftDeleteTokenIds(null)}
+        labelledBy="transcript-confirm-soft-delete-title"
+        dir={isFa ? 'rtl' : 'ltr'}
+        dataTestId="transcript-confirm-soft-delete-modal"
+      >
+        <div className="bg-[var(--avp-surface)] rounded-xl border border-[var(--avp-border)] shadow-xl max-w-md w-[min(92vw,28rem)] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--avp-border)] space-y-1.5">
+            <h3
+              id="transcript-confirm-soft-delete-title"
+              className="text-sm font-bold text-[var(--avp-text)]"
+            >
+              {isFa ? 'تأیید علامت حذف متن' : 'Confirm text Mark Deleted'}
+            </h3>
+            <p className="text-[12px] text-[var(--avp-text-secondary)] leading-relaxed">
+              {isFa
+                ? `${formatNumberForLocale(confirmSoftDeleteTokenIds?.length ?? 0, { persianDigits })} واژه در رونویسی علامت حذف می‌شوند. صوت بدون تغییر می‌ماند و بازگردانی ممکن است.`
+                : `${confirmSoftDeleteTokenIds?.length ?? 0} word(s) will be soft-deleted in the transcript. Audio stays unchanged and can be restored.`}
+            </p>
+          </div>
+          <div className="px-5 py-3 flex justify-end gap-2">
+            <button
+              type="button"
+              className="avp-btn avp-btn-outline"
+              onClick={() => setConfirmSoftDeleteTokenIds(null)}
+            >
+              {isFa ? 'انصراف' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              data-testid="btn-confirm-transcript-soft-delete"
+              className="avp-btn avp-btn-primary"
+              onClick={() => {
+                const ids = confirmSoftDeleteTokenIds;
+                setConfirmSoftDeleteTokenIds(null);
+                if (ids && ids.length > 0) {
+                  void onDeleteSelectedWords?.(ids);
+                }
+              }}
+            >
+              {isFa ? 'تأیید حذف متن' : 'Confirm deletion'}
+            </button>
+          </div>
+        </div>
+      </AccessibleModal>
     </section>
   );
 };
