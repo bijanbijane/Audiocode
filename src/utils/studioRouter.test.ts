@@ -85,6 +85,16 @@ test('parseStudioRoute resolves /account and /admin panel shells', () => {
   assert.equal(admin.isNotFound, false);
 });
 
+test('parseStudioRoute resolves /admin/analytics', () => {
+  const parsed = parseStudioRoute({ pathname: '/admin/analytics', search: '' });
+  assert.equal(parsed.appView, 'admin-analytics');
+  assert.equal(parsed.isNotFound, false);
+  assert.equal(
+    buildStudioRouteUrl({ appView: 'admin-analytics' }, 'http://localhost:3000/projects'),
+    '/admin/analytics',
+  );
+});
+
 test('buildStudioRouteUrl produces clean canonical URLs for projects, studio, and all lab views', () => {
   assert.equal(
     buildStudioRouteUrl({ appView: 'projects' }, 'http://localhost:3000/studio/abc?view=studio'),

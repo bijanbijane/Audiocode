@@ -57,6 +57,8 @@ import { isLabModeEnabled } from './utils/labMode';
 import { buildStudioRouteUrl, parseStudioRoute } from './utils/studioRouter';
 import { PanelAppRoot } from './panels/PanelAppRoot';
 import { parsePanelRoute } from './panels/panelRoutes';
+import { AdminAnalyticsPage } from './components/analytics/AdminAnalyticsPage';
+import { usePlatformAccount } from './platform/PlatformAccountContext';
 import { matchesShortcutBinding } from './utils/shortcuts';
 import { usePWAInstall } from './ui/pwa/PWAInstallControls';
 import {
@@ -411,9 +413,10 @@ export default function App() {
   const [settingsSaveStatus, setSettingsSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
-  const [appView, setAppView] = useState<'projects' | 'studio' | 'account' | 'admin' | 'not-found'>(() =>
-    initialRoute.isNotFound ? 'not-found' : initialRoute.appView,
-  );
+  const platformAccount = usePlatformAccount();
+  const [appView, setAppView] = useState<
+    'projects' | 'studio' | 'account' | 'admin' | 'admin-analytics' | 'not-found'
+  >(() => (initialRoute.isNotFound ? 'not-found' : initialRoute.appView));
   useEffect(() => {
     document.documentElement.dataset.appView = appView;
     return () => { delete document.documentElement.dataset.appView; };
@@ -6678,6 +6681,17 @@ export default function App() {
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: mappedTab });
     }
   };
+
+  if (appView === 'admin-analytics') {
+    return (
+      <AdminAnalyticsPage
+        locale={isFa ? 'fa' : 'en'}
+        accessToken={platformAccount?.snapshot.session?.accessToken ?? null}
+        isAdmin={platformAccount?.account?.role === 'ADMIN'}
+        onBack={() => navigateRoute({ appView: 'projects' })}
+      />
+    );
+  }
 
   if (appView === 'account' || appView === 'admin') {
     return <PanelAppRoot route={parsePanelRoute()} />;

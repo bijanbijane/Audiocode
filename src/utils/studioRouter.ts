@@ -1,7 +1,7 @@
 import { isLabModeEnabled } from './labMode';
 import { parsePanelRoute } from '../panels/panelRoutes';
 
-export type StudioAppView = 'projects' | 'studio' | 'account' | 'admin' | 'not-found';
+export type StudioAppView = 'projects' | 'studio' | 'account' | 'admin' | 'admin-analytics' | 'not-found';
 export type StudioWorkspaceTab =
   | 'studio'
   | 'graph'
@@ -69,6 +69,17 @@ export function parseStudioRoute(locationLike?: {
   const queryProject = params.get('project')?.trim() || null;
   const queryView = params.get('view')?.trim().toLowerCase();
   const queryTab = params.get('tab')?.trim().toLowerCase();
+
+  // Admin analytics must win over the generic /admin panel shell.
+  if (path === '/admin/analytics') {
+    return {
+      appView: 'admin-analytics',
+      projectId: null,
+      activeTab: 'studio',
+      isLabMode: false,
+      isNotFound: false,
+    };
+  }
 
   const panel = parsePanelRoute({ pathname: path });
   if (panel.isPanel && panel.appView) {
@@ -200,6 +211,8 @@ export function buildStudioRouteUrl(
     url.pathname = '/not-found';
   } else if (target.appView === 'account') {
     url.pathname = '/account';
+  } else if (target.appView === 'admin-analytics') {
+    url.pathname = '/admin/analytics';
   } else if (target.appView === 'admin') {
     url.pathname = '/admin';
   } else if (target.appView === 'projects') {

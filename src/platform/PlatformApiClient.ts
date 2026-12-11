@@ -14,6 +14,29 @@ export interface PlatformApiAccount {
   readonly userId: string;
   readonly email: string;
   readonly status: 'ACTIVE' | 'SUSPENDED' | 'DELETED';
+  /** Advisory UI gate only — backend enforces Admin via users.role (AP-D2). */
+  readonly role?: 'USER' | 'ADMIN';
+}
+
+export interface PlatformApiAnalyticsTrafficSummary {
+  readonly contractVersion: string;
+  readonly from: string;
+  readonly to: string;
+  readonly totals: {
+    readonly events: number;
+    readonly uniqueActors: number;
+  };
+  readonly byEvent: ReadonlyArray<{ readonly eventName: string; readonly count: number }>;
+  readonly bySurface: ReadonlyArray<{ readonly surface: string; readonly count: number }>;
+  readonly byDay: ReadonlyArray<{
+    readonly day: string;
+    readonly count: number;
+    readonly uniqueActors: number;
+  }>;
+  readonly byReferrerClass: ReadonlyArray<{
+    readonly referrerClass: string;
+    readonly count: number;
+  }>;
 }
 
 export interface PlatformApiPublicKeyInfo {
@@ -232,6 +255,26 @@ export class PlatformApiClient {
       method: 'GET',
       headers: { Authorization: `Bearer ${accessToken}` },
     });
+  }
+
+  public getAdminAnalyticsTraffic(
+    accessToken: string,
+    range?: { readonly from?: string; readonly to?: string },
+  ): Promise<PlatformApiAnalyticsTrafficSummary> {
+    if (typeof accessToken !== 'string' || !accessToken.trim()) {
+      throw new Error('PLATFORM_API_ACCESS_TOKEN_REQUIRED');
+    }
+    const params = new URLSearchParams();
+    if (range?.from) params.set('from', range.from);
+    if (range?.to) params.set('to', range.to);
+    const query = params.toString();
+    return this.request(
+      `/api/v1/admin/analytics/traffic${query ? `?${query}` : ''}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
   }
 
   public recordUsageEvent(
