@@ -60,3 +60,11 @@ test('FINAL_CONFIRM hides next-step CTA; labels mention Hamta and third engine',
   assert.match(labelsForStudioNextStepPhase('HAMTA_ALIGN').ariaFa, /همتا/);
   assert.match(labelsForStudioNextStepPhase('SMART_EDIT').ariaFa, /موتور سوم|تدوین/);
 });
+
+test('FINAL_CONFIRM copy routes human approval to EDL / Engine III review', () => {
+  const labels = labelsForStudioNextStepPhase('FINAL_CONFIRM');
+  assert.match(labels.helperFa, /بازبینی EDL|موتور سوم/);
+  assert.match(labels.helperEn, /EDL review|Engine III/i);
+  assert.match(labels.ariaEn, /EDL review|Engine III/i);
+  assert.doesNotMatch(labels.helperEn, /suggestions panel/i);
+});

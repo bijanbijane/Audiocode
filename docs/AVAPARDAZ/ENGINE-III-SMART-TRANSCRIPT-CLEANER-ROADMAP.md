@@ -73,6 +73,7 @@ Transcript (+ optional PCM / word timings)
 | E3-G14 | Approved `REVIEW_SELF_CORRECTION` blocked from ApplicationReady / render | P1 | **Fixed** (word-bound + explicit APPROVE) |
 | E3-G15 | Dual cleaner UI defaulted to legacy Suggestions over EDL | P2 | **Fixed** (inspector defaults to EDL) |
 | E3-G16 | No synthetic Persian Engine III smoke fixtures | P2 | **Fixed** (`PersianEngineIiiSmoke` + fixtures); full eval corpus still E3-G08 |
+| E3-G17 | FINAL_CONFIRM / review CTA still pointed at SuggestionsPanel | P1 | **Fixed** (EDL focus + copy) |
 
 ---
 

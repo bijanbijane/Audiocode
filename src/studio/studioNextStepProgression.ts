@@ -77,12 +77,14 @@ export function labelsForStudioNextStepPhase(
       return {
         buttonFa: 'تأیید ویرایش نهایی',
         buttonEn: 'Confirm final edit',
-        ariaFa: 'مرحله آخر: تأیید و اعمال طرح ویرایش نهایی',
-        ariaEn: 'Final step: confirm and apply the edit plan',
+        ariaFa: 'مرحله آخر: تأیید و اعمال پیشنهادهای موتور سوم در بازبینی EDL',
+        ariaEn: 'Final step: approve and apply Engine III proposals in EDL review',
         titleFa: 'مرحله آخر تأیید برای ویرایش نهایی است؛ دکمه مرحله بعد دیگر نمایش داده نمی‌شود.',
         titleEn: 'Final step is confirmation for editing; the next-step button is hidden.',
-        helperFa: 'پیشنهادها آماده است؛ در پنل پیشنهادها تأیید کنید و طرح ویرایش را اعمال کنید.',
-        helperEn: 'Proposals are ready; confirm and apply the edit plan in the suggestions panel.',
+        helperFa:
+          'پیشنهادهای موتور سوم آماده است؛ در بازبینی EDL تأیید کنید و «تأیید و اعمال حذف‌ها» را بزنید.',
+        helperEn:
+          'Engine III proposals are ready; approve them in EDL review, then Confirm and Apply Deletions.',
       };
   }
 }

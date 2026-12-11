@@ -74,6 +74,14 @@ test('UnifiedEditorialInspector defaults to EDL Engine III surface', () => {
   assert.match(src, /chooseFocus/);
 });
 
+test('App routes Smart Edit completion and review step to EDL inspector', () => {
+  const src = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.match(src, /requestInspectorFocus\('edl'\)/);
+  assert.match(src, /requestedFocusNonce: inspectorFocusNonce/);
+  assert.match(src, /بازبینی EDL/);
+  assert.equal(src.includes("setInspectorRequestedFocus('unified')"), false);
+});
+
 test('DeletedItemsPanel surfaces EDL vs manual soft-delete origin', () => {
   const src = fs.readFileSync(
     path.join(process.cwd(), 'src/components/DeletedItemsPanel.tsx'),
