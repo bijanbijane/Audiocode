@@ -16,7 +16,7 @@ Terminal alternatives: `BLOCKED_EXTERNAL_ACTION` | `NOT_APPLICABLE_WITH_EVIDENCE
 | REQ-A007 | AUDIT-007 | P3 | No repeated 404 for unavailable Shahab HTTP; honest status | OPEN |
 | REQ-A008 | AUDIT-008 | P3 | Dead shells not production-mounted; archive proven | IMPLEMENTING |
 | REQ-A009 | AUDIT-009 | P3 | Lockfile policy + CI enforce; deterministic install | OPEN |
-| REQ-A010 | AUDIT-010 | P3 | Staging docs match live deploy SHA/tests | OPEN |
+| REQ-A010 | AUDIT-010 | P3 | Staging docs match live deploy SHA/tests | VERIFIED_CLOSED |
 | REQ-A011 | AUDIT-011 | P3 | App orchestration slice extracted; Root composes | OPEN |
 | REQ-A012 | AUDIT-012 | P3 | D1 table count evidence via schema query; metadata gap documented | OPEN |
 

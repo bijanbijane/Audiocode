@@ -22,7 +22,7 @@ Terminal alternatives: `BLOCKED_EXTERNAL_ACTION` | `NOT_APPLICABLE_WITH_EVIDENCE
 | AUDIT-007 | P3 | Shahab HTTP host gate; no 404 spam on Workers | VERIFIED_CLOSED | `ShahabLocalHttpClient.status.test.ts` HOST_UNSUPPORTED |
 | AUDIT-008 | P3 | Dead shells not production-mounted | VERIFIED_CLOSED | `archivedShellsNotMounted.test.ts` |
 | AUDIT-009 | P3 | Bun primary + CI lockfile policy | VERIFIED_CLOSED | `check-package-manager-policy.mjs` + CI step |
-| AUDIT-010 | P3 | Staging docs match live tip SHA | IMPLEMENTING | Pending tip redeploy via main workflow |
+| AUDIT-010 | P3 | Staging docs match live tip SHA | VERIFIED_CLOSED | STAGING.md tip `bc5df11` + Worker versions + smoke matrix |
 | AUDIT-011 | P3 | First App orchestration slice | VERIFIED_CLOSED | projectOpen + useStudioWorkflowStage tests |
 | AUDIT-012 | P3 | D1 schema count via sqlite_master | NOT_APPLICABLE_WITH_EVIDENCE | `AUDIT-012-D1-SCHEMA-METADATA.md`; list metadata BLOCKED_EXTERNAL |
 

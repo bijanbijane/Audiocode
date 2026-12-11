@@ -3,15 +3,15 @@
 **Status:** PARTIALLY COMPLETED — **Production deploy NOT authorized**  
 **Prepared:** 2026-12-11  
 **Integration PR:** https://github.com/bijanbijane/Audiocode/pull/19  
-**Intended Production SHA:** tip of `main` after PR #19 merges (record exact SHA post-merge)
+**Recorded `main` tip (Staging-deployed):** `bc5df117d8dedfdc5b873acd3c92e9779e8839f7`
 
 ## Gate summary
 
 | Gate | Result |
 |---|---|
 | Forensic findings dispositioned | YES — see `MASTER-AUDIT-CLOSURE-MATRIX.md` |
-| Tip integrated to `main` | PENDING PR #19 CI + merge |
-| Staging tip redeploy + smokes | PENDING post-merge workflow |
+| Tip integrated to `main` | YES — PR #19 + follow-up typecheck fix |
+| Staging tip redeploy + smokes | YES — workflow `48850365286`; see `cloudflare/STAGING.md` |
 | Adobe host qualification | BLOCKED_EXTERNAL_ACTION |
 | Multi-browser / SR / usability | BLOCKED_EXTERNAL_ACTION |
 | Level-3 Production deploy approval | **NOT GRANTED** — stop here |
