@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import {execFileSync} from 'node:child_process';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
@@ -185,7 +186,7 @@ export default defineConfig(({mode}) => {
           }
         },
       },
-      // Emits dist/release-manifest.json with real SHA-256 asset hashes and compatibility contract.
+      // Emits dist/release-manifest.json with asset SHA-256 + git/lock provenance (AC-14-014).
       {
         name: 'avapardaz-release-manifest',
         apply: 'build',
@@ -197,22 +198,69 @@ export default defineConfig(({mode}) => {
           const distDir = resolvedBuildOutDir;
           if (!fs.existsSync(distDir)) return;
           const assets = collectDistAssets(distDir, distDir);
-          const releaseManifest = {
+          const repoRoot = path.resolve(__dirname);
+          const lockPath = path.join(repoRoot, 'package-lock.json');
+          if (!fs.existsSync(lockPath)) {
+            throw new Error('RELEASE_MANIFEST_MISSING:dependencyLockDigest (package-lock.json)');
+          }
+          const dependencyLockDigest = crypto.createHash('sha256').update(fs.readFileSync(lockPath)).digest('hex');
+          let gitSha = process.env.GITHUB_SHA?.trim() || process.env.AVAPARDAZ_GIT_SHA?.trim() || '';
+          let gitRef = process.env.GITHUB_REF_NAME?.trim() || process.env.AVAPARDAZ_GIT_REF?.trim() || 'DETACHED';
+          let dirtyState = false;
+          if (!gitSha) {
+            try {
+              gitSha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: repoRoot, encoding: 'utf8'}).trim();
+              try {
+                gitRef = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+                  cwd: repoRoot,
+                  encoding: 'utf8',
+                }).trim();
+              } catch {
+                /* detached */
+              }
+              dirtyState =
+                execFileSync('git', ['status', '--porcelain'], {cwd: repoRoot, encoding: 'utf8'}).trim().length > 0;
+            } catch {
+              throw new Error('RELEASE_MANIFEST_MISSING:gitSha');
+            }
+          }
+          if (!gitSha) throw new Error('RELEASE_MANIFEST_MISSING:gitSha');
+          const builtAtIso = new Date().toISOString();
+          const buildId =
+            process.env.AVAPARDAZ_BUILD_ID?.trim() ||
+            `avp-${builtAtIso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-web`;
+          const buildWorkflowRunId =
+            process.env.GITHUB_RUN_ID?.trim() || process.env.AVAPARDAZ_WORKFLOW_RUN_ID?.trim() || 'local-dev';
+          const draft: Record<string, unknown> = {
             productName: 'Avapardaz',
             appVersion: '2.0.0-beta.1',
-            buildId: process.env.AVAPARDAZ_BUILD_ID?.trim() || `avp-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-web`,
-            builtAtIso: new Date().toISOString(),
+            buildId,
+            builtAtIso,
+            repository: 'bijanbijane/Audiocode',
+            gitSha,
+            gitRef,
+            dirtyState,
+            buildWorkflowRunId,
+            dependencyLockDigest,
+            attestationStatus: buildWorkflowRunId === 'local-dev' ? 'LOCAL_DEV' : 'PRESENT',
             projectSchemaVersion: 2,
             edlSchemaVersion: 2,
             backupSchemaVersion: 1,
             modelManifestSchemaVersion: 1,
             renderCheckpointSchemaVersion: 1,
             supportedLocalModelRuntimes: ['sherpa-onnx-cpu', 'onnxruntime-web-wasm'],
-            serviceWorkerCacheVersion: `avapardaz-${process.env.AVAPARDAZ_BUILD_ID?.trim() || 'local-web-build'}`,
+            serviceWorkerCacheVersion: `avapardaz-${buildId}`,
+            seoPath: 'B',
+            publicReleaseBlocked: true,
             assetCount: assets.length,
             totalBytes: assets.reduce((sum, item) => sum + item.bytes, 0),
             assets,
           };
+          const manifestDigest = crypto
+            .createHash('sha256')
+            .update(JSON.stringify(draft))
+            .digest('hex');
+          const releaseManifest = {...draft, manifestDigest};
           fs.writeFileSync(
             path.join(distDir, 'release-manifest.json'),
             JSON.stringify(releaseManifest, null, 2),

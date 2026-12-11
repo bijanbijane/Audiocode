@@ -6,6 +6,16 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
+## AUD-14 Staging freshness gate (AC-14-013)
+
+- Policy: `docs/ops/STAGING_FRESHNESS_POLICY.md` + `docs/ops/staging-freshness-allowlist.json`
+- Check: `node scripts/check-staging-freshness.mjs --expected <mainSha> --deployed <manifest.gitSha>`
+- **Do not claim** that Staging proves current-main SEO unless `gitSha` matches exact
+  current-main or an approved release-candidate SHA.
+- Layers must be reported separately: source audited ≠ artifact deployed ≠ Production deployed.
+- Historical snapshot below (2026-12-04 / `6022e37…`) is **stale relative to current-main**
+  until a fresh Staging deploy with provenance is recorded.
+
 ## Latest verified live Staging state — 2026-12-04
 
 ### Frontend deployment

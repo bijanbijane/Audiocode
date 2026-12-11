@@ -1,6 +1,6 @@
 import { isLabModeEnabled } from './labMode';
 
-export type StudioAppView = 'projects' | 'studio';
+export type StudioAppView = 'projects' | 'studio' | 'not-found';
 export type StudioWorkspaceTab =
   | 'studio'
   | 'graph'
@@ -16,6 +16,7 @@ export interface ParsedStudioRoute {
   projectId: string | null;
   activeTab: StudioWorkspaceTab;
   isLabMode: boolean;
+  isNotFound: boolean;
 }
 
 const LAB_ROUTE_TABS: Record<string, StudioWorkspaceTab> = {
@@ -75,6 +76,18 @@ export function parseStudioRoute(locationLike?: {
       projectId: queryProject,
       activeTab: LAB_ROUTE_TABS[path],
       isLabMode: true,
+      isNotFound: false,
+    };
+  }
+
+  // Unknown /lab/* must not silently map to Projects (AC-14-008).
+  if (path.startsWith('/lab/')) {
+    return {
+      appView: 'not-found',
+      projectId: null,
+      activeTab: 'studio',
+      isLabMode: false,
+      isNotFound: true,
     };
   }
 
@@ -97,16 +110,18 @@ export function parseStudioRoute(locationLike?: {
       projectId: validPathId ?? queryProject,
       activeTab: resolvedTab,
       isLabMode: queryLab,
+      isNotFound: false,
     };
   }
 
   // Clean projects hub path: /projects or /
-  if (path === '/projects') {
+  if (path === '/projects' || path === '/') {
     return {
       appView: 'projects',
       projectId: null,
       activeTab: 'studio',
       isLabMode: queryLab,
+      isNotFound: false,
     };
   }
 
@@ -117,6 +132,7 @@ export function parseStudioRoute(locationLike?: {
       projectId: queryProject,
       activeTab: queryView,
       isLabMode: true,
+      isNotFound: false,
     };
   }
 
@@ -128,14 +144,17 @@ export function parseStudioRoute(locationLike?: {
       projectId: queryProject,
       activeTab: resolvedTab,
       isLabMode: queryLab,
+      isNotFound: false,
     };
   }
 
+  // AC-14-008 — unknown paths are intentional not-found (not Projects hub).
   return {
-    appView: 'projects',
+    appView: 'not-found',
     projectId: null,
     activeTab: 'studio',
-    isLabMode: queryLab,
+    isLabMode: false,
+    isNotFound: true,
   };
 }
 
@@ -165,7 +184,9 @@ export function buildStudioRouteUrl(
     }
   }
 
-  if (target.appView === 'projects') {
+  if (target.appView === 'not-found') {
+    url.pathname = '/not-found';
+  } else if (target.appView === 'projects') {
     url.pathname = '/projects';
   } else if (
     currentlyLab &&
