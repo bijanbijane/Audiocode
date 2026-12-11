@@ -52,6 +52,7 @@ import {
   NodePublicAsrInferenceExecutor,
   PublicInferenceExecutionError,
 } from './NodePublicAsrInferenceExecutor';
+import { DataPlaneIdempotencyStore } from './DataPlaneIdempotencyStore';
 
 const VALID_DOMAIN_PROFILES = new Set<string>([
   'general',
@@ -72,14 +73,6 @@ const FORBIDDEN_LEGACY_TRANSCRIPTION_FIELDS = [
   'pcm_base64_preview',
 ] as const;
 
-interface StoredIdempotencyRecord {
-  scopedKey: string;
-  payloadHash: string;
-  httpStatus: number;
-  responseBody: unknown;
-  expiresAtMs: number;
-}
-
 export interface CreateBinaryTranscriptionParams {
   bearerToken: string;
   idempotencyKey?: string;
@@ -95,17 +88,24 @@ export interface CreateBinaryTranscriptionParams {
 
 export class PlatformDataPlaneGateway {
   private readonly jobs = new Map<string, PublicTranscriptionJobRecord>();
-  private readonly idempotencyStore = new Map<string, StoredIdempotencyRecord>();
+  /** AC-06-007: durable idempotency with reserve-before-decode (Local only; Hosted hard-disabled). */
+  private readonly idempotencyStore: DataPlaneIdempotencyStore;
   private readonly streamingGateway = new StreamingSessionGatewayManager(16, 4);
   public readonly intelligenceOrchestrator: SpeechIntelligenceOrchestrator;
   private readonly inferenceExecutor: PublicAsrInferenceExecutor;
 
   constructor(
     private readonly controlPlane: PlatformControlPlaneService,
-    inferenceExecutor?: PublicAsrInferenceExecutor
+    inferenceExecutor?: PublicAsrInferenceExecutor,
+    idempotencyStore?: DataPlaneIdempotencyStore,
   ) {
     this.intelligenceOrchestrator = new SpeechIntelligenceOrchestrator(controlPlane);
     this.inferenceExecutor = inferenceExecutor ?? new NodePublicAsrInferenceExecutor();
+    this.idempotencyStore =
+      idempotencyStore ??
+      new DataPlaneIdempotencyStore(
+        process.env.AVAPARDAZ_DATAPLANE_IDEMPOTENCY_DIR?.trim() || undefined,
+      );
   }
 
   private hashCanonicalPayload(payload: unknown): string {
@@ -451,6 +451,56 @@ export class PlatformDataPlaneGateway {
       };
     }
 
+    // AC-06-007: reserve idempotency key BEFORE decode/inference.
+    const idempKey = params.idempotencyKey?.trim();
+    const scopedKey = idempKey
+      ? `${auth.organization.id}::POST:/v1/audio/transcriptions::${idempKey}`
+      : null;
+    const optionsHash = this.hashCanonicalPayload({
+      model: modelId,
+      language,
+      timestamps,
+      diarization,
+      domain_profile: domainProfile,
+      execution_mode: 'batch',
+      region_id: regionCheck.region.regionId,
+      metadata,
+    });
+    if (scopedKey) {
+      const reserved = this.idempotencyStore.reserveBeforeDecode({
+        scopedKey,
+        optionsHash,
+      });
+      if (reserved.outcome === 'CONFLICT') {
+        params.audioStream.resume();
+        return {
+          status: 409,
+          body: buildPlatformErrorEnvelope({
+            code: 'IDEMPOTENCY_CONFLICT',
+            message:
+              'Idempotency-Key was reused with a different audio payload or transcription option set.',
+            requestId: reqId,
+          }),
+        };
+      }
+      if (reserved.outcome === 'REPLAY' && reserved.record.httpStatus !== null) {
+        params.audioStream.resume();
+        return { status: reserved.record.httpStatus, body: reserved.record.responseBody };
+      }
+      if (reserved.outcome === 'BUSY') {
+        params.audioStream.resume();
+        return {
+          status: 409,
+          body: buildPlatformErrorEnvelope({
+            code: 'IDEMPOTENCY_IN_PROGRESS',
+            message: 'Idempotency-Key is already being processed.',
+            requestId: reqId,
+            retryable: true,
+          }),
+        };
+      }
+    }
+
     // 7. Stream binary upload -> private temp file -> constrained FFmpeg decode -> canonical 16kHz PCM verification
     let artifact: PublicAudioArtifact | null = null;
     try {
@@ -465,8 +515,6 @@ export class PlatformDataPlaneGateway {
         abortSignal: params.abortSignal,
       });
 
-      // 8. Canonical 24-hour Idempotency check bound to audioSha256 + normalized options
-      const idempKey = params.idempotencyKey?.trim();
       const canonicalDigest = this.hashCanonicalPayload({
         audioSha256: artifact.audioSha256,
         model: modelId,
@@ -478,25 +526,6 @@ export class PlatformDataPlaneGateway {
         region_id: regionCheck.region.regionId,
         metadata,
       });
-
-      if (idempKey) {
-        const scopedKey = `${auth.organization.id}::POST:/v1/audio/transcriptions::${idempKey}`;
-        const existing = this.idempotencyStore.get(scopedKey);
-        if (existing && existing.expiresAtMs > Date.now()) {
-          if (existing.payloadHash !== canonicalDigest) {
-            return {
-              status: 409,
-              body: buildPlatformErrorEnvelope({
-                code: 'IDEMPOTENCY_CONFLICT',
-                message:
-                  'Idempotency-Key was reused with a different audio payload or transcription option set.',
-                requestId: reqId,
-              }),
-            };
-          }
-          return { status: existing.httpStatus, body: existing.responseBody };
-        }
-      }
 
       // 9. Atomic Budget & Quota Reservation using strictly server-verified decoded duration
       const verifiedAudioDurationMs = artifact.durationMs;
@@ -696,19 +725,19 @@ export class PlatformDataPlaneGateway {
         created_at: job.createdAtIso,
       };
 
-      if (idempKey) {
-        const scopedKey = `${auth.organization.id}::POST:/v1/audio/transcriptions::${idempKey}`;
-        this.idempotencyStore.set(scopedKey, {
-          scopedKey,
+      if (scopedKey) {
+        this.idempotencyStore.complete(scopedKey, {
           payloadHash: canonicalDigest,
           httpStatus: 200,
           responseBody: publicResponse,
-          expiresAtMs: Date.now() + 86400_000,
         });
       }
 
       return { status: 200, body: publicResponse };
     } catch (err) {
+      if (scopedKey) {
+        this.idempotencyStore.fail(scopedKey);
+      }
       if (err instanceof PublicAudioIngestError) {
         const mappedCode =
           err.code === 'AUDIO_DURATION_EXCEEDED'

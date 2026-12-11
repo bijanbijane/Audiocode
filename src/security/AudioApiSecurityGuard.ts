@@ -323,7 +323,15 @@ export function issueSignedAudioSessionToken(params: {
     scopes:
       params.scopes ??
       (params.mode === 'local'
-        ? ['shahab:transcribe', 'shahab:admin', 'smart-edit:*', 'asr-core:*', 'processing:*']
+        ? [
+            'shahab:transcribe',
+            'shahab:admin',
+            'smart-edit:*',
+            'asr-core:*',
+            'processing:*',
+            'hamta:write',
+            'hamta:review',
+          ]
         : ['shahab:transcribe', 'smart-edit:*']),
     iat: now,
     exp: expiresAtMs,

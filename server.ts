@@ -49,14 +49,8 @@ import {
   GLOBAL_PLATFORM_CONTROL_PLANE,
   PHASE10_PUBLIC_MODEL_CATALOG,
 } from './src/platform/PlatformControlPlaneEngine.ts';
-import {
-  createRequireSandboxStudioAccess,
-  getSandboxStudioScope,
-} from './src/platform/SandboxStudioAccessMiddleware.ts';
-import {
-  createExpressDomainRegistry,
-  mountExpressDomainRouters,
-} from './src/platform/ExpressDomainRegistrar.ts';
+import type { OrganizationRole } from './src/platform/PlatformContractsAndSchemas.ts';
+import { getActiveOrganizationRoleForOperation } from './src/security/AuthorizationPolicyEngine.ts';
 import { PlatformDataPlaneGateway } from './src/platform/PlatformDataPlaneGateway.ts';
 import { PlatformControlPlaneGateway } from './src/platform/PlatformControlPlaneGateway.ts';
 import { createPlatformControlPlaneHttpRouter } from './src/platform/PlatformControlPlaneHttpRouter.ts';
@@ -113,13 +107,79 @@ import {
   AudioApiSecurityGuard,
   resolveServerBindHost,
 } from './src/security/AudioApiSecurityGuard.ts';
+import { createHostedLocalOnlyMiddleware } from './src/security/HostedLocalOnlyGuard.ts';
 import { createLocalModelArtifactHttpRouter } from './src/lifecycle/LocalModelArtifactHttpRouter.ts';
 import {
   forwardPlatformApiCompatibilityRequest,
   normalizeLegacyPlatformLeaseRequestBody,
 } from './src/platform/PlatformApiCompatibilityProxy.ts';
+import { buildContinuousLearningPublicStatus } from './src/ai-engine/asr/ContinuousLearningStatusProjection.ts';
+import { resolveTrustedFeedbackTenantId } from './src/ai-engine/asr/ContinuousLearningTenantPolicy.ts';
+import { resolveAudioRetentionConsent } from './src/ai-engine/asr/ContinuousLearningConsentPolicy.ts';
 
-const requireSandboxStudioAccess = createRequireSandboxStudioAccess();
+interface SandboxStudioScope {
+  readonly tenantId: string;
+  readonly operatorId: string;
+  readonly operatorRole: OrganizationRole;
+}
+
+function getSandboxStudioScope(res: express.Response): SandboxStudioScope {
+  const scope = res.locals.sandboxStudioScope as SandboxStudioScope | undefined;
+  if (!scope) {
+    throw new Error('SANDBOX_STUDIO_SCOPE_UNAVAILABLE');
+  }
+  return scope;
+}
+
+/**
+ * Sandbox-only routes are disabled unless explicitly provisioned with a tenant,
+ * operator, and high-entropy bearer token. No demo tenant identity is hardcoded
+ * into the HTTP server, and production callers cannot reach these routes by
+ * relying on implicit sample credentials.
+ */
+const requireSandboxStudioAccess: express.RequestHandler = (req, res, next) => {
+  const enabled = process.env.ENABLE_SANDBOX_STUDIO_ROUTES === 'true';
+  const tenantId = process.env.AVAPARDAZ_SANDBOX_TENANT_ID?.trim();
+  const operatorId = process.env.AVAPARDAZ_SANDBOX_OPERATOR_ID?.trim();
+  const expectedToken = process.env.AVAPARDAZ_SANDBOX_STUDIO_TOKEN ?? '';
+
+  if (!enabled || !tenantId || !operatorId || expectedToken.length < 32) {
+    res.status(404).json({ error: 'SANDBOX_STUDIO_DISABLED' });
+    return;
+  }
+
+  const authorization = req.headers.authorization ?? '';
+  const suppliedToken = authorization.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length)
+    : '';
+  const suppliedBytes = Buffer.from(suppliedToken);
+  const expectedBytes = Buffer.from(expectedToken);
+  if (
+    suppliedBytes.byteLength !== expectedBytes.byteLength ||
+    !crypto.timingSafeEqual(suppliedBytes, expectedBytes)
+  ) {
+    res.status(401).json({ error: 'SANDBOX_STUDIO_UNAUTHORIZED' });
+    return;
+  }
+
+  const operatorRole = getActiveOrganizationRoleForOperation(
+    GLOBAL_PLATFORM_CONTROL_PLANE,
+    tenantId,
+    operatorId,
+    'ML_ROLLBACK_DEPLOYMENT',
+  );
+  if (!operatorRole) {
+    res.status(403).json({ error: 'SANDBOX_STUDIO_MEMBERSHIP_REQUIRED' });
+    return;
+  }
+
+  res.locals.sandboxStudioScope = {
+    tenantId,
+    operatorId,
+    operatorRole,
+  } satisfies SandboxStudioScope;
+  next();
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -344,52 +404,46 @@ async function startServer() {
     });
   }
 
+  // AVP-SHAHAB-001 + Phase 1A: Hardened SHAHAB Zipformer-Transducer Execution Routes (/api/shahab/*)
+  // Auth, Origin/Host/Loopback, Replay Defense & Rate/Concurrency Limits run BEFORE express.raw().
+  app.use(
+    '/api/shahab',
+    createShahabHttpRouter({
+      shahabZipformerRuntime,
+      securityGuard: audioApiSecurityGuard,
+      contextMemoryStore: shahabContextMemoryStore,
+    }),
+  );
+
   // AVP-EXECUTION-001 + Phase 1A: Hardened 3-Engine Smart Audio Edit Vertical Slice (/api/v2/smart-edit/*)
   const { router: smartEditRouter } = createSmartAudioEditHttpRouter({
     neuralEngine: localCompanionService.neuralEngine,
     securityGuard: audioApiSecurityGuard,
   });
+  app.use('/api/v2/smart-edit', smartEditRouter);
 
   app.use(express.json({ limit: '16mb' }));
 
   const hamtaWorkspaceRegistry = new HamtaWorkspaceRegistry();
   hamtaWorkspaceRegistry.discoverAndSeedLicensedWorkspaceAudio();
-
-  // AC-02-006/007 + AC-10-001/AC-12-002: domain routers with AuthN/AuthZ on HAMTA benchmark.
-  mountExpressDomainRouters(
-    app,
-    createExpressDomainRegistry([
-      {
-        family: 'SHAHAB',
-        owner: 'ShahabHttpRouter',
-        mountPath: '/api/shahab',
-        authoritative: true,
-        router: createShahabHttpRouter({
-          shahabZipformerRuntime,
-          securityGuard: audioApiSecurityGuard,
-          contextMemoryStore: shahabContextMemoryStore,
-        }),
-      },
-      {
-        family: 'SMART_EDIT',
-        owner: 'SmartAudioEditHttpRouter',
-        mountPath: '/api/v2/smart-edit',
-        authoritative: true,
-        router: smartEditRouter,
-      },
-    ]),
-  );
+  hamtaWorkspaceRegistry.recoverOrphanedStagingFiles();
+  // AC-06-001: Local authz + Hosted hard-disable; never mount unauthenticated in Hosted.
   app.use(
     '/api/v1/benchmark/hamta',
-    audioApiSecurityGuard.middleware({
-      requireAuth: true,
-      requireReplayProtection: true,
-      requiredScope: 'asr-core:admin',
-      rateLimitBucket: 'hamta-mutation',
-      rateLimitMax: 40,
+    createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry, {
+      securityGuard: audioApiSecurityGuard,
     }),
-    createHamtaBenchmarkHttpRouter(hamtaWorkspaceRegistry),
   );
+
+  // AC-06-006 Path B: Map-backed Platform/Data/Model surfaces are Local/Sandbox-only.
+  const blockHostedMapSurfaces = createHostedLocalOnlyMiddleware(
+    audioApiSecurityGuard,
+    'MAP_BACKED_SURFACE_DISABLED_IN_HOSTED_MODE',
+  );
+  app.use('/api/v1/platform', blockHostedMapSurfaces);
+  app.use('/v1', blockHostedMapSurfaces);
+  app.use('/api/v1/data-factory', blockHostedMapSurfaces);
+  app.use('/api/v1/model-factory', blockHostedMapSurfaces);
 
   // In Hosted mode the Fastify Platform API is the sole key-discovery owner.
   // Keep the local demo signer only in Local mode for backward compatibility.
@@ -774,13 +828,15 @@ async function startServer() {
     });
   });
 
+  // AC-06-002: aggregate-only public status — never emit raw feedback rows.
   app.get('/api/v1/continuous-learning/status', (_req, res) => {
-    res.json({
-      feedbackCount: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.length,
-      activeLearningQueueCount: GLOBAL_CONTINUOUS_LEARNING_HUB.activeLearningQueue.length,
-      canaryState: GLOBAL_CONTINUOUS_LEARNING_HUB.canaryState,
-      recentFeedback: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.slice(-10),
-    });
+    res.json(
+      buildContinuousLearningPublicStatus({
+        feedbackCount: GLOBAL_CONTINUOUS_LEARNING_HUB.feedbackRecords.length,
+        activeLearningQueueCount: GLOBAL_CONTINUOUS_LEARNING_HUB.activeLearningQueue.length,
+        canaryState: GLOBAL_CONTINUOUS_LEARNING_HUB.canaryState,
+      }),
+    );
   });
 
   app.post(
@@ -809,15 +865,32 @@ async function startServer() {
         asrHypothesisRaw?: string;
         userCorrectionText?: string;
         trainingConsent?: boolean;
-        audioRetentionConsent?: boolean;
+        audioRetentionConsent?: boolean | null;
       };
       if (!body?.utteranceId || !body?.userCorrectionText) {
         res.status(400).json({ error: 'VALIDATION_ERROR', message: 'utteranceId and userCorrectionText are required' });
         return;
       }
-      const authenticatedOwner = res.locals.avapardazAuth?.ownerId ?? 'editor-user';
+      const authenticatedOwner = res.locals.avapardazAuth?.ownerId;
+      if (!authenticatedOwner) {
+        res.status(401).json({ error: 'AUTH_REQUIRED', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      // AC-06-004: tenant only from verified auth; spoof body.tenantId → 403.
+      const tenantResolution = resolveTrustedFeedbackTenantId({
+        trustedOwnerId: authenticatedOwner,
+        bodyTenantId: body.tenantId,
+      });
+      if (!tenantResolution.ok) {
+        res.status(403).json({
+          error: tenantResolution.code,
+          code: tenantResolution.code,
+          message: tenantResolution.message,
+        });
+        return;
+      }
       const result = GLOBAL_CONTINUOUS_LEARNING_HUB.submitFeedback({
-        tenantId: body.tenantId ?? 'tenant-studio-default',
+        tenantId: tenantResolution.tenantId,
         userId: authenticatedOwner,
         requestId: body.requestId ?? `req-${Date.now()}`,
         utteranceId: body.utteranceId,
@@ -827,8 +900,9 @@ async function startServer() {
         feedbackType: body.feedbackType ?? 'USER_CORRECTION',
         asrHypothesisRaw: body.asrHypothesisRaw ?? '',
         userCorrectionText: body.userCorrectionText,
-        trainingConsent: Boolean(body.trainingConsent),
-        audioRetentionConsent: Boolean(body.audioRetentionConsent ?? true),
+        trainingConsent: body.trainingConsent === true,
+        // AC-06-005: missing/null/undefined never grant retention.
+        audioRetentionConsent: resolveAudioRetentionConsent(body.audioRetentionConsent),
       });
       res.json(result);
     },
