@@ -5878,7 +5878,7 @@ export default function App() {
     });
     if (res.ok && res.edl) {
       setStudioNextStepPhase('FINAL_CONFIRM');
-      setActiveWorkflowStep('review');
+      setWorkflowStepOverride('review');
       setMobileStudioPane('suggestions');
       setStatusNotice(
         `تحلیل محلی رویدادها و EDL کامل شد: ${res.eventResult?.events.length ?? 0} رویداد و ${res.edl.proposals.length} پیشنهاد تدوین. مرحله آخر: تأیید ویرایش نهایی در پنل پیشنهادها.`,
@@ -5959,7 +5959,7 @@ export default function App() {
       return;
     }
     // FINAL_CONFIRM: no next-step CTA — confirmation lives in suggestions panel.
-    setActiveWorkflowStep('review');
+    setWorkflowStepOverride('review');
     setMobileStudioPane('suggestions');
     setStatusNotice('مرحله آخر تأیید ویرایش نهایی است؛ از پنل پیشنهادها طرح را تأیید و اعمال کنید.');
   };
