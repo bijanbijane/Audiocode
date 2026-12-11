@@ -20,6 +20,12 @@ import {
   isLocalModelProviderUnavailable,
   mapPrepareFailureToPrerequisite,
 } from './BrowserModelProviderPrerequisite';
+import {
+  getDefaultBrowserModelFromCatalog,
+  isBrowserModelDeliveryV2Enabled,
+} from './ModelCatalogClient';
+import { ModelCatalogVerifyError } from './ModelManifestVerifier';
+import type { ModelCatalogEntry } from './ModelManifestVerifier';
 
 export type BrowserModelInstallStage =
   | 'PREPARING'
@@ -64,6 +70,8 @@ export interface InstallShenavaRizehInBrowserOptions {
   readonly modelManager: LocalModelLifecycleManager;
   readonly fetchFn?: typeof fetch;
   readonly prepareEndpoint?: string;
+  /** When true (default via VITE_BROWSER_MODEL_DELIVERY_V2), use signed catalog instead of Express prepare. */
+  readonly browserModelDeliveryV2?: boolean;
   readonly chunkSizeBytes?: number;
   readonly abortSignal?: AbortSignal;
   readonly saveVocabularyFn?: (
@@ -77,7 +85,39 @@ export interface InstallShenavaRizehInBrowserOptions {
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 
 function isSafeLocalArtifactUrl(url: string): boolean {
-  return url.startsWith('/api/v1/local-models/') && !url.includes('..');
+  return (
+    (url.startsWith('/api/v1/local-models/') || url.startsWith('/api/v1/model-artifacts/')) &&
+    !url.includes('..')
+  );
+}
+
+function preparedFromCatalogModel(model: ModelCatalogEntry): PreparedShenavaModelResponse {
+  const onnx = model.artifacts.find((a) => a.fileName === 'model.int8.onnx');
+  const tokens = model.artifacts.find((a) => a.fileName === 'tokens.txt');
+  return {
+    ok: true,
+    modelId: model.modelId,
+    upstreamModelId: 'Reza2kn/Shenava-Rizeh',
+    modelVersion: model.modelVersion,
+    architecture: 'FASTCONFORMER_CTC',
+    sampleAudioAvailable: false,
+    artifacts: {
+      'model.int8.onnx': onnx
+        ? {
+            byteLength: onnx.byteLength,
+            sha256Hex: onnx.sha256.toLowerCase(),
+            url: onnx.url,
+          }
+        : undefined,
+      'tokens.txt': tokens
+        ? {
+            byteLength: tokens.byteLength,
+            sha256Hex: tokens.sha256.toLowerCase(),
+            url: tokens.url,
+          }
+        : undefined,
+    },
+  };
 }
 
 export async function installShenavaRizehInBrowser(
@@ -97,49 +137,63 @@ export async function installShenavaRizehInBrowser(
 
   options.onProgress?.(2, 'PREPARING');
 
+  const useCatalog =
+    options.browserModelDeliveryV2 ?? isBrowserModelDeliveryV2Enabled();
+
   let prepared: PreparedShenavaModelResponse;
   try {
-    const prepRes = await fetchImpl(prepareEndpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: options.abortSignal,
-    });
-    if (!prepRes.ok) {
-      let detail = `HTTP ${prepRes.status}`;
-      try {
-        const errBody = (await prepRes.json()) as { message?: string; error?: string };
-        detail = errBody.message ?? errBody.error ?? detail;
-      } catch {
-        // ignore JSON parse error
-      }
-      // AC-08-005 Path B: missing local Express/Companion provider → typed prerequisite.
-      const prerequisite = mapPrepareFailureToPrerequisite({
-        networkOrHttpFailure: true,
-        httpStatus: prepRes.status,
-        message: detail,
+    if (useCatalog) {
+      const { model } = await getDefaultBrowserModelFromCatalog({
+        fetchFn: fetchImpl,
+        abortSignal: options.abortSignal,
       });
-      // Path B: treat missing/gateway provider statuses as typed prerequisite (not generic HTTP fail).
-      if (
-        prerequisite &&
-        (prepRes.status === 404 || prepRes.status === 502 || prepRes.status === 503 || prepRes.status === 0)
-      ) {
+      prepared = preparedFromCatalogModel(model);
+    } else {
+      const prepRes = await fetchImpl(prepareEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: options.abortSignal,
+      });
+      if (!prepRes.ok) {
+        let detail = `HTTP ${prepRes.status}`;
+        try {
+          const errBody = (await prepRes.json()) as { message?: string; error?: string };
+          detail = errBody.message ?? errBody.error ?? detail;
+        } catch {
+          // ignore JSON parse error
+        }
+        // AC-08-005 Path B: missing local Express/Companion provider → typed prerequisite.
+        const prerequisite = mapPrepareFailureToPrerequisite({
+          networkOrHttpFailure: true,
+          httpStatus: prepRes.status,
+          message: detail,
+        });
+        // Path B: treat missing/gateway provider statuses as typed prerequisite (not generic HTTP fail).
+        if (
+          prerequisite &&
+          (prepRes.status === 404 ||
+            prepRes.status === 502 ||
+            prepRes.status === 503 ||
+            prepRes.status === 0)
+        ) {
+          return {
+            ok: false,
+            snapshot: options.modelManager.getSnapshot(),
+            errorCode: BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE,
+            errorMessageFa: prerequisite.detailFa,
+            errorMessageEn: prerequisite.message,
+          };
+        }
         return {
           ok: false,
           snapshot: options.modelManager.getSnapshot(),
-          errorCode: BROWSER_MODEL_PROVIDER_PREREQUISITE_CODE,
-          errorMessageFa: prerequisite.detailFa,
-          errorMessageEn: prerequisite.message,
+          errorCode: 'MODEL_PREPARE_HTTP_FAILED',
+          errorMessageFa: `آماده‌سازی فایل‌های مدل فارسی ناموفق بود (${detail}).`,
+          errorMessageEn: `Failed to prepare local Persian model artifacts (${detail}).`,
         };
       }
-      return {
-        ok: false,
-        snapshot: options.modelManager.getSnapshot(),
-        errorCode: 'MODEL_PREPARE_HTTP_FAILED',
-        errorMessageFa: `آماده‌سازی فایل‌های مدل فارسی ناموفق بود (${detail}).`,
-        errorMessageEn: `Failed to prepare local Persian model artifacts (${detail}).`,
-      };
+      prepared = (await prepRes.json()) as PreparedShenavaModelResponse;
     }
-    prepared = (await prepRes.json()) as PreparedShenavaModelResponse;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (options.abortSignal?.aborted) {
@@ -151,8 +205,17 @@ export async function installShenavaRizehInBrowser(
         errorMessageEn: msg,
       };
     }
-    // AC-08-005 Path B: Express/Native absent → typed prerequisite (not vague network failure).
-    if (isLocalModelProviderUnavailable(err)) {
+    if (err instanceof ModelCatalogVerifyError) {
+      return {
+        ok: false,
+        snapshot: options.modelManager.getSnapshot(),
+        errorCode: err.code,
+        errorMessageFa: `راستی‌آزمایی فهرست مدل ناموفق بود: ${err.message}`,
+        errorMessageEn: err.message,
+      };
+    }
+    // Legacy Express path only: missing local provider → typed prerequisite.
+    if (!useCatalog && isLocalModelProviderUnavailable(err)) {
       const prerequisite = mapPrepareFailureToPrerequisite({
         networkOrHttpFailure: true,
         message: msg,
@@ -168,8 +231,10 @@ export async function installShenavaRizehInBrowser(
     return {
       ok: false,
       snapshot: options.modelManager.getSnapshot(),
-      errorCode: 'MODEL_PREPARE_NETWORK_FAILED',
-      errorMessageFa: `خطا در ارتباط با سرویس محلی آماده‌سازی مدل: ${msg}`,
+      errorCode: useCatalog ? 'MODEL_CATALOG_FETCH_FAILED' : 'MODEL_PREPARE_NETWORK_FAILED',
+      errorMessageFa: useCatalog
+        ? `خطا در دریافت فهرست امضاشده مدل: ${msg}`
+        : `خطا در ارتباط با سرویس محلی آماده‌سازی مدل: ${msg}`,
       errorMessageEn: msg,
     };
   }
@@ -307,7 +372,9 @@ export async function installShenavaRizehInBrowser(
     },
     chunkSizeBytes,
     abortSignal: options.abortSignal,
-    sourceOrigin: 'Reza2kn/Shenava-Rizeh (Apache-2.0 · Local Provisioning)',
+    sourceOrigin: useCatalog
+      ? 'Reza2kn/Shenava-Rizeh (Apache-2.0 · Signed Catalog Delivery)'
+      : 'Reza2kn/Shenava-Roryh (Apache-2.0 · Local Provisioning)',
     license: 'Apache-2.0',
     onProgress: (pct) => {
       const scaled = Math.min(98, Math.max(10, Math.round(10 + (pct / 100) * 88)));

@@ -1,0 +1,1 @@
+export const MODEL_CATALOG_MANIFEST_SIG = "n9T8Q-pesdrPZFHXxsyYB7F8TQRTablV3R1yN8quGinaze9va4Oi4LqB-WSMaXNU7V-FKn56CBMfzldt9ELlCw" as const;

@@ -13,6 +13,7 @@ function fakeManager(): LocalModelLifecycleManager {
 
 test('AC-08-005 Path B: Native/Express absent → typed LOCAL_MODEL_PROVIDER_REQUIRED', async () => {
   const outcome = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: fakeManager(),
     fetchFn: async () => {
       throw new TypeError('Failed to fetch');
@@ -25,6 +26,7 @@ test('AC-08-005 Path B: Native/Express absent → typed LOCAL_MODEL_PROVIDER_REQ
 
 test('AC-08-005 Path B: HTTP 503 prepare → typed prerequisite', async () => {
   const outcome = await installShenavaRizehInBrowser({
+    browserModelDeliveryV2: false,
     modelManager: fakeManager(),
     fetchFn: async () =>
       new Response(JSON.stringify({ error: 'unavailable' }), {

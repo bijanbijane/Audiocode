@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 2,
+  "catalogVersion": "2026.12.11.staging.1",
+  "generatedAt": "2026-12-11T13:55:38.302Z",
+  "expiresAt": "2027-12-11T13:55:38.302Z",
+  "keyId": "audiocode-model-catalog-staging-ed25519-v1",
+  "revocationEpoch": 0,
+  "models": [
+    {
+      "modelId": "shenava-rizen-fa-fastconformer-int8",
+      "modelVersion": "1.0.0",
+      "releaseChannel": "stable",
+      "displayName": "Shenava Rizeh FastConformer CTC INT8",
+      "languageTags": [
+        "fa"
+      ],
+      "architecture": "FASTCONFORMER_CTC",
+      "task": "ASR",
+      "license": "Apache-2.0",
+      "attribution": [
+        "Reza2kn/Shenava-Rizeh v1.0",
+        "https://huggingface.co/Reza2kn/Shenava-Roryh-v1.0-sherpa-onnx"
+      ],
+      "aliases": [
+        "shenava-rizen-fa-fastconformer-int8"
+      ],
+      "provenance": {
+        "upstreamRepository": "https://huggingface.co/Reza2kn/Shenava-Rizeh",
+        "upstreamRevision": "14ca75f0c5c6",
+        "sourceArtifact": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-ctc-fa-shenava-rizeh-v1.0-non-streaming-int8-2026-06-26.tar.bz2",
+        "conversionTool": "sherpa-onnx-nemo-ctc",
+        "conversionVersion": "1.0.0-2026-06-26",
+        "parentModelSha256": "6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d"
+      },
+      "runtimeCompatibility": {
+        "minimumOrtWebVersion": "1.31.1",
+        "onnxIrVersion": 8,
+        "opsetVersion": 17,
+        "supportedProviders": [
+          "wasm"
+        ],
+        "requiredBrowserFeatures": [
+          "WebAssembly",
+          "WebWorker",
+          "OPFS"
+        ],
+        "wasmSimdRequired": true,
+        "wasmThreadsOptional": true,
+        "crossOriginIsolatedRequired": false,
+        "workerRequired": true
+      },
+      "audioContract": {
+        "sampleRateHz": 16000,
+        "channels": 1,
+        "sampleFormat": "float32",
+        "featureExtractorId": "NEMO_LOG_MEL_80",
+        "melBins": 80,
+        "frameHopMs": 10,
+        "subsamplingFactor": 8,
+        "maximumWindowSeconds": 30,
+        "overlapSeconds": 1
+      },
+      "tokenizer": {
+        "tokenizerId": "shenava-rizeh-ctc-tokens",
+        "tokenizerVersion": "1.0.0",
+        "artifactId": "tokens",
+        "vocabularyKind": "sentencepiece_bpe",
+        "blankTokenId": 0,
+        "normalizationProfile": "1.2.0-avp-fa"
+      },
+      "artifacts": [
+        {
+          "artifactId": "onnx_model",
+          "role": "onnx_model",
+          "fileName": "model.int8.onnx",
+          "format": "onnx",
+          "byteLength": 38183269,
+          "sha256": "6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d",
+          "mediaType": "application/octet-stream",
+          "url": "/api/v1/model-artifacts/shenava-rizen-fa-fastconformer-int8/1.0.0/model.int8.onnx",
+          "etag": "\"6bdd4ab80626ddfe0b19338a5c96fcc4f2021ad78899cece20a805a48dc5250d\"",
+          "rangeSupported": true,
+          "chunkSizeBytes": 1048576,
+          "required": true
+        },
+        {
+          "artifactId": "tokens",
+          "role": "tokenizer",
+          "fileName": "tokens.txt",
+          "format": "text",
+          "byteLength": 12236,
+          "sha256": "8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954",
+          "mediaType": "text/plain; charset=utf-8",
+          "url": "/api/v1/model-artifacts/shenava-rizen-fa-fastconformer-int8/1.0.0/tokens.txt",
+          "etag": "\"8e192963f6e666dfa5721e5cbd4710bc1ef592460a45f08cefc94b2db16a6954\"",
+          "rangeSupported": true,
+          "chunkSizeBytes": 1048576,
+          "required": true
+        }
+      ],
+      "resourceProfile": {
+        "estimatedPeakWorkingMemoryBytes": 230686720,
+        "minimumAvailableMemoryBytes": 536870912,
+        "modelStorageBytes": 38195505,
+        "recommendedLogicalThreads": 2,
+        "maximumConcurrentSessions": 1
+      },
+      "qualityProfile": {
+        "benchmarkReportId": "author-reported-rizeh-v1",
+        "benchmarkVersion": "upstream-card",
+        "datasets": [
+          "FLEURS-fa"
+        ],
+        "independentEvaluation": false
+      },
+      "release": {
+        "releasedAt": "2026-12-11T13:55:38.302Z",
+        "releaseNotesUrl": "https://github.com/bijanbijane/Audiocode/releases/tag/model-catalog-rizeh-int8-v1.0.0",
+        "minimumAppVersion": "0.0.0",
+        "revoked": false
+      }
+    }
+  ]
+}

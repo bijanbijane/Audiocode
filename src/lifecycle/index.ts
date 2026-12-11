@@ -10,3 +10,6 @@ export * from './StorageAndDiagnosticsManager';
 export * from './ProductDeliveryAndUpdateEngine';
 export * from './BrowserPersianModelInstaller';
 export * from './ShahabBrowserModelBootstrap';
+export * from './modelCatalogPublicKeys';
+export * from './ModelManifestVerifier';
+export * from './ModelCatalogClient';

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { handlePanelsApi } from './panelsApi';
+import { handleModelArtifactGet, handleModelCatalogGet } from './modelCatalog';
 
 interface D1Result { readonly success: boolean; readonly meta?: { readonly changes?: number }; readonly results?: unknown[] }
 interface D1Statement {
@@ -682,6 +683,15 @@ export default {
         const keys = signingKeys(env);
         return json({ publicKeySpkiBase64: keys.publicKeySpkiBase64, algorithm: 'Ed25519', keyVersion: keys.keyVersion, keyId: keys.keyId });
       } catch { return json({ error: 'PLATFORM_SIGNING_NOT_CONFIGURED' }, 503); }
+    }
+
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const catalogResponse = handleModelCatalogGet(path);
+      if (catalogResponse) return catalogResponse;
+      if (path.startsWith('/api/v1/model-artifacts/')) {
+        const artifactResponse = await handleModelArtifactGet(request, path);
+        if (artifactResponse) return artifactResponse;
+      }
     }
 
     if (request.method === 'POST' && path === '/api/v1/usage/events') {
