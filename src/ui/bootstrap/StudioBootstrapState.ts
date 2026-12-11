@@ -39,14 +39,16 @@ export function reduceBootstrapState(
     case 'START':
       return createInitialBootstrapSnapshot();
     case 'PERSIST': {
+      // persist() returning false is common on first visit / Staging workers.dev —
+      // degrade rather than whitescreen/block the entire Studio shell.
       if (!event.ok) {
-        return {
+        return maybeFinalize({
           ...prev,
           persistOk: false,
-          phase: 'FAILED',
-          errorCode: 'STORAGE_PERSIST_FAILED',
-          errorMessage: 'navigator.storage.persist failed closed',
-        };
+          phase: prev.phase === 'FAILED' ? prev.phase : 'DEGRADED',
+          errorCode: prev.errorCode ?? 'STORAGE_PERSIST_DENIED',
+          errorMessage: prev.errorMessage ?? 'navigator.storage.persist not granted; continuing degraded',
+        });
       }
       return maybeFinalize({ ...prev, persistOk: true });
     }
@@ -94,15 +96,16 @@ function maybeFinalize(state: StudioBootstrapSnapshot): StudioBootstrapSnapshot 
   if (state.persistOk === null || state.recoveryOk === null || state.calibrationOk === null) {
     return state;
   }
+  if (state.phase === 'DEGRADED') return state;
   if (state.persistOk === false) {
     return {
       ...state,
-      phase: 'FAILED',
-      errorCode: 'STORAGE_PERSIST_FAILED',
-      errorMessage: 'navigator.storage.persist failed closed',
+      phase: 'DEGRADED',
+      errorCode: state.errorCode ?? 'STORAGE_PERSIST_DENIED',
+      errorMessage:
+        state.errorMessage ?? 'navigator.storage.persist not granted; continuing degraded',
     };
   }
-  if (state.phase === 'DEGRADED') return state;
   return { ...state, phase: 'READY' };
 }
 

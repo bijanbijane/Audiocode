@@ -38,7 +38,8 @@ export async function runStudioBootstrapEnvironment(
   }
   if (options.signal.aborted) return abortedResult();
   if (!persistOk) {
-    return { phase: 'failed', message: 'STORAGE_PERSIST_DENIED' };
+    // First-visit browsers often deny persistent storage; continue degraded.
+    return { phase: 'degraded', message: 'STORAGE_PERSIST_DENIED' };
   }
 
   try {

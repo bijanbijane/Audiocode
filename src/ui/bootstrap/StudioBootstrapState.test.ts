@@ -41,11 +41,12 @@ test('AC-08-007: StrictMode double START resets to BOOTING', () => {
   assert.equal(s.persistOk, null);
 });
 
-test('AC-08-007: delayed persist false fails closed', () => {
+test('AC-08-007: persist false degrades instead of blocking Studio shell', () => {
   let s = createInitialBootstrapSnapshot();
   s = reduceBootstrapState(s, { type: 'RECOVERY', ok: true });
   s = reduceBootstrapState(s, { type: 'CALIBRATION', ok: true });
   s = reduceBootstrapState(s, { type: 'PERSIST', ok: false });
-  assert.equal(s.phase, 'FAILED');
-  assert.equal(s.errorCode, 'STORAGE_PERSIST_FAILED');
+  assert.equal(s.phase, 'DEGRADED');
+  assert.equal(s.errorCode, 'STORAGE_PERSIST_DENIED');
+  assert.equal(areProtectedActionsEnabled(s), true);
 });

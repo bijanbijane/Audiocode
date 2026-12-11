@@ -30,9 +30,15 @@ test.describe('white-screen regression (promisify/execFile)', () => {
     expect(childCount).toBeGreaterThan(0);
 
     const promisifyCrash = pageErrors.filter((msg) =>
-      /promisify\s*\)?\s*is not a function|promisify is not a function/i.test(msg),
+      /promisify\s*\)?\s*is not a function|promisify is not a function|tmpdir is not a function|homedir is not a function/i.test(
+        msg,
+      ),
     );
     expect(promisifyCrash, `pageerrors=${JSON.stringify(pageErrors)}`).toEqual([]);
+
+    // Persist denial must not hard-fail the Studio shell (DEGRADED/READY both mount App).
+    await expect(page.getByTestId('studio-bootstrap-failed')).toHaveCount(0);
+    await expect(page.getByTestId('studio-bootstrap-ready')).toBeVisible({ timeout: 20_000 });
 
     // Known app route must also render (not blank SPA shell).
     await page.goto('/studio', { waitUntil: 'domcontentloaded' });
@@ -43,5 +49,6 @@ test.describe('white-screen regression (promisify/execFile)', () => {
       },
       { timeout: 20_000 },
     );
+    await expect(page.getByTestId('studio-bootstrap-ready')).toBeVisible({ timeout: 20_000 });
   });
 });
