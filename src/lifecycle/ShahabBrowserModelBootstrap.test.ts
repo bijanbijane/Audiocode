@@ -302,6 +302,56 @@ test('successful background install ends READY and is idempotent', async () => {
   assert.equal(installCalls, 1, 'second prep after READY must not reinstall');
 });
 
+test('simulated page reload keeps DEGRADED+runnable without reinstall when OPFS model intact', async () => {
+  const active = {
+    modelId: 'shenava-roryh-int8',
+    version: '1.0.0',
+    generationId: 'g1',
+    storageDirectory: 'models/g1',
+    architecture: 'FASTCONFORMER_CTC',
+    supportedRuntime: 'onnxruntime-web/wasm',
+    supportedExecutionProviders: ['wasm'],
+    fileName: 'model.int8.onnx',
+    fileSizeBytes: 1000,
+    verifiedSha256Hex: 'e'.repeat(64),
+    license: 'Apache-2.0',
+    sourceOrigin: 'bundled',
+    compatibilityMinAppVersion: '1.0.0',
+    installedAtMs: 1,
+  } as never;
+  const manager = mockManager(
+    emptySnapshot({
+      state: 'MODEL_AVAILABLE',
+      runtimeReady: true,
+      activeModel: active,
+    }),
+  );
+  let installCalls = 0;
+  const shared = {
+    modelManager: manager,
+    detectStorage: () => 'OPFS' as const,
+    requestPersist: async () => false,
+    installFn: async () => {
+      installCalls += 1;
+      throw new Error('must not reinstall on reload');
+    },
+  };
+
+  const first = new ShahabBrowserModelBootstrap(shared);
+  await first.startBackgroundPrep();
+  assert.equal(first.getSnapshot().state, 'DEGRADED');
+  assert.equal(first.getSnapshot().durabilityGuarantee, 'opfs_session_best_effort');
+
+  // Simulate app restart: new bootstrap instance, same OPFS-backed manager snapshot.
+  const second = new ShahabBrowserModelBootstrap(shared);
+  await second.startBackgroundPrep();
+  assert.equal(second.getSnapshot().state, 'DEGRADED');
+  assert.equal(second.getSnapshot().opfsAvailable, true);
+  assert.equal(second.getSnapshot().persistGranted, false);
+  assert.equal(isShahabBrowserPrepRunnable(second.getSnapshot().state), true);
+  assert.equal(installCalls, 0);
+});
+
 test('unsupported browser surfaces UNSUPPORTED_BROWSER without install', async () => {
   const manager = mockManager();
   const boot = new ShahabBrowserModelBootstrap({
