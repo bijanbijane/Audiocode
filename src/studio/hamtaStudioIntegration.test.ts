@@ -16,6 +16,8 @@ import { planPrecisionMultiWordCut } from '../engine/word-deletion/PrecisionWord
 import { deriveStudioAcousticPauses } from './hamtaAcousticPauses';
 import { buildHamtaSessionStatusNotice } from './hamtaSessionHonesty';
 import { WORD_ALIGNMENT_CAPABILITY } from '../product/WordAlignmentCapability';
+import { resolveSessionWordTimingCapability } from '../product/SessionWordTimingCapability';
+import { buildCtcEvidenceFromVerifiedAsrFrames } from '../hamta/AsrToHamtaEvidenceHandoff';
 
 function timedToken(
   id: string,
@@ -45,6 +47,31 @@ function timedToken(
 test('product capability flag remains false (no unsupported word-timestamp claim)', () => {
   assert.equal(WORD_ALIGNMENT_CAPABILITY.supportsWordTimestamps, false);
   assert.equal(WORD_ALIGNMENT_CAPABILITY.productionGranularity, 'SEGMENT_LEVEL');
+});
+
+test('session capability can be WORD_LEVEL eligible without flipping product advertisement', () => {
+  const evidence = buildCtcEvidenceFromVerifiedAsrFrames({
+    logProbsPerFrame: [
+      Float32Array.from([-0.1, -2, -3]),
+      Float32Array.from([-2, -0.1, -3]),
+    ],
+    frameStrideSec: 0.04,
+    blankId: 2,
+    vocabulary: ['ا', 'ب', '<blk>'],
+    vocabKind: 'char',
+    modelId: 'session-cap',
+    modelRevision: '1',
+    runtime: 'BROWSER_ONNX',
+  });
+  const session = resolveSessionWordTimingCapability({
+    architecture: 'FASTCONFORMER_CTC',
+    runtimeTarget: 'BROWSER_WASM_CPU',
+    ctcEvidence: evidence,
+    windowCount: 1,
+  });
+  assert.equal(session.productSupportsWordTimestamps, false);
+  assert.equal(session.mayProduceWordLevelThisSession, true);
+  assert.equal(session.mode, 'SESSION_CTC_WORD_LEVEL_ELIGIBLE');
 });
 
 test('Studio acoustic pauses derive from VAD, not punctuation', () => {

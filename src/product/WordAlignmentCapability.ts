@@ -4,6 +4,9 @@
  * Session-level WORD_LEVEL can still appear when Browser FastConformer (single window)
  * hands off real CTC frames to HAMTA, or when the user loads verified CTC evidence.
  * That does not flip this product advertisement flag.
+ *
+ * For engine-specific *session* eligibility (without advertising product support), see
+ * `resolveSessionWordTimingCapability` in `SessionWordTimingCapability.ts`.
  */
 
 export const WORD_ALIGNMENT_CAPABILITY = {
