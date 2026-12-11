@@ -53,6 +53,7 @@ import {
   findTrackAwareTokensInTimeRange,
   type InterWordGap,
 } from '../utils/transcriptSync';
+import { isGenuineAcousticWordToken } from '../utils/exportProjection';
 import {
   IndexedTranscriptSearch,
   createSearchDebouncer,
@@ -108,6 +109,17 @@ interface TranscriptPanelProps {
   timelineSelection?: WaveformSelectionState | null;
   onSyncTimelineSelection?: (sel: WaveformSelectionState | null) => void;
   onPlaySelectionRange?: (sel: WaveformSelectionState) => void;
+  /** Independent VAD/acoustic pauses from HAMTA (not punctuation gaps). */
+  acousticPauseMarkers?: readonly {
+    readonly id: string;
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly durationMs: number;
+    readonly kind: string;
+    readonly trackId: string;
+  }[];
+  /** Live session-honest HAMTA granularity message (does not claim production word accuracy). */
+  hamtaSessionHonestyNotice?: string | null;
   controlledSelectedTokenIds?: string[];
   onSelectedTokenIdsChange?: (ids: string[]) => void;
   onRequestEditSingleWord?: (tokenId: string) => void;
@@ -221,6 +233,8 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
     onWordKeyDown,
   }) => {
     const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
+    const endSec = flicksToSeconds(tok.range?.endFlicks ?? 0);
+    const durationSec = Math.max(0, endSec - startSec);
     const hasAlignmentError =
       tok.alignmentStatus === 'ALIGNMENT_FAILED' ||
       tok.alignmentStatus === 'TRANSCRIPT_MISMATCH_SUSPECTED' ||
@@ -267,6 +281,26 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
       Number.isFinite(tok.confidence) &&
       tok.confidence > 0;
     const clampedPct = Math.max(4, Math.min(100, activeProgressPct));
+    const rangeTitle =
+      isTimingValid && endSec > startSec
+        ? isFa
+          ? ` · ${startSec.toFixed(2)}s–${endSec.toFixed(2)}s (Δ ${durationSec.toFixed(2)}s)`
+          : ` · ${startSec.toFixed(2)}s–${endSec.toFixed(2)}s (Δ ${durationSec.toFixed(2)}s)`
+        : ` · ${startSec.toFixed(2)}s`;
+    const durationClassTitle =
+      tok.acousticDurationClass === 'ELONGATED' || tok.isStretchedVowel
+        ? isFa
+          ? ' · کشیده (آکوستیک)'
+          : ' · elongated (acoustic)'
+        : tok.acousticDurationClass === 'RAPID'
+          ? isFa
+            ? ' · سریع/کوتاه (آکوستیک)'
+            : ' · rapid (acoustic)'
+          : tok.acousticDurationClass === 'SHORTENED'
+            ? isFa
+              ? ' · کوتاه‌شده (آکوستیک)'
+              : ' · shortened (acoustic)'
+            : '';
     const timingTitleSuffix = hasConfidence
       ? ` · ${(tok.confidence * 100).toFixed(0)}%${tok.alignmentProvenance ? ` (${tok.alignmentProvenance})` : ''}`
       : hasAlignmentError
@@ -289,20 +323,24 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
                 ? isFa
                   ? ' · زمان‌بندی دقیق ناموجود'
                   : ' · Word timing unavailable'
-                : '';
+                : isFa
+                  ? ' · اطمینان ناموجود'
+                  : ' · confidence unavailable';
+    const isElongatedCue = Boolean(tok.isStretchedVowel || tok.acousticDurationClass === 'ELONGATED');
 
     return (
       <button
         type="button"
         data-testid={`transcript-token-${tok.id}`}
         data-timing-status={timingStatus}
+        data-duration-class={tok.acousticDurationClass ?? (tok.isStretchedVowel ? 'ELONGATED' : undefined)}
         data-active-playhead={isActivePlayhead ? 'true' : undefined}
         data-spoken-past={isSpokenPast && !isActivePlayhead ? 'true' : undefined}
         aria-pressed={isSelected}
         onClick={(e) => onWordClick(tok, index, e)}
         onDoubleClick={() => onWordDoubleClick(tok, index)}
         onKeyDown={(e) => onWordKeyDown(tok, index, e)}
-        title={`${tok.speakerName || (isFa ? 'گوینده' : 'Speaker')} · ${startSec.toFixed(2)}s${timingTitleSuffix}`}
+        title={`${tok.speakerName || (isFa ? 'گوینده' : 'Speaker')}${rangeTitle}${durationClassTitle}${timingTitleSuffix}`}
         className={`group relative inline-flex items-center sm:items-baseline gap-1 px-2 sm:px-1.5 min-h-[44px] sm:min-h-0 pt-0.5 pb-1 rounded-md leading-snug transition-colors cursor-pointer ${
           isDeleted
             ? 'text-[var(--avp-danger)] line-through decoration-2 decoration-[var(--avp-danger)] bg-[var(--avp-danger-soft)]/60'
@@ -326,6 +364,8 @@ const TranscriptWordItem = React.memo<MemoWordProps>(
                             ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
                             : tok.hasTrailingEzafeRisk
                               ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} underline decoration-dotted decoration-[var(--avp-warning)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
+                              : isElongatedCue && isTimingValid
+                                ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]' : 'text-[var(--avp-text)]'} font-medium underline decoration-double decoration-[var(--avp-brand)]/70 underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
                               : !isTimingValid
                                 ? `${isSpokenPast ? 'text-[var(--avp-text-secondary)]/80' : 'text-[var(--avp-text)]'} underline decoration-dashed decoration-[var(--avp-border)] underline-offset-4 hover:bg-[var(--avp-surface-hover)]`
                                 : isSpokenPast
@@ -531,6 +571,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   timelineSelection = null,
   onSyncTimelineSelection,
   onPlaySelectionRange,
+  acousticPauseMarkers = [],
+  hamtaSessionHonestyNotice = null,
   controlledSelectedTokenIds,
   onSelectedTokenIdsChange,
   onRequestEditSingleWord,
@@ -940,6 +982,26 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     [onSeekSec, onSyncTimelineSelection, setSelectedTokenIds],
   );
 
+  const playTokenIntervalIfTimed = useCallback(
+    (tokenIds: readonly string[], trackId: string) => {
+      if (!onPlaySelectionRange || tokenIds.length === 0) return;
+      const timedIds = tokenIds.filter((id) => {
+        const token = tokens.find((candidate) => candidate.id === id);
+        return token ? isGenuineAcousticWordToken(token) : false;
+      });
+      if (timedIds.length === 0) return;
+      const span = resolveSelectionAudioRange(tokens, timedIds, totalDurationSec);
+      if (!span || span.endSec - span.startSec < 0.05) return;
+      onPlaySelectionRange({
+        startSec: span.startSec,
+        endSec: span.endSec,
+        trackId,
+        scope: 'all',
+      });
+    },
+    [onPlaySelectionRange, tokens, totalDurationSec],
+  );
+
   const handleWordClick = useCallback(
     (tok: PersianWordToken, globalIndex: number, e: React.MouseEvent<HTMLButtonElement>) => {
       const startSec = flicksToSeconds(tok.range?.startFlicks ?? 0);
@@ -955,6 +1017,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         );
         setSelectedTokenIds(rangeIds);
         syncSelectionToTimeline(rangeIds, tok.trackId);
+        playTokenIntervalIfTimed(rangeIds, tok.trackId);
         return;
       }
 
@@ -979,6 +1042,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         }
         setSelectedTokenIds(next);
         syncSelectionToTimeline(next, tok.trackId);
+        playTokenIntervalIfTimed(next, tok.trackId);
         return;
       }
 
@@ -988,8 +1052,18 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       const next = isSoleSelected ? [] : [tok.id];
       setSelectedTokenIds(next);
       syncSelectionToTimeline(next, tok.trackId);
+      if (next.length > 0) {
+        playTokenIntervalIfTimed(next, tok.trackId);
+      }
     },
-    [activeSelectedIds, anchorTokenIndex, onSeekSec, syncSelectionToTimeline, tokens],
+    [
+      activeSelectedIds,
+      anchorTokenIndex,
+      onSeekSec,
+      playTokenIntervalIfTimed,
+      syncSelectionToTimeline,
+      tokens,
+    ],
   );
 
   const handleWordDoubleClick = useCallback(
@@ -2215,6 +2289,23 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             </div>
           </div>
         )}
+
+      {hamtaSessionHonestyNotice && (
+        <div
+          data-testid="hamta-session-honesty-banner"
+          role="status"
+          className="px-4 py-2 border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)] text-[11px] text-[var(--avp-text-secondary)] leading-relaxed"
+        >
+          {hamtaSessionHonestyNotice}
+          {acousticPauseMarkers.length > 0 && (
+            <span className="block mt-1 text-[10px] text-[var(--avp-text-faint)]">
+              {isFa
+                ? `${acousticPauseMarkers.length} مکث آکوستیک مستقل از تحلیل VAD روی تایملاین نشانه‌گذاری شد.`
+                : `${acousticPauseMarkers.length} independent acoustic pauses marked from VAD analysis.`}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* High-Scale Pagination Header (only shown for >1,500 words) */}
       {isWindowed && (

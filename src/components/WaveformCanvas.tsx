@@ -52,6 +52,15 @@ interface WaveformCanvasProps {
   assets: Record<string, AudioAsset>;
   pcmSources?: Record<string, Float32Array>;
   tokens?: readonly PersianWordToken[];
+  /** Independent acoustic pauses from HAMTA VAD analysis (not punctuation gaps). */
+  acousticPauseMarkers?: readonly {
+    readonly id: string;
+    readonly startSec: number;
+    readonly endSec: number;
+    readonly durationMs: number;
+    readonly kind: string;
+    readonly trackId: string;
+  }[];
   recommendations: SmartRecommendation[];
   selectedRecId: string | null;
   playheadSec: number;
@@ -94,6 +103,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   assets,
   pcmSources,
   tokens = [],
+  acousticPauseMarkers = [],
   recommendations,
   selectedRecId,
   playheadSec,
@@ -729,6 +739,26 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         }
       }
 
+      // 3a2. Independent acoustic pause overlays (VAD / HAMTA — not text spacing)
+      if (!isCompactMobileWaveform && acousticPauseMarkers.length > 0) {
+        const viewEndSec = viewStartSec + visibleSec;
+        for (const pause of acousticPauseMarkers) {
+          if (pause.trackId !== track.id) continue;
+          if (pause.endSec < viewStartSec || pause.startSec > viewEndSec) continue;
+          const px0 = Math.max(CANVAS_PAD_X, secToX(pause.startSec));
+          const px1 = Math.min(width - CANVAS_PAD_X, secToX(pause.endSec));
+          const pw = px1 - px0;
+          if (pw < 1) continue;
+          ctx.fillStyle = colorWithAlpha(palette.warning, pause.kind === 'EDGE_SILENCE' ? 0.08 : 0.14);
+          ctx.fillRect(px0, top + 2, pw, Math.max(8, trackHeight - 4));
+          ctx.strokeStyle = colorWithAlpha(palette.warning, 0.55);
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 2]);
+          ctx.strokeRect(px0 + 0.5, top + 2.5, Math.max(1, pw - 1), Math.max(7, trackHeight - 5));
+          ctx.setLineDash([]);
+        }
+      }
+
       // 3b. HAMTA Word / Segment Alignment Strip Overlay along bottom edge of track lane
       if (!isCompactMobileWaveform && trackHeight >= 54 && tokens.length > 0) {
         const stripH = 11;
@@ -941,6 +971,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
     assets,
     pcmSources,
     tokens,
+    acousticPauseMarkers,
     totalClipsCount,
     recommendations,
     selectedRecId,

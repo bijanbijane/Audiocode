@@ -333,3 +333,113 @@ export function sampleIntervalToFlickRange(
 export function flicksPerSample(sampleRate: SampleRate): number {
   return FLICKS_PER_SECOND / sampleRate;
 }
+
+export interface PrecisionMultiWordCutPlan {
+  readonly status: PrecisionWordCutStatus | 'READY';
+  readonly trackId: string;
+  readonly tokenIds: readonly string[];
+  readonly combinedText: string;
+  readonly refinedCutRange: FlickRange | null;
+  readonly rejectionReason: string | null;
+  readonly warnings: readonly string[];
+}
+
+/**
+ * Plans a sample-accurate multi-word cut by refining each selected word and
+ * unioning the safe intervals. Refuses when any selected token lacks word timing.
+ */
+export function planPrecisionMultiWordCut(params: {
+  readonly tokens: readonly PersianWordToken[];
+  readonly tokenIds: readonly string[];
+  readonly sampleRate: number;
+  readonly totalSourceSamples: number;
+}): PrecisionMultiWordCutPlan {
+  if (params.tokenIds.length === 0) {
+    return {
+      status: 'REJECTED_MISSING_TOKEN',
+      trackId: '',
+      tokenIds: [],
+      combinedText: '',
+      refinedCutRange: null,
+      rejectionReason: 'No tokens selected.',
+      warnings: [],
+    };
+  }
+
+  const selected = params.tokenIds
+    .map((tokenId) => params.tokens.find((token) => token.id === tokenId))
+    .filter((token): token is PersianWordToken => Boolean(token));
+  if (selected.length === 0) {
+    return {
+      status: 'REJECTED_MISSING_TOKEN',
+      trackId: '',
+      tokenIds: params.tokenIds,
+      combinedText: '',
+      refinedCutRange: null,
+      rejectionReason: 'Selected tokens were not found.',
+      warnings: [],
+    };
+  }
+
+  const trackId = selected[0].trackId;
+  const sameTrack = selected
+    .filter((token) => token.trackId === trackId)
+    .sort((a, b) => a.range.startFlicks - b.range.startFlicks);
+  const combinedText = sameTrack.map((token) => token.displayText).join(' ');
+  const warnings: string[] = [];
+  let unionStart: number | null = null;
+  let unionEnd: number | null = null;
+
+  for (const token of sameTrack) {
+    const plan = planPrecisionWordCut({
+      tokens: params.tokens,
+      tokenId: token.id,
+      sampleRate: params.sampleRate,
+      totalSourceSamples: params.totalSourceSamples,
+    });
+    if (plan.status !== 'READY' || !plan.refinedCutRange) {
+      return {
+        status: plan.status,
+        trackId,
+        tokenIds: sameTrack.map((item) => item.id),
+        combinedText,
+        refinedCutRange: null,
+        rejectionReason:
+          plan.rejectionReason ??
+          'One or more selected words lack sample-accurate timing for a safe cut.',
+        warnings: [...warnings, ...plan.warnings],
+      };
+    }
+    warnings.push(...plan.warnings);
+    unionStart =
+      unionStart === null
+        ? plan.refinedCutRange.startFlicks
+        : Math.min(unionStart, plan.refinedCutRange.startFlicks);
+    unionEnd =
+      unionEnd === null
+        ? plan.refinedCutRange.endFlicks
+        : Math.max(unionEnd, plan.refinedCutRange.endFlicks);
+  }
+
+  if (unionStart === null || unionEnd === null || unionEnd <= unionStart) {
+    return {
+      status: 'REJECTED_INVALID_RANGE',
+      trackId,
+      tokenIds: sameTrack.map((item) => item.id),
+      combinedText,
+      refinedCutRange: null,
+      rejectionReason: 'Refined multi-word cut range is empty.',
+      warnings,
+    };
+  }
+
+  return {
+    status: 'READY',
+    trackId,
+    tokenIds: sameTrack.map((item) => item.id),
+    combinedText,
+    refinedCutRange: { startFlicks: unionStart, endFlicks: unionEnd },
+    rejectionReason: null,
+    warnings,
+  };
+}
