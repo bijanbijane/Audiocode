@@ -282,6 +282,7 @@ export interface PersianWordToken {
     | 'Estimated'
     | 'ESTIMATED_WORD'
     | 'SegmentAnchored'
+    | 'SEGMENT'
     | 'TIMING_UNAVAILABLE';
   alignmentGranularity?:
     | 'WORD_LEVEL'
