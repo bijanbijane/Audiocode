@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
+import { handlePanelsApi } from './panelsApi';
 
 interface D1Result { readonly success: boolean; readonly meta?: { readonly changes?: number }; readonly results?: unknown[] }
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
   run<T = unknown>(): Promise<D1Result & { readonly results?: T[] }>;
   first<T = unknown>(): Promise<T | null>;
+  all?<T = unknown>(): Promise<{ results: T[] }>;
 }
 interface D1Database {
   prepare(query: string): D1Statement;
@@ -24,6 +26,8 @@ export interface Env {
   readonly ACCESS_TOKEN_TTL_SECONDS?: string;
   readonly JWT_ISSUER?: string;
   readonly JWT_AUDIENCE?: string;
+  /** Comma-separated emails allowed to bootstrap SUPER_ADMIN on Staging. */
+  readonly SYSTEM_ADMIN_BOOTSTRAP_EMAILS?: string;
 }
 interface UserRow { readonly user_id: string; readonly email: string; readonly password_hash: string; readonly status: string }
 interface JwtClaims {
@@ -723,6 +727,14 @@ export default {
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);
+
+    if (path.startsWith('/api/v1/account') || path.startsWith('/api/v1/admin')) {
+      const auth = await authenticateBearer(request, env);
+      if ('response' in auth) return auth.response;
+      const panelsResponse = await handlePanelsApi(request, env, auth.principal, path);
+      if (panelsResponse) return panelsResponse;
+    }
+
     return json({ error: 'NOT_FOUND' }, 404);
   },
 };

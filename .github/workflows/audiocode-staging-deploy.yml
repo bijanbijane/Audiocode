@@ -84,7 +84,7 @@ jobs:
         run: npm run lint
 
       - name: Test Cloudflare backend route contracts
-        run: npx tsx --test cloudflare/backend/src/index.test.ts
+        run: npx tsx --test cloudflare/backend/src/index.test.ts cloudflare/backend/src/panelsApi.test.ts
 
       - name: Test Cloudflare frontend proxy contracts
         run: npx tsx --test cloudflare/frontend/src/index.test.ts

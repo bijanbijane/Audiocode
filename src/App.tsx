@@ -42,6 +42,8 @@ import {
 } from './utils/themePreference';
 import { isLabModeEnabled } from './utils/labMode';
 import { buildStudioRouteUrl, parseStudioRoute } from './utils/studioRouter';
+import { PanelAppRoot } from './panels/PanelAppRoot';
+import { parsePanelRoute } from './panels/panelRoutes';
 import { matchesShortcutBinding } from './utils/shortcuts';
 import { usePWAInstall } from './ui/pwa/PWAInstallControls';
 import {
@@ -339,7 +341,7 @@ export default function App() {
   const [settingsSaveStatus, setSettingsSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
-  const [appView, setAppView] = useState<'projects' | 'studio' | 'not-found'>(() =>
+  const [appView, setAppView] = useState<'projects' | 'studio' | 'account' | 'admin' | 'not-found'>(() =>
     initialRoute.isNotFound ? 'not-found' : initialRoute.appView,
   );
   useEffect(() => {
@@ -6011,6 +6013,10 @@ export default function App() {
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: mappedTab });
     }
   };
+
+  if (appView === 'account' || appView === 'admin') {
+    return <PanelAppRoot route={parsePanelRoute()} />;
+  }
 
   if (appView === 'not-found') {
     return (

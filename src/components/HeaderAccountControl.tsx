@@ -183,6 +183,15 @@ export const HeaderAccountControl: React.FC<HeaderAccountControlProps> = ({
               : 'Tab session remains active until token expiry. Local projects remain stored independently.'}
           </p>
 
+          <a
+            href="/account"
+            data-testid="btn-account-dashboard"
+            className="avp-btn avp-btn-outline w-full min-h-[38px]"
+            onClick={() => setPopoverOpen(false)}
+          >
+            {isFa ? 'داشبورد حساب' : 'Account dashboard'}
+          </a>
+
           <button
             type="button"
             data-testid="btn-account-logout"
