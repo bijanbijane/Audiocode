@@ -91,6 +91,7 @@ import {
   applySoftDeleteEngine03SilenceToPcm,
   buildSoftDeleteEngine03RenderPlan,
 } from './engine/word-deletion/SoftDeleteRenderSegments';
+import { preserveImportSourceIdentityOnAsset } from './engine/word-deletion/SoftDeleteSourceIntegrity';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -4282,10 +4283,10 @@ export default function App() {
         mode: maskMode,
       });
       updatedPcmSources[assetId] = res.redactedPcm;
-      updatedAssets[assetId] = {
-        ...asset,
+      // Working PCM mirror only — never rebind import contentHash (soft-delete source identity).
+      updatedAssets[assetId] = preserveImportSourceIdentityOnAsset(asset, {
         peakPyramid: buildPeakPyramid(assetId, [res.redactedPcm], project.sampleRate),
-      };
+      });
       currentTokens = res.updatedTokens;
       totalRedacted += res.redactedCount;
     }
@@ -4351,10 +4352,10 @@ export default function App() {
         roomToneSample: asset.acousticProfile.roomToneSample,
       });
       updatedPcmSources[assetId] = denoised.denoisedPcm;
-      updatedAssets[assetId] = {
-        ...asset,
+      // Working PCM mirror only — never rebind import contentHash (soft-delete source identity).
+      updatedAssets[assetId] = preserveImportSourceIdentityOnAsset(asset, {
         peakPyramid: buildPeakPyramid(assetId, [denoised.denoisedPcm], project.sampleRate),
-      };
+      });
       avgFloorDropDb += Math.max(0.5, denoised.beforeRmsDb - denoised.afterRmsDb);
       count++;
     }
@@ -4528,8 +4529,7 @@ export default function App() {
     };
     const updatedAssets = {
       ...project.assets,
-      [assetId]: {
-        ...asset,
+      [assetId]: preserveImportSourceIdentityOnAsset(asset, {
         exactSampleCount: stretched.stretchedPcm.length,
         durationFlicks: secondsToFlicks(stretched.stretchedPcm.length / project.sampleRate),
         peakPyramid: buildPeakPyramid(
@@ -4537,7 +4537,7 @@ export default function App() {
           [stretched.stretchedPcm],
           project.sampleRate,
         ),
-      },
+      }),
     };
 
     historyRef.current.commitTransaction({
@@ -4656,10 +4656,9 @@ export default function App() {
         sampleRate: project.sampleRate,
       });
       updatedPcmSources[assetId] = res.eqPcm;
-      updatedAssets[assetId] = {
-        ...asset,
+      updatedAssets[assetId] = preserveImportSourceIdentityOnAsset(asset, {
         peakPyramid: buildPeakPyramid(assetId, [res.eqPcm], project.sampleRate),
-      };
+      });
       latestCurve = res.responseCurveDb;
       processedTracks++;
     }
@@ -4732,10 +4731,9 @@ export default function App() {
     };
     const updatedAssets = {
       ...project.assets,
-      [assetId]: {
-        ...asset,
+      [assetId]: preserveImportSourceIdentityOnAsset(asset, {
         peakPyramid: buildPeakPyramid(assetId, [res.matchedPcm], project.sampleRate),
-      },
+      }),
     };
 
     historyRef.current.commitTransaction({
@@ -4803,14 +4801,13 @@ export default function App() {
       });
 
       updatedPcmSources[assetId] = res.processedPcm;
-      updatedAssets[assetId] = {
-        ...asset,
+      updatedAssets[assetId] = preserveImportSourceIdentityOnAsset(asset, {
         peakPyramid: buildPeakPyramid(
           assetId,
           [res.processedPcm],
           project.sampleRate,
         ),
-      };
+      });
       totalBreaths += res.attenuatedBreathCount;
       totalCoughs += res.suppressedCoughCount;
       processedCount++;

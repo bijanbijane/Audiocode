@@ -1573,8 +1573,10 @@ export function redactSelectedTokensInAudioAndTranscript(params: {
   const updatedTokens = tokens.map((tok) => {
     if (!selectedSet.has(tok.id)) return tok;
 
-    const startSec = flicksToSeconds(tok.range.startFlicks);
-    const endSec = flicksToSeconds(tok.range.endFlicks);
+    // Mask on stable source-audio coordinates (timeline `range` may have shifted after ripple cuts).
+    const sourceRange = tok.sourceRange ?? tok.range;
+    const startSec = flicksToSeconds(sourceRange.startFlicks);
+    const endSec = flicksToSeconds(sourceRange.endFlicks);
     const startSample = Math.max(0, Math.floor(startSec * sampleRate));
     const endSample = Math.min(redactedPcm.length, Math.ceil(endSec * sampleRate));
 
@@ -2371,13 +2373,14 @@ export function applyPunchInSpectralMatchAndWatermarkToSelectedTokens(params: {
   const updatedTokens = tokens.map((tok) => {
     if (!selectedSet.has(tok.id)) return tok;
 
+    const sourceRange = tok.sourceRange ?? tok.range;
     const startSample = Math.max(
       0,
-      Math.floor(flicksToSeconds(tok.range.startFlicks) * sampleRate),
+      Math.floor(flicksToSeconds(sourceRange.startFlicks) * sampleRate),
     );
     const endSample = Math.min(
       matchedPcm.length,
-      Math.ceil(flicksToSeconds(tok.range.endFlicks) * sampleRate),
+      Math.ceil(flicksToSeconds(sourceRange.endFlicks) * sampleRate),
     );
 
     if (endSample - startSample >= 256) {
