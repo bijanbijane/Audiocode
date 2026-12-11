@@ -82,34 +82,31 @@ export default defineConfig(({mode}) => {
     plugins: [
       react(),
       tailwindcss(),
-      // Cloudflare SPA: force browser stub for Node-only SafeModelSupplyChain.
-      ...(cloudflareStaticAssetsBuild
-        ? [
-            {
-              name: 'audiocode-browser-safe-model-supply-chain',
-              enforce: 'pre' as const,
-              resolveId(source: string) {
-                const normalized = source.replace(/\\/g, '/');
-                if (
-                  normalized.includes('SafeModelSupplyChain.browser') ||
-                  normalized.endsWith('SafeModelSupplyChain.browser.ts')
-                ) {
-                  return null;
-                }
-                if (
-                  normalized === './SafeModelSupplyChain' ||
-                  normalized.endsWith('/SafeModelSupplyChain') ||
-                  normalized.endsWith('/SafeModelSupplyChain.ts') ||
-                  normalized.endsWith('asr-core/SafeModelSupplyChain') ||
-                  normalized.endsWith('asr-core/SafeModelSupplyChain.ts')
-                ) {
-                  return path.resolve(__dirname, 'src/asr-core/SafeModelSupplyChain.browser.ts');
-                }
-                return null;
-              },
-            },
-          ]
-        : []),
+      // Browser SPA (local Vite + Cloudflare): force stub for Node-only SafeModelSupplyChain.
+      // Without this, Vite externalizes node:child_process and client evaluation whitescreens.
+      {
+        name: 'audiocode-browser-safe-model-supply-chain',
+        enforce: 'pre' as const,
+        resolveId(source: string) {
+          const normalized = source.replace(/\\/g, '/');
+          if (
+            normalized.includes('SafeModelSupplyChain.browser') ||
+            normalized.endsWith('SafeModelSupplyChain.browser.ts')
+          ) {
+            return null;
+          }
+          if (
+            normalized === './SafeModelSupplyChain' ||
+            normalized.endsWith('/SafeModelSupplyChain') ||
+            normalized.endsWith('/SafeModelSupplyChain.ts') ||
+            normalized.endsWith('asr-core/SafeModelSupplyChain') ||
+            normalized.endsWith('asr-core/SafeModelSupplyChain.ts')
+          ) {
+            return path.resolve(__dirname, 'src/asr-core/SafeModelSupplyChain.browser.ts');
+          }
+          return null;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
