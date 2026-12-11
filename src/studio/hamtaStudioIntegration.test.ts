@@ -68,8 +68,10 @@ test('session honesty distinguishes WORD_LEVEL vs SEGMENT_LEVEL', () => {
     effectiveGranularity: 'WORD_LEVEL',
     tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
     hadCtcEvidence: true,
+    ctcSource: 'ASR_HANDOFF',
   });
   assert.match(wordNotice, /واژه‌ای/);
+  assert.match(wordNotice, /رونویسی مرورگر|CTC/);
 
   const segmentNotice = buildHamtaSessionStatusNotice({
     isFa: true,
@@ -77,7 +79,29 @@ test('session honesty distinguishes WORD_LEVEL vs SEGMENT_LEVEL', () => {
     tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
     hadCtcEvidence: false,
   });
-  assert.match(segmentNotice, /قطعه‌ای|واژه‌ای تولیدی/);
+  assert.match(segmentNotice, /قطعه‌ای|واژه‌ای/);
+  assert.match(segmentNotice, /FastConformer|CTC/);
+  assert.equal(/آپلود|Upload/i.test(segmentNotice), false);
+});
+
+test('session honesty attributes WORD_LEVEL source to ASR handoff vs user CTC', () => {
+  const asr = buildHamtaSessionStatusNotice({
+    isFa: false,
+    effectiveGranularity: 'WORD_LEVEL',
+    tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
+    hadCtcEvidence: true,
+    ctcSource: 'ASR_HANDOFF',
+  });
+  assert.match(asr, /ASR CTC handoff/i);
+
+  const user = buildHamtaSessionStatusNotice({
+    isFa: false,
+    effectiveGranularity: 'WORD_LEVEL',
+    tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
+    hadCtcEvidence: true,
+    ctcSource: 'USER_ONNX',
+  });
+  assert.match(user, /loaded CTC evidence/i);
 });
 
 test('adapter maps elongated warnings to acousticDurationClass for Studio chrome', () => {

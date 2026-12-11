@@ -591,6 +591,8 @@ export default function App() {
   const hamtaCtcSessionRef = useRef<HamtaOnnxCtcEvidenceProvider | null>(null);
   const hamtaCtcAbortRef = useRef<AbortController | null>(null);
   const externalCtcJsonRef = useRef<CtcLogProbEvidence | null>(null);
+  /** Last CTC frame evidence retained from Browser FastConformer ASR (single-window handoff). */
+  const lastAsrCtcEvidenceRef = useRef<CtcLogProbEvidence | null>(null);
   const [hamtaCtcEvidenceLabel, setHamtaCtcEvidenceLabel] = useState<string | null>(null);
   const [hamtaAcousticPauses, setHamtaAcousticPauses] = useState<
     readonly StudioAcousticPauseMarker[]
@@ -3083,19 +3085,28 @@ export default function App() {
     const workflow = workflowRef.current;
     if (!workflow) return params.shahabTokens;
 
+    // Priority: user-loaded JSON → user-loaded CTC ONNX → ASR single-window FastConformer frames.
     let resolvedCtcEvidence: CtcLogProbEvidence | undefined = externalCtcJsonRef.current ?? undefined;
+    let ctcSource: 'USER_JSON' | 'USER_ONNX' | 'ASR_HANDOFF' | 'NONE' = resolvedCtcEvidence
+      ? 'USER_JSON'
+      : 'NONE';
     if (!resolvedCtcEvidence && hamtaCtcSessionRef.current) {
       try {
         resolvedCtcEvidence = await hamtaCtcSessionRef.current.extractCtcEvidence({
           audioSamples: params.pcm,
           sampleRateHz: params.sampleRateHz,
         });
+        if (resolvedCtcEvidence) ctcSource = 'USER_ONNX';
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setStatusNotice(
-          `استخراج CTC برای مسیر اصلی همتا ناموفق بود (${msg})؛ ادامه با لنگر قطعه VAD.`,
+          `استخراج CTC برای مسیر اصلی همتا ناموفق بود (${msg})؛ ادامه با شواهد ASR یا لنگر قطعه VAD.`,
         );
       }
+    }
+    if (!resolvedCtcEvidence && lastAsrCtcEvidenceRef.current) {
+      resolvedCtcEvidence = lastAsrCtcEvidenceRef.current;
+      ctcSource = 'ASR_HANDOFF';
     }
 
     // Bind to Studio TranscriptVersionRecord via ensureTranscriptVersionForAlignment —
@@ -3129,6 +3140,7 @@ export default function App() {
         effectiveGranularity: outcome.result?.effectiveGranularity,
         tokens: outcome.tokens,
         hadCtcEvidence: Boolean(resolvedCtcEvidence),
+        ctcSource,
       });
       setHamtaSessionHonestyNotice(notice);
       setStatusNotice(notice);
@@ -3180,8 +3192,19 @@ export default function App() {
     await hamtaCtcSessionRef.current?.dispose();
     hamtaCtcSessionRef.current = null;
     externalCtcJsonRef.current = null;
-    setHamtaCtcEvidenceLabel(null);
-    setStatusNotice('شواهد CTC خارجی پاک شد؛ همتا از لنگرگذاری VAD قطعه استفاده می‌کند.');
+    const asrCtc = lastAsrCtcEvidenceRef.current;
+    if (asrCtc) {
+      const frames = asrCtc.logProbsPerFrame?.length ?? 0;
+      setHamtaCtcEvidenceLabel(`ASR CTC · retained · ${frames} frames`);
+      setStatusNotice(
+        'شواهد CTC خارجی پاک شد؛ شواهد CTC باقی‌مانده از رونویسی محلی مرورگر برای همتا حفظ شد.',
+      );
+    } else {
+      setHamtaCtcEvidenceLabel(null);
+      setStatusNotice(
+        'شواهد CTC خارجی پاک شد؛ بدون CTC، همتا از لنگرگذاری VAD قطعه‌ای استفاده می‌کند.',
+      );
+    }
   };
 
   const handleCancelHamtaAlignment = () => {
@@ -3248,8 +3271,11 @@ export default function App() {
           return;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        setStatusNotice(`استخراج فریم‌های CTC با خطا مواجه شد (${msg})؛ بازگشت به لنگرگذاری قطعه VAD.`);
+        setStatusNotice(`استخراج فریم‌های CTC با خطا مواجه شد (${msg})؛ تلاش با شواهد ASR یا لنگر VAD.`);
       }
+    }
+    if (!resolvedCtcEvidence && lastAsrCtcEvidenceRef.current) {
+      resolvedCtcEvidence = lastAsrCtcEvidenceRef.current;
     }
 
     if (ctcAbortCtrl.signal.aborted) {
@@ -3354,6 +3380,13 @@ export default function App() {
       effectiveGranularity: hamtaResult.effectiveGranularity,
       tokens: hamtaTokens,
       hadCtcEvidence: Boolean(resolvedCtcEvidence),
+      ctcSource: resolvedCtcEvidence
+        ? externalCtcJsonRef.current
+          ? 'USER_JSON'
+          : hamtaCtcSessionRef.current
+            ? 'USER_ONNX'
+            : 'ASR_HANDOFF'
+        : 'NONE',
     });
     setHamtaSessionHonestyNotice(honesty);
     const hamtaSummaryNotice =
@@ -3941,6 +3974,18 @@ export default function App() {
         return;
       }
 
+      // Retain ASR CTC frames for the next primary Hamta step (single-window FastConformer).
+      const asrCtc = outcome.ctcEvidence ?? null;
+      lastAsrCtcEvidenceRef.current = asrCtc;
+      if (asrCtc && !externalCtcJsonRef.current && !hamtaCtcSessionRef.current) {
+        const frames = asrCtc.logProbsPerFrame?.length ?? 0;
+        setHamtaCtcEvidenceLabel(
+          `ASR CTC · ${result.modelId} · ${frames} frame${frames === 1 ? '' : 's'}`,
+        );
+      } else if (!asrCtc && !externalCtcJsonRef.current && !hamtaCtcSessionRef.current) {
+        setHamtaCtcEvidenceLabel(null);
+      }
+
       // Primary CTA progression: ASR only — next click runs Hamta.
       const beforeTokensSnapshot = cloneTokens(tokens);
       historyRef.current.commitTransaction({
@@ -3967,7 +4012,9 @@ export default function App() {
       });
       setAsrInlineFeedback(null);
       setStatusNotice(
-        `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه). برای تراز متن با صوت، «مرحله بعدی · همتا» را بزنید.`,
+        asrCtc
+          ? `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه) با شواهد CTC قابل تحویل به همتا. «مرحله بعدی · همتا» را بزنید.`
+          : `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه؛ بدون CTC قابلی — همتا قطعه‌ای خواهد بود مگر مدل/شواهد CTC بارگذاری شود). «مرحله بعدی · همتا» را بزنید.`,
       );
     } finally {
       await browserAdapter.dispose().catch(() => {});
@@ -6073,7 +6120,7 @@ export default function App() {
       setStatusNotice(
         timedCount > 0
           ? `همتا: ${timedCount}/${aligned.length} واژه با مرز آکوستیک. انتخاب واژه بازه را پخش می‌کند. مرحله بعد: تدوین هوشمند.`
-          : `همتا: زمان‌بندی قطعه‌ای (${aligned.length} واژه). برای مرز واژه‌ای شواهد CTC بارگذاری کنید. مرحله بعد: تدوین هوشمند.`,
+          : `همتا: زمان‌بندی قطعه‌ای (${aligned.length} واژه). برای مرز واژه‌ای، رونویسی مرورگر FastConformer تک‌پنجره‌ای یا شواهد CTC تأییدشده لازم است. مرحله بعد: تدوین هوشمند.`,
       );
     } finally {
       setIsAligningHamtaPrimary(false);
