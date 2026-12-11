@@ -2,11 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import worker, { verifyAccessToken, type Env } from './index';
-interface User { user_id: string; email: string; password_hash: string; status: string }
+interface User { user_id: string; email: string; password_hash: string; status: string; role: 'USER' | 'ADMIN' }
+interface AnalyticsEventRow {
+  id: string;
+  occurred_at: string;
+  event_name: string;
+  actor_user_id: string | null;
+  surface: string;
+  referrer_class: string;
+  idempotency_key: string | null;
+  props_json: string;
+}
 function harness() {
   const users = new Map<string, User>();
+  const analyticsEvents: AnalyticsEventRow[] = [];
+  const analyticsDeadLetters: Array<{ reason: string; payload_json: string }> = [];
+  const analyticsRollups = new Map<string, { day: string; event_name: string; surface: string; event_count: number; unique_actors: number }>();
   const batchQueries: string[][] = [];
   let authenticatedUserStatus = 'ACTIVE';
+  let authenticatedUserRole: 'USER' | 'ADMIN' = 'USER';
   let batchLeaseRow: Record<string, unknown> | null = {
     licenseId: 'lease-test-001',
     userId: 'usr_test',
@@ -27,24 +41,112 @@ function harness() {
           if (query.includes('INSERT INTO revoked_jtis')) {
             return { success: true, meta: { changes: 1 } };
           }
-          if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run');
+          if (query.includes('INSERT INTO analytics_ingest_dead_letters')) {
+            analyticsDeadLetters.push({
+              reason: String(values[1] ?? ''),
+              payload_json: String(values[2] ?? ''),
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (query.includes('INSERT INTO analytics_daily_rollups')) {
+            const [day, eventName, surface, uniqueDelta] = values as [string, string, string, number];
+            const key = `${day}|${eventName}|${surface}`;
+            const existing = analyticsRollups.get(key);
+            if (existing) {
+              existing.event_count += 1;
+              existing.unique_actors += Number(uniqueDelta) || 0;
+            } else {
+              analyticsRollups.set(key, {
+                day,
+                event_name: eventName,
+                surface,
+                event_count: 1,
+                unique_actors: Number(uniqueDelta) || 0,
+              });
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (query.includes('INSERT INTO analytics_events')) {
+            const [
+              id, occurredAt, eventName, _eventVersion, actorUserId, _sessionId,
+              surface, referrerClass, _country, _pathClass, propsJson, idempotencyKey,
+            ] = values as [
+              string, string, string, number, string | null, string | null,
+              string, string, string | null, string | null, string, string | null,
+            ];
+            if (idempotencyKey && analyticsEvents.some((e) => e.idempotency_key === idempotencyKey)) {
+              throw new Error('UNIQUE constraint failed: analytics_events.idempotency_key');
+            }
+            analyticsEvents.push({
+              id,
+              occurred_at: occurredAt,
+              event_name: eventName,
+              actor_user_id: actorUserId,
+              surface,
+              referrer_class: referrerClass,
+              idempotency_key: idempotencyKey,
+              props_json: propsJson,
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (!query.includes('INSERT INTO users')) throw new Error('Unexpected D1 run: ' + query.slice(0, 80));
           const [id, email, hash] = values as [string, string, string];
           if ([...users.values()].some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('D1_ERROR: UNIQUE constraint failed: users.email');
-          users.set(id, { user_id: id, email, password_hash: hash, status: 'ACTIVE' });
+          users.set(id, { user_id: id, email, password_hash: hash, status: 'ACTIVE', role: 'USER' });
           return { success: true, meta: { changes: 1 } };
         },
         async first<T>() {
           if (query.includes('SELECT 1 AS ready')) return { ready: 1 } as T;
+          if (query.includes('COUNT(*) AS events')) {
+            return { events: analyticsEvents.length, unique_actors: new Set(analyticsEvents.map((e) => e.actor_user_id).filter(Boolean)).size } as T;
+          }
           if (query.includes('FROM users WHERE user_id')) {
             const [userId] = values as [string];
-            return (userId === 'usr_test'
-              ? { user_id: userId, status: authenticatedUserStatus }
-              : null) as T | null;
+            if (userId === 'usr_test') {
+              const row: Record<string, unknown> = {
+                user_id: userId,
+                status: authenticatedUserStatus,
+              };
+              if (query.includes('role')) row.role = authenticatedUserRole;
+              return row as T;
+            }
+            const found = users.get(userId);
+            if (!found) return null;
+            const row: Record<string, unknown> = { user_id: found.user_id, status: found.status };
+            if (query.includes('role')) row.role = found.role;
+            return row as T;
           }
           if (!query.includes('FROM users WHERE email')) throw new Error('Unexpected D1 first');
           const [email] = values as [string];
           const found = [...users.values()].find((u) => u.email.toLowerCase() === email.toLowerCase());
           return (found ? { ...found } : null) as T | null;
+        },
+        async all<T>() {
+          if (query.includes('event_name AS eventName')) {
+            const counts = new Map<string, number>();
+            for (const e of analyticsEvents) counts.set(e.event_name, (counts.get(e.event_name) ?? 0) + 1);
+            return { results: [...counts.entries()].map(([eventName, count]) => ({ eventName, count })) } as { results: T[] };
+          }
+          if (query.includes('GROUP BY surface')) {
+            const counts = new Map<string, number>();
+            for (const e of analyticsEvents) counts.set(e.surface, (counts.get(e.surface) ?? 0) + 1);
+            return { results: [...counts.entries()].map(([surface, count]) => ({ surface, count })) } as { results: T[] };
+          }
+          if (query.includes('FROM analytics_daily_rollups')) {
+            return {
+              results: [...analyticsRollups.values()].map((r) => ({
+                day: r.day,
+                count: r.event_count,
+                uniqueActors: r.unique_actors,
+              })),
+            } as { results: T[] };
+          }
+          if (query.includes('referrer_class AS referrerClass')) {
+            const counts = new Map<string, number>();
+            for (const e of analyticsEvents) counts.set(e.referrer_class, (counts.get(e.referrer_class) ?? 0) + 1);
+            return { results: [...counts.entries()].map(([referrerClass, count]) => ({ referrerClass, count })) } as { results: T[] };
+          }
+          return { results: [] };
         },
       }, { query });
     },
@@ -63,9 +165,10 @@ function harness() {
     ED25519_KEY_ID: 'test-ed25519-v1', ED25519_KEY_VERSION: '1',
   };
   return {
-    env, users, publicPem, privatePem, batchQueries,
+    env, users, publicPem, privatePem, batchQueries, analyticsEvents, analyticsDeadLetters, analyticsRollups,
     setBatchLeaseRow(row: Record<string, unknown> | null) { batchLeaseRow = row; },
     setAuthenticatedUserStatus(status: string) { authenticatedUserStatus = status; },
+    setAuthenticatedUserRole(role: 'USER' | 'ADMIN') { authenticatedUserRole = role; },
   };
 }
 function post(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
@@ -427,4 +530,111 @@ test('login applies an account-scoped rate limit after the per-IP limit', async 
     'auth:login:203.0.113.10',
     'auth:login:email:' + emailDigest,
   ]);
+});
+
+test('cross-site mutations with Sec-Fetch-Site=cross-site are refused', async () => {
+  const { env } = harness();
+  const response = await worker.fetch(post('/api/v1/auth/register', {
+    email: 'cross@example.com', password: 'StrongPassword2026!',
+  }, { 'Sec-Fetch-Site': 'cross-site' }), env);
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'CROSS_SITE_MUTATION_REFUSED' });
+});
+
+test('auth/me returns role from users.role and JWT carries no admin claim', async () => {
+  const { env, privatePem, setAuthenticatedUserRole } = harness();
+  setAuthenticatedUserRole('ADMIN');
+  const token = signedToken(privatePem);
+  const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+  assert.equal(claims.role, undefined);
+  assert.equal(claims.typ, undefined);
+  const response = await worker.fetch(new Request('https://worker.test/api/v1/auth/me', {
+    headers: { Authorization: `Bearer ${token}` },
+  }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json() as { role: string; userId: string };
+  assert.equal(body.role, 'ADMIN');
+  assert.equal(body.userId, 'usr_test');
+});
+
+test('admin analytics traffic requires ADMIN role (403 for USER)', async () => {
+  const { env, privatePem, setAuthenticatedUserRole } = harness();
+  setAuthenticatedUserRole('USER');
+  const denied = await worker.fetch(new Request('https://worker.test/api/v1/admin/analytics/traffic', {
+    headers: { Authorization: `Bearer ${signedToken(privatePem)}` },
+  }), env);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), {
+    error: { code: 'FORBIDDEN', message: 'Admin role required' },
+  });
+});
+
+test('admin analytics traffic succeeds for ADMIN and returns traffic contract', async () => {
+  const { env, privatePem, setAuthenticatedUserRole } = harness();
+  setAuthenticatedUserRole('ADMIN');
+  // Seed one event first.
+  await worker.fetch(post('/api/v1/analytics/events', {
+    events: [{ eventName: 'page_view', surface: 'landing', idempotencyKey: 'pv-1' }],
+  }, { Authorization: `Bearer ${signedToken(privatePem)}` }), env);
+
+  const response = await worker.fetch(new Request('https://worker.test/api/v1/admin/analytics/traffic', {
+    headers: { Authorization: `Bearer ${signedToken(privatePem)}` },
+  }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json() as {
+    contractVersion: string;
+    totals: { events: number };
+    byEvent: Array<{ eventName: string; count: number }>;
+  };
+  assert.equal(body.contractVersion, 'analytics-traffic-v1');
+  assert.ok(body.totals.events >= 1);
+  assert.ok(body.byEvent.some((row) => row.eventName === 'page_view'));
+});
+
+test('analytics ingest accepts allowlisted events and rejects private content props', async () => {
+  const { env, analyticsEvents, analyticsDeadLetters } = harness();
+  const ok = await worker.fetch(post('/api/v1/analytics/events', {
+    events: [{
+      eventName: 'cta_click',
+      surface: 'landing',
+      idempotencyKey: 'cta-1',
+      props: { cta: 'start', transcript: 'SECRET', audioUrl: 'https://x/a.wav' },
+    }],
+  }), env);
+  assert.equal(ok.status, 202);
+  const accepted = await ok.json() as { accepted: number; rejected: number };
+  assert.equal(accepted.accepted, 1);
+  assert.equal(analyticsEvents.length, 1);
+  const props = JSON.parse(analyticsEvents[0].props_json) as Record<string, unknown>;
+  assert.equal(props.cta, 'start');
+  assert.equal(props.transcript, undefined);
+  assert.equal(props.audioUrl, undefined);
+
+  const bad = await worker.fetch(post('/api/v1/analytics/events', {
+    events: [{ eventName: 'not_a_real_event', surface: 'landing' }],
+  }), env);
+  assert.equal(bad.status, 202);
+  const rejected = await bad.json() as { rejected: number };
+  assert.equal(rejected.rejected, 1);
+  assert.ok(analyticsDeadLetters.length >= 1);
+});
+
+test('analytics ingest is idempotent on idempotencyKey', async () => {
+  const { env, analyticsEvents } = harness();
+  const body = {
+    events: [{ eventName: 'studio_open', surface: 'studio', idempotencyKey: 'studio-dup' }],
+  };
+  const first = await worker.fetch(post('/api/v1/analytics/events', body), env);
+  const second = await worker.fetch(post('/api/v1/analytics/events', body), env);
+  assert.equal(first.status, 202);
+  assert.equal(second.status, 202);
+  const secondBody = await second.json() as { duplicates: number };
+  assert.equal(secondBody.duplicates, 1);
+  assert.equal(analyticsEvents.length, 1);
+});
+
+test('admin analytics without bearer is 401', async () => {
+  const { env } = harness();
+  const response = await worker.fetch(new Request('https://worker.test/api/v1/admin/analytics/traffic'), env);
+  assert.equal(response.status, 401);
 });

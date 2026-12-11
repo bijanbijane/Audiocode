@@ -1,6 +1,6 @@
 import { isLabModeEnabled } from './labMode';
 
-export type StudioAppView = 'projects' | 'studio' | 'not-found';
+export type StudioAppView = 'projects' | 'studio' | 'not-found' | 'admin-analytics';
 export type StudioWorkspaceTab =
   | 'studio'
   | 'graph'
@@ -114,6 +114,17 @@ export function parseStudioRoute(locationLike?: {
     };
   }
 
+  // Admin analytics (backend RBAC still required for data).
+  if (path === '/admin/analytics') {
+    return {
+      appView: 'admin-analytics',
+      projectId: null,
+      activeTab: 'studio',
+      isLabMode: false,
+      isNotFound: false,
+    };
+  }
+
   // Clean projects hub path: /projects or /
   if (path === '/projects' || path === '/') {
     return {
@@ -186,6 +197,8 @@ export function buildStudioRouteUrl(
 
   if (target.appView === 'not-found') {
     url.pathname = '/not-found';
+  } else if (target.appView === 'admin-analytics') {
+    url.pathname = '/admin/analytics';
   } else if (target.appView === 'projects') {
     url.pathname = '/projects';
   } else if (

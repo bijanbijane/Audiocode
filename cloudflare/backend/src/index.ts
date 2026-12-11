@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
+import { adminForbiddenBody, isAdmin, normalizeRole, type UserRole } from './adminRbac';
+import { ingestAnalyticsBatch } from './analytics/ingest';
+import { getTrafficSummary } from './analytics/report';
 
 interface D1Result { readonly success: boolean; readonly meta?: { readonly changes?: number }; readonly results?: unknown[] }
 interface D1Statement {
   bind(...values: unknown[]): D1Statement;
   run<T = unknown>(): Promise<D1Result & { readonly results?: T[] }>;
   first<T = unknown>(): Promise<T | null>;
+  all<T = unknown>(): Promise<{ readonly results?: T[] }>;
 }
 interface D1Database {
   prepare(query: string): D1Statement;
@@ -213,9 +217,46 @@ function rateLimitResponse(decision: RateLimitDecision): Response | null {
   if (decision === 'unavailable') return json({ error: 'RATE_LIMIT_UNAVAILABLE' }, 503);
   return null;
 }
+type AuthPrincipal = {
+  readonly sub: string;
+  readonly email: string;
+  readonly jti: string;
+  readonly role: UserRole;
+};
 type AuthResult = {
-  readonly principal: { readonly sub: string; readonly email: string; readonly jti: string };
+  readonly principal: AuthPrincipal;
 } | { readonly response: Response };
+
+/** Refuse cross-site state changes when Sec-Fetch-Site is present and not same-origin/none. */
+function refuseCrossSiteMutation(request: Request): Response | null {
+  if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return null;
+  const site = request.headers.get('Sec-Fetch-Site');
+  if (site !== null && site !== 'same-origin' && site !== 'none') {
+    return json({ error: 'CROSS_SITE_MUTATION_REFUSED' }, 403);
+  }
+  return null;
+}
+
+async function loadAccountRole(
+  env: Env,
+  userId: string,
+): Promise<{ status: string; role: UserRole } | null> {
+  try {
+    const withRole = await env.DB.prepare(
+      'SELECT user_id, status, role FROM users WHERE user_id = ? LIMIT 1',
+    ).bind(userId).first<{ user_id: string; status: string; role?: string }>();
+    if (!withRole) return null;
+    return { status: withRole.status, role: normalizeRole(withRole.role) };
+  } catch {
+    // Pre-0005 schemas lack users.role — preserve auth, treat as USER.
+    const legacy = await env.DB.prepare(
+      'SELECT user_id, status FROM users WHERE user_id = ? LIMIT 1',
+    ).bind(userId).first<{ user_id: string; status: string }>();
+    if (!legacy) return null;
+    return { status: legacy.status, role: 'USER' };
+  }
+}
+
 async function authenticateBearer(request: Request, env: Env): Promise<AuthResult> {
   const authorization = request.headers.get('authorization') ?? '';
   if (!authorization.startsWith('Bearer ')) return { response: json({ error: 'MISSING_BEARER_TOKEN' }, 401) };
@@ -228,17 +269,25 @@ async function authenticateBearer(request: Request, env: Env): Promise<AuthResul
     return { response: json({ error: 'INVALID_BEARER_TOKEN' }, 401) };
   }
   // JWTs remain short-lived, but account suspension/deactivation takes effect immediately.
+  // Admin is never taken from JWT claims (AP-D2) — role is loaded from users.role.
   try {
-    const account = await env.DB.prepare(
-      "SELECT user_id, status FROM users WHERE user_id = ? LIMIT 1",
-    ).bind(principal.sub).first<{ user_id: string; status: string }>();
+    const account = await loadAccountRole(env, principal.sub);
     if (!account || account.status !== 'ACTIVE') {
       return { response: json({ error: 'ACCOUNT_INACTIVE' }, 401) };
     }
+    return { principal: { ...principal, role: account.role } };
   } catch {
     return { response: json({ error: 'AUTHENTICATION_UNAVAILABLE' }, 503) };
   }
-  return { principal };
+}
+
+async function requireAdmin(request: Request, env: Env): Promise<AuthResult> {
+  const auth = await authenticateBearer(request, env);
+  if ('response' in auth) return auth;
+  if (!isAdmin(auth.principal)) {
+    return { response: json(adminForbiddenBody(), 403) };
+  }
+  return auth;
 }
 function clientIpKey(request: Request): string {
   return request.headers.get('CF-Connecting-IP') ?? 'unknown';
@@ -642,6 +691,8 @@ async function issueOfflineLicenseLease(
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const crossSite = refuseCrossSiteMutation(request);
+    if (crossSite) return crossSite;
     const path = normalizePath(new URL(request.url).pathname);
     if (request.method === 'GET' && path === '/healthz') {
       try {
@@ -704,7 +755,12 @@ export default {
     if (request.method === 'GET' && path === '/api/v1/auth/me') {
       const auth = await authenticateBearer(request, env);
       if ('response' in auth) return auth.response;
-      return json({ userId: auth.principal.sub, email: auth.principal.email, status: 'ACTIVE' });
+      return json({
+        userId: auth.principal.sub,
+        email: auth.principal.email,
+        status: 'ACTIVE',
+        role: auth.principal.role,
+      });
     }
     if (request.method === 'POST' && path === '/api/v1/auth/logout') {
       const auth = await authenticateBearer(request, env);
@@ -720,6 +776,43 @@ export default {
         // In-memory revoke still active for this isolate.
       }
       return json({ revoked: true, jti: auth.principal.jti });
+    }
+    // Product analytics ingest (observational). Optional bearer attaches actor_user_id.
+    // Failure-isolated from register/login/usage — separate route and try/catch.
+    if (request.method === 'POST' && path === '/api/v1/analytics/events') {
+      let actorUserId: string | null = null;
+      const authorization = request.headers.get('authorization');
+      if (authorization) {
+        const auth = await authenticateBearer(request, env);
+        if ('response' in auth) return auth.response;
+        actorUserId = auth.principal.sub;
+      }
+      const body = await readJson(request);
+      try {
+        const result = await ingestAnalyticsBatch(env.DB, body, {
+          actorUserId,
+          country: (request.headers.get('CF-IPCountry') ?? '').slice(0, 8) || null,
+          refererHeader: request.headers.get('Referer'),
+        });
+        return json({ accepted: true, ...result }, 202);
+      } catch {
+        return json({ error: 'ANALYTICS_INGEST_UNAVAILABLE', accepted: false }, 503);
+      }
+    }
+    // Admin traffic summary — backend RBAC only (AP-D2).
+    if (request.method === 'GET' && path === '/api/v1/admin/analytics/traffic') {
+      const auth = await requireAdmin(request, env);
+      if ('response' in auth) return auth.response;
+      const url = new URL(request.url);
+      try {
+        const summary = await getTrafficSummary(env.DB, {
+          from: url.searchParams.get('from'),
+          to: url.searchParams.get('to'),
+        });
+        return json({ contractVersion: 'analytics-traffic-v1', ...summary });
+      } catch {
+        return json({ error: 'ANALYTICS_REPORT_UNAVAILABLE' }, 503);
+      }
     }
     if (request.method === 'POST' && path === '/api/v1/auth/register') return register(request, env);
     if (request.method === 'POST' && path === '/api/v1/auth/login') return login(request, env);

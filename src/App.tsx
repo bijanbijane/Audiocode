@@ -42,6 +42,8 @@ import {
 } from './utils/themePreference';
 import { isLabModeEnabled } from './utils/labMode';
 import { buildStudioRouteUrl, parseStudioRoute } from './utils/studioRouter';
+import { AdminAnalyticsPage } from './components/analytics/AdminAnalyticsPage';
+import { usePlatformAccount } from './platform/PlatformAccountContext';
 import { matchesShortcutBinding } from './utils/shortcuts';
 import { usePWAInstall } from './ui/pwa/PWAInstallControls';
 import {
@@ -339,7 +341,8 @@ export default function App() {
   const [settingsSaveStatus, setSettingsSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
-  const [appView, setAppView] = useState<'projects' | 'studio' | 'not-found'>(() =>
+  const platformAccount = usePlatformAccount();
+  const [appView, setAppView] = useState<'projects' | 'studio' | 'not-found' | 'admin-analytics'>(() =>
     initialRoute.isNotFound ? 'not-found' : initialRoute.appView,
   );
   useEffect(() => {
@@ -6011,6 +6014,17 @@ export default function App() {
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: mappedTab });
     }
   };
+
+  if (appView === 'admin-analytics') {
+    return (
+      <AdminAnalyticsPage
+        locale={isFa ? 'fa' : 'en'}
+        accessToken={platformAccount?.snapshot.session?.accessToken ?? null}
+        isAdmin={platformAccount?.account?.role === 'ADMIN'}
+        onBack={() => navigateRoute({ appView: 'projects' })}
+      />
+    );
+  }
 
   if (appView === 'not-found') {
     return (
