@@ -106,6 +106,8 @@ import {
   type StudioAcousticPauseMarker,
 } from './studio/hamtaAcousticPauses';
 import { buildHamtaSessionStatusNotice } from './studio/hamtaSessionHonesty';
+import { resolveSessionWordTimingCapability } from './product/SessionWordTimingCapability';
+import { canAutoHandoffAsrEvidenceToHamta } from './hamta/AsrToHamtaEvidenceHandoff';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -593,6 +595,13 @@ export default function App() {
   const externalCtcJsonRef = useRef<CtcLogProbEvidence | null>(null);
   /** Last CTC frame evidence retained from Browser FastConformer ASR (single-window handoff). */
   const lastAsrCtcEvidenceRef = useRef<CtcLogProbEvidence | null>(null);
+  /** Engine metadata for session word-timing capability (never flips product advertisement). */
+  const lastAsrHandoffMetaRef = useRef<{
+    architecture?: string | null;
+    runtimeTarget?: string | null;
+    modelId?: string | null;
+    windowCount?: number | null;
+  } | null>(null);
   const [hamtaCtcEvidenceLabel, setHamtaCtcEvidenceLabel] = useState<string | null>(null);
   const [hamtaAcousticPauses, setHamtaAcousticPauses] = useState<
     readonly StudioAcousticPauseMarker[]
@@ -3105,8 +3114,20 @@ export default function App() {
       }
     }
     if (!resolvedCtcEvidence && lastAsrCtcEvidenceRef.current) {
-      resolvedCtcEvidence = lastAsrCtcEvidenceRef.current;
-      ctcSource = 'ASR_HANDOFF';
+      const candidate = lastAsrCtcEvidenceRef.current;
+      const meta = lastAsrHandoffMetaRef.current;
+      const session = resolveSessionWordTimingCapability({
+        architecture: meta?.architecture ?? 'FASTCONFORMER_CTC',
+        runtimeTarget: meta?.runtimeTarget ?? 'BROWSER_WASM_CPU',
+        modelId: meta?.modelId,
+        ctcEvidence: candidate,
+        windowCount: meta?.windowCount ?? 1,
+      });
+      // Defense-in-depth: only auto-handoff when session capability + verified ASR provenance agree.
+      if (session.mayProduceWordLevelThisSession && canAutoHandoffAsrEvidenceToHamta(candidate)) {
+        resolvedCtcEvidence = candidate;
+        ctcSource = 'ASR_HANDOFF';
+      }
     }
 
     // Bind to Studio TranscriptVersionRecord via ensureTranscriptVersionForAlignment —
@@ -3275,7 +3296,18 @@ export default function App() {
       }
     }
     if (!resolvedCtcEvidence && lastAsrCtcEvidenceRef.current) {
-      resolvedCtcEvidence = lastAsrCtcEvidenceRef.current;
+      const candidate = lastAsrCtcEvidenceRef.current;
+      const meta = lastAsrHandoffMetaRef.current;
+      const session = resolveSessionWordTimingCapability({
+        architecture: meta?.architecture ?? 'FASTCONFORMER_CTC',
+        runtimeTarget: meta?.runtimeTarget ?? 'BROWSER_WASM_CPU',
+        modelId: meta?.modelId,
+        ctcEvidence: candidate,
+        windowCount: meta?.windowCount ?? 1,
+      });
+      if (session.mayProduceWordLevelThisSession && canAutoHandoffAsrEvidenceToHamta(candidate)) {
+        resolvedCtcEvidence = candidate;
+      }
     }
 
     if (ctcAbortCtrl.signal.aborted) {
@@ -3977,10 +4009,26 @@ export default function App() {
       // Retain ASR CTC frames for the next primary Hamta step (single-window FastConformer).
       const asrCtc = outcome.ctcEvidence ?? null;
       lastAsrCtcEvidenceRef.current = asrCtc;
+      // Evidence is only present when Browser adapter already applied SINGLE_WINDOW_ONLY policy.
+      lastAsrHandoffMetaRef.current = {
+        architecture: result.architecture,
+        runtimeTarget: result.runtimeTarget,
+        modelId: result.modelId,
+        windowCount: asrCtc ? 1 : null,
+      };
       if (asrCtc && !externalCtcJsonRef.current && !hamtaCtcSessionRef.current) {
         const frames = asrCtc.logProbsPerFrame?.length ?? 0;
+        const session = resolveSessionWordTimingCapability({
+          architecture: result.architecture,
+          runtimeTarget: result.runtimeTarget,
+          modelId: result.modelId,
+          ctcEvidence: asrCtc,
+          windowCount: 1,
+        });
         setHamtaCtcEvidenceLabel(
-          `ASR CTC · ${result.modelId} · ${frames} frame${frames === 1 ? '' : 's'}`,
+          session.mayProduceWordLevelThisSession
+            ? `ASR CTC · ${result.modelId} · ${frames} frame${frames === 1 ? '' : 's'} · session WORD_LEVEL eligible`
+            : `ASR CTC retained but session segment-only · ${result.modelId}`,
         );
       } else if (!asrCtc && !externalCtcJsonRef.current && !hamtaCtcSessionRef.current) {
         setHamtaCtcEvidenceLabel(null);
