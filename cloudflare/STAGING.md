@@ -3,22 +3,20 @@
 The Staging environment is isolated from Production and uses explicit config files.
 Never deploy the default configs for Staging: `cloudflare/backend/wrangler.toml`
 binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
-binds the Production backend Worker.
+binds the Production backend Worker. This summary is the current live state;
+dated snapshots below are historical unless explicitly superseded.
 
-## Current State — reconciled 2026-12-11T07:48:00Z
+## AUD-14 Staging freshness gate (AC-14-013)
 
-**Source:** Wrangler staging configs + AUD-11 live GET smoke (2026-12-10).  
-Frontend Staging has `ASSETS` + `BACKEND`. Backend Staging health + D1 connected.  
-Staging D1 migrations: `0001` + `0002`. Production AudioCode Workers: not observed.  
-Official CI path: `.github/workflows/audiocode-staging-deploy.yml` + `docs/runbooks/STAGING-DEPLOY.md` (least-privilege token by name only; dry-run before deploy).
+- Policy: `docs/ops/STAGING_FRESHNESS_POLICY.md` + `docs/ops/staging-freshness-allowlist.json`
+- Check: `node scripts/check-staging-freshness.mjs --expected <mainSha> --deployed <manifest.gitSha>`
+- **Do not claim** that Staging proves current-main SEO unless `gitSha` matches exact
+  current-main or an approved release-candidate SHA.
+- Layers must be reported separately: source audited ≠ artifact deployed ≠ Production deployed.
+- Historical snapshot below (2026-12-04 / `6022e37…`) is **stale relative to current-main**
+  until a fresh Staging deploy with provenance is recorded.
 
-### ARCHIVED / HISTORICAL
-
-> **ARCHIVED:** older claims that Frontend Staging lacked Static Assets / returned HTTP 503 for ordinary paths — superseded by AUD-11 live verification.
->
-> Snapshots dated 2026-12-04 and earlier below are **HISTORICAL** unless they match the Current State table.
-
-## HISTORICAL — Latest verified live Staging state — 2026-12-04
+## Latest verified live Staging state — 2026-12-04
 
 ### Frontend deployment
 

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "policy": "exact-main-or-approved-rc",
+  "maxCommitDivergence": 0,
+  "approvedReleaseCandidates": [],
+  "notes": "Empty RC list means only exact current-main SHA satisfies Staging SEO validation."
+}

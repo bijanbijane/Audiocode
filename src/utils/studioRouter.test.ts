@@ -9,6 +9,7 @@ test('parseStudioRoute resolves Hub root and /projects paths cleanly', () => {
     projectId: null,
     activeTab: 'studio',
     isLabMode: false,
+    isNotFound: false,
   });
 
   assert.deepEqual(parseStudioRoute({ pathname: '/projects/', search: '' }), {
@@ -16,6 +17,7 @@ test('parseStudioRoute resolves Hub root and /projects paths cleanly', () => {
     projectId: null,
     activeTab: 'studio',
     isLabMode: false,
+    isNotFound: false,
   });
 });
 
@@ -27,6 +29,7 @@ test('parseStudioRoute decodes /studio/:projectId routes and ignores lab tabs wh
       projectId: 'ep 42',
       activeTab: 'studio',
       isLabMode: false,
+      isNotFound: false,
     },
   );
 
@@ -37,6 +40,7 @@ test('parseStudioRoute decodes /studio/:projectId routes and ignores lab tabs wh
       projectId: 'demo',
       activeTab: 'portal',
       isLabMode: true,
+      isNotFound: false,
     },
   );
 });
@@ -57,7 +61,18 @@ test('parseStudioRoute resolves all promoted /lab/* R&D routes', () => {
     assert.equal(parsed.activeTab, expectedTab);
     assert.equal(parsed.isLabMode, true);
     assert.equal(parsed.projectId, 'p1');
+    assert.equal(parsed.isNotFound, false);
   }
+});
+
+test('parseStudioRoute returns not-found for unknown paths (AC-14-008)', () => {
+  const parsed = parseStudioRoute({ pathname: '/marketing', search: '' });
+  assert.equal(parsed.appView, 'not-found');
+  assert.equal(parsed.isNotFound, true);
+
+  const unknownLab = parseStudioRoute({ pathname: '/lab/unknown-tab', search: '' });
+  assert.equal(unknownLab.appView, 'not-found');
+  assert.equal(unknownLab.isNotFound, true);
 });
 
 test('buildStudioRouteUrl produces clean canonical URLs for projects, studio, and all lab views', () => {

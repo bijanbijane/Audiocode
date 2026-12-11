@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /
+
+# ADR-014 Path B — app-only Web surface; no organic acquisition site.
+# Brand: آواپرداز (Avapardaz). Public commercial release: BLOCKED.

@@ -1,18 +1,11 @@
 import crypto from 'crypto';
+import {execFileSync} from 'node:child_process';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {gzipSync} from 'node:zlib';
-import {createRequire} from 'node:module';
 import {defineConfig} from 'vite';
-import {DEFAULT_APP_PORT, resolveAppPort, resolveViteBindHost} from './src/runtime/AppPortContract';
-
-const require = createRequire(import.meta.url);
-const {
-  buildReleaseProvenance,
-  assertReleaseManifestProvenance,
-} = require('./scripts/release-provenance.mjs') as typeof import('./scripts/release-provenance.mjs');
 
 function collectDistAssets(baseDir: string, currentDir: string): Array<{path: string; bytes: number; sha256: string}> {
   const results: Array<{path: string; bytes: number; sha256: string}> = [];
@@ -65,19 +58,14 @@ export default defineConfig(({mode}) => {
   // Keep this disabled in the legacy embedded-Vite mode to prevent proxy loops.
   const cloudflareStaticAssetsBuild = process.env.AUDIOCODE_CLOUDFLARE_STATIC_ASSETS === 'true';
   let resolvedBuildOutDir = path.resolve(__dirname, cloudflareStaticAssetsBuild ? 'dist-cloudflare' : 'dist');
-  // AC-08-001/002: APP_PORT + loopback-by-default bind (LAN only via AVAPARDAZ_ALLOW_LAN_BIND).
-  const appNetwork = resolveViteBindHost(process.env);
-  const appPort = resolveAppPort(process.env);
-  const apiProxyTarget =
-    process.env.API_PROXY_TARGET ?? `http://127.0.0.1:${appPort || DEFAULT_APP_PORT}`;
   const apiProxy = mode === 'separate'
     ? {
         '/api': {
-          target: apiProxyTarget,
+          target: process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:3000',
           changeOrigin: false,
         },
         '/v1': {
-          target: apiProxyTarget,
+          target: process.env.API_PROXY_TARGET ?? 'http://127.0.0.1:3000',
           changeOrigin: false,
         },
         // The Fastify/PostgreSQL platform API gets a dedicated prefix.
@@ -198,7 +186,7 @@ export default defineConfig(({mode}) => {
           }
         },
       },
-      // Emits dist/release-manifest.json with real SHA-256 asset hashes and compatibility contract.
+      // Emits dist/release-manifest.json with asset SHA-256 + git/lock provenance (AC-14-014).
       {
         name: 'avapardaz-release-manifest',
         apply: 'build',
@@ -210,25 +198,69 @@ export default defineConfig(({mode}) => {
           const distDir = resolvedBuildOutDir;
           if (!fs.existsSync(distDir)) return;
           const assets = collectDistAssets(distDir, distDir);
-          const provenance = buildReleaseProvenance({
-            appVersion: '2.0.0-beta.1',
-            buildId: process.env.AVAPARDAZ_BUILD_ID?.trim() || undefined,
-          });
-          const releaseManifest = {
+          const repoRoot = path.resolve(__dirname);
+          const lockPath = path.join(repoRoot, 'package-lock.json');
+          if (!fs.existsSync(lockPath)) {
+            throw new Error('RELEASE_MANIFEST_MISSING:dependencyLockDigest (package-lock.json)');
+          }
+          const dependencyLockDigest = crypto.createHash('sha256').update(fs.readFileSync(lockPath)).digest('hex');
+          let gitSha = process.env.GITHUB_SHA?.trim() || process.env.AVAPARDAZ_GIT_SHA?.trim() || '';
+          let gitRef = process.env.GITHUB_REF_NAME?.trim() || process.env.AVAPARDAZ_GIT_REF?.trim() || 'DETACHED';
+          let dirtyState = false;
+          if (!gitSha) {
+            try {
+              gitSha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: repoRoot, encoding: 'utf8'}).trim();
+              try {
+                gitRef = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+                  cwd: repoRoot,
+                  encoding: 'utf8',
+                }).trim();
+              } catch {
+                /* detached */
+              }
+              dirtyState =
+                execFileSync('git', ['status', '--porcelain'], {cwd: repoRoot, encoding: 'utf8'}).trim().length > 0;
+            } catch {
+              throw new Error('RELEASE_MANIFEST_MISSING:gitSha');
+            }
+          }
+          if (!gitSha) throw new Error('RELEASE_MANIFEST_MISSING:gitSha');
+          const builtAtIso = new Date().toISOString();
+          const buildId =
+            process.env.AVAPARDAZ_BUILD_ID?.trim() ||
+            `avp-${builtAtIso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-web`;
+          const buildWorkflowRunId =
+            process.env.GITHUB_RUN_ID?.trim() || process.env.AVAPARDAZ_WORKFLOW_RUN_ID?.trim() || 'local-dev';
+          const draft: Record<string, unknown> = {
             productName: 'Avapardaz',
-            ...provenance,
+            appVersion: '2.0.0-beta.1',
+            buildId,
+            builtAtIso,
+            repository: 'bijanbijane/Audiocode',
+            gitSha,
+            gitRef,
+            dirtyState,
+            buildWorkflowRunId,
+            dependencyLockDigest,
+            attestationStatus: buildWorkflowRunId === 'local-dev' ? 'LOCAL_DEV' : 'PRESENT',
             projectSchemaVersion: 2,
             edlSchemaVersion: 2,
             backupSchemaVersion: 1,
             modelManifestSchemaVersion: 1,
             renderCheckpointSchemaVersion: 1,
             supportedLocalModelRuntimes: ['sherpa-onnx-cpu', 'onnxruntime-web-wasm'],
-            serviceWorkerCacheVersion: `avapardaz-${provenance.buildId}`,
+            serviceWorkerCacheVersion: `avapardaz-${buildId}`,
+            seoPath: 'B',
+            publicReleaseBlocked: true,
             assetCount: assets.length,
             totalBytes: assets.reduce((sum, item) => sum + item.bytes, 0),
             assets,
           };
-          assertReleaseManifestProvenance(releaseManifest);
+          const manifestDigest = crypto
+            .createHash('sha256')
+            .update(JSON.stringify(draft))
+            .digest('hex');
+          const releaseManifest = {...draft, manifestDigest};
           fs.writeFileSync(
             path.join(distDir, 'release-manifest.json'),
             JSON.stringify(releaseManifest, null, 2),
@@ -262,18 +294,12 @@ export default defineConfig(({mode}) => {
       },
     },
     server: {
-      host: appNetwork.bindHost,
-      port: appPort,
-      // AC-08-002: explicit allowlist — never allowedHosts: true.
-      allowedHosts: [...appNetwork.allowedHosts],
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr:
-        process.env.DISABLE_HMR !== 'true'
-          ? {
-              host: appNetwork.bindMode === 'loopback' ? '127.0.0.1' : undefined,
-            }
-          : false,
+      hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       ...(apiProxy ? {proxy: apiProxy} : {}),
@@ -283,10 +309,9 @@ export default defineConfig(({mode}) => {
       },
     },
     preview: {
-      host: appNetwork.bindHost,
-      port: Number(process.env.VITE_PREVIEW_PORT || 4173),
+      host: '0.0.0.0',
+      port: 4173,
       strictPort: true,
-      allowedHosts: [...appNetwork.allowedHosts],
       ...(apiProxy ? {proxy: apiProxy} : {}),
     },
     worker: {

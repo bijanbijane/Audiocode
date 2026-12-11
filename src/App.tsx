@@ -339,7 +339,9 @@ export default function App() {
   const [settingsSaveStatus, setSettingsSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
-  const [appView, setAppView] = useState<'projects' | 'studio'>(() => initialRoute.appView);
+  const [appView, setAppView] = useState<'projects' | 'studio' | 'not-found'>(() =>
+    initialRoute.isNotFound ? 'not-found' : initialRoute.appView,
+  );
   useEffect(() => {
     document.documentElement.dataset.appView = appView;
     return () => { delete document.documentElement.dataset.appView; };
@@ -6009,6 +6011,30 @@ export default function App() {
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: mappedTab });
     }
   };
+
+  if (appView === 'not-found') {
+    return (
+      <div
+        dir={isFa ? 'rtl' : 'ltr'}
+        data-app-view="not-found"
+        className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[var(--avp-bg)] text-[var(--avp-text)] p-8"
+      >
+        <h1 className="text-2xl font-semibold">{isFa ? 'صفحه یافت نشد' : 'Page not found'}</h1>
+        <p className="max-w-lg text-center text-[var(--avp-text-secondary)]">
+          {isFa
+            ? 'این مسیر در فضای کاری آواپرداز تعریف نشده است. رابط وب برای نمایه‌سازی جستجو منتشر نشده است.'
+            : 'This path is not defined in the Avapardaz workspace. The Web UI is not published for organic search indexing.'}
+        </p>
+        <button
+          type="button"
+          className="avp-btn avp-btn-primary"
+          onClick={() => navigateRoute({ appView: 'projects' })}
+        >
+          {isFa ? 'بازگشت به پروژه‌ها' : 'Back to projects'}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div

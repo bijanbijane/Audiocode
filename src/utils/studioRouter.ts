@@ -1,6 +1,6 @@
 import { isLabModeEnabled } from './labMode';
 
-export type StudioAppView = 'projects' | 'studio';
+export type StudioAppView = 'projects' | 'studio' | 'not-found';
 export type StudioWorkspaceTab =
   | 'studio'
   | 'graph'
@@ -16,8 +16,7 @@ export interface ParsedStudioRoute {
   projectId: string | null;
   activeTab: StudioWorkspaceTab;
   isLabMode: boolean;
-  /** AC-05-012: explicit unknown/not-found — never silently pretend to be Hub. */
-  notFound?: boolean;
+  isNotFound: boolean;
 }
 
 const LAB_ROUTE_TABS: Record<string, StudioWorkspaceTab> = {
@@ -77,6 +76,18 @@ export function parseStudioRoute(locationLike?: {
       projectId: queryProject,
       activeTab: LAB_ROUTE_TABS[path],
       isLabMode: true,
+      isNotFound: false,
+    };
+  }
+
+  // Unknown /lab/* must not silently map to Projects (AC-14-008).
+  if (path.startsWith('/lab/')) {
+    return {
+      appView: 'not-found',
+      projectId: null,
+      activeTab: 'studio',
+      isLabMode: false,
+      isNotFound: true,
     };
   }
 
@@ -99,57 +110,51 @@ export function parseStudioRoute(locationLike?: {
       projectId: validPathId ?? queryProject,
       activeTab: resolvedTab,
       isLabMode: queryLab,
+      isNotFound: false,
     };
   }
 
-  // Clean projects hub path: /projects
-  if (path === '/projects') {
+  // Clean projects hub path: /projects or /
+  if (path === '/projects' || path === '/') {
     return {
       appView: 'projects',
       projectId: null,
       activeTab: 'studio',
       isLabMode: queryLab,
+      isNotFound: false,
     };
   }
 
-  // Canonical hub root
-  if (path === '/') {
-    // Backward-compatible root with ?mode=lab&view=<lab-tab> or ?view=studio or ?project=<id>
-    if (queryLab && isValidLabTab(queryView)) {
-      return {
-        appView: 'studio',
-        projectId: queryProject,
-        activeTab: queryView,
-        isLabMode: true,
-      };
-    }
-
-    if (queryView === 'studio' || queryProject) {
-      const resolvedTab: StudioWorkspaceTab =
-        queryLab && isValidLabTab(queryTab) ? queryTab : 'studio';
-      return {
-        appView: 'studio',
-        projectId: queryProject,
-        activeTab: resolvedTab,
-        isLabMode: queryLab,
-      };
-    }
-
+  // Backward-compatible root with ?mode=lab&view=<lab-tab> or ?view=studio or ?project=<id>
+  if (queryLab && isValidLabTab(queryView)) {
     return {
-      appView: 'projects',
-      projectId: null,
-      activeTab: 'studio',
-      isLabMode: queryLab,
+      appView: 'studio',
+      projectId: queryProject,
+      activeTab: queryView,
+      isLabMode: true,
+      isNotFound: false,
     };
   }
 
-  // AC-05-012: unknown path is an explicit not-found, not a silent Hub fallback.
+  if (queryView === 'studio' || queryProject) {
+    const resolvedTab: StudioWorkspaceTab =
+      queryLab && isValidLabTab(queryTab) ? queryTab : 'studio';
+    return {
+      appView: 'studio',
+      projectId: queryProject,
+      activeTab: resolvedTab,
+      isLabMode: queryLab,
+      isNotFound: false,
+    };
+  }
+
+  // AC-14-008 — unknown paths are intentional not-found (not Projects hub).
   return {
-    appView: 'projects',
+    appView: 'not-found',
     projectId: null,
     activeTab: 'studio',
     isLabMode: false,
-    notFound: true,
+    isNotFound: true,
   };
 }
 
@@ -179,7 +184,9 @@ export function buildStudioRouteUrl(
     }
   }
 
-  if (target.appView === 'projects') {
+  if (target.appView === 'not-found') {
+    url.pathname = '/not-found';
+  } else if (target.appView === 'projects') {
     url.pathname = '/projects';
   } else if (
     currentlyLab &&

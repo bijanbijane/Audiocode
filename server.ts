@@ -2079,8 +2079,45 @@ async function startServer() {
         },
       }),
     );
-    app.get('*', (_req, res) => {
+    // AC-14-001/008 — robots/sitemap are static assets; unknown paths must not soft-404 as SPA 200.
+    app.get('*', (req, res) => {
+      const rawPath = (req.path || '/').split('?')[0];
+      const pathname = rawPath.length > 1 && rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath;
+      if (pathname === '/robots.txt' || pathname === '/sitemap.xml') {
+        // Prefer dist copies from public/; if missing, fail closed (not HTML).
+        const file = path.join(distDir, pathname === '/robots.txt' ? 'robots.txt' : 'sitemap.xml');
+        if (!fs.existsSync(file)) {
+          res.status(404).type(pathname.endsWith('.xml') ? 'application/xml' : 'text/plain').send('');
+          return;
+        }
+        res
+          .status(200)
+          .type(pathname.endsWith('.xml') ? 'application/xml' : 'text/plain')
+          .sendFile(file);
+        return;
+      }
+      const known =
+        pathname === '/' ||
+        pathname === '/projects' ||
+        pathname === '/studio' ||
+        pathname.startsWith('/studio/') ||
+        [
+          '/lab/shahab',
+          '/lab/hamta-benchmark',
+          '/lab/graph',
+          '/lab/storage',
+          '/lab/research',
+          '/lab/security',
+          '/lab/portal',
+        ].includes(pathname);
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      if (!known) {
+        res.status(404).type('html').send(`<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="UTF-8"/><meta name="robots" content="noindex, nofollow"/><title>یافت نشد — آواپرداز</title></head>
+<body><main><h1>صفحه یافت نشد</h1><p>مسیر تعریف نشده است.</p></main></body></html>`);
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

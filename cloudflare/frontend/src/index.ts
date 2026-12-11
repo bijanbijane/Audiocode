@@ -6,53 +6,50 @@ export interface Env {
   readonly BACKEND: FetchBinding;
 }
 
-function withSecurityHeaders(response: Response): Response {
+const ROBOTS_TXT = `User-agent: *
+Disallow: /
+
+# ADR-014 Path B — app-only Web surface; no organic acquisition site.
+# Brand: آواپرداز (Avapardaz). Public commercial release: BLOCKED.
+`;
+
+const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <!-- ADR-014 Path B: intentional empty sitemap — zero public URLs. -->
+</urlset>
+`;
+
+function withSecurityHeaders(response: Response, extra?: HeadersInit): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+  if (extra) {
+    const more = new Headers(extra);
+    more.forEach((value, key) => headers.set(key, value));
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
 }
+
 function json(payload: unknown, status = 200): Response {
-  return withSecurityHeaders(Response.json(payload, {
-    status,
-    headers: { 'Cache-Control': 'no-store' },
-  }));
+  return withSecurityHeaders(
+    Response.json(payload, {
+      status,
+      headers: { 'Cache-Control': 'no-store' },
+    }),
+  );
 }
 
-async function serveCompressedWasm(request: Request, env: Env): Promise<Response> {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return json({ error: 'WASM_ASSET_METHOD_NOT_ALLOWED' }, 405);
-  }
-  const url = new URL(request.url);
-  const compressedUrl = new URL(url.pathname + '.gz' + url.search, url.origin);
-  try {
-    const compressed = await env.ASSETS.fetch(new Request(compressedUrl, {
-      method: request.method,
-      headers: request.headers,
-    }));
-    const contentType = compressed.headers.get('Content-Type') ?? '';
-    if (!compressed.ok || contentType.toLowerCase().includes('text/html')) {
-      return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
-    }
-    const headers = new Headers(compressed.headers);
-    headers.set('Content-Type', 'application/wasm');
-    headers.set('Content-Encoding', 'gzip');
-    headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-    return withSecurityHeaders(new Response(request.method === 'HEAD' ? null : compressed.body, {
-      status: compressed.status,
-      statusText: compressed.statusText,
-      headers,
-    }));
-  } catch {
-    return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
-  }
+function normalizePath(pathname: string): string {
+  const trimmed = pathname.trim() || '/';
+  if (trimmed === '/') return '/';
+  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
 }
 
 function isPlatformApiPath(pathname: string): boolean {
@@ -63,41 +60,189 @@ function isBackendApiPath(pathname: string): boolean {
   return pathname === '/api' || pathname.startsWith('/api/') || isPlatformApiPath(pathname);
 }
 
+function isStaticAssetPath(pathname: string): boolean {
+  return (
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/ort/') ||
+    /\.(?:js|mjs|css|map|wasm|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|json|webmanifest|gz)$/i.test(pathname)
+  );
+}
+
+const KNOWN_LAB = new Set([
+  '/lab/shahab',
+  '/lab/hamta-benchmark',
+  '/lab/graph',
+  '/lab/storage',
+  '/lab/research',
+  '/lab/security',
+  '/lab/portal',
+]);
+
+export function isKnownAppHtmlPath(pathname: string): boolean {
+  const path = normalizePath(pathname);
+  if (path === '/' || path === '/projects' || path === '/studio' || path === '/index.html') return true;
+  if (path.startsWith('/studio/')) return true;
+  if (KNOWN_LAB.has(path)) return true;
+  return false;
+}
+
+function notFoundHtml(pathname: string): Response {
+  const safe = pathname.replace(/[<>&"]/g, '');
+  const body = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>یافت نشد — آواپرداز</title>
+</head>
+<body>
+  <main>
+    <h1>صفحه یافت نشد</h1>
+    <p>مسیر <code>${safe}</code> در این فضای کاری تعریف نشده است.</p>
+  </main>
+</body>
+</html>`;
+  return withSecurityHeaders(
+    new Response(body, {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Robots-Tag': 'noindex, nofollow',
+        'Cache-Control': 'no-store',
+      },
+    }),
+  );
+}
+
+async function serveCompressedWasm(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return json({ error: 'WASM_ASSET_METHOD_NOT_ALLOWED' }, 405);
+  }
+  const url = new URL(request.url);
+  const compressedUrl = new URL(url.pathname + '.gz' + url.search, url.origin);
+  try {
+    const compressed = await env.ASSETS.fetch(
+      new Request(compressedUrl, {
+        method: request.method,
+        headers: request.headers,
+      }),
+    );
+    const contentType = compressed.headers.get('Content-Type') ?? '';
+    if (!compressed.ok || contentType.toLowerCase().includes('text/html')) {
+      return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
+    }
+    const headers = new Headers(compressed.headers);
+    headers.set('Content-Type', 'application/wasm');
+    headers.set('Content-Encoding', 'gzip');
+    headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+    return withSecurityHeaders(
+      new Response(request.method === 'HEAD' ? null : compressed.body, {
+        status: compressed.status,
+        statusText: compressed.statusText,
+        headers,
+      }),
+    );
+  } catch {
+    return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
+  }
+}
+
+async function serveSpaShell(request: Request, env: Env): Promise<Response> {
+  const indexUrl = new URL('/index.html', request.url);
+  const assetResponse = await env.ASSETS.fetch(
+    new Request(indexUrl, { method: request.method, headers: request.headers }),
+  );
+  return withSecurityHeaders(assetResponse, {
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Cache-Control': 'no-store',
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/healthz') {
-      // AC-13-003 — frontend liveness must not imply backend readiness.
+    const path = normalizePath(url.pathname);
+
+    // AC-14-001 — discovery documents before SPA fallback (never HTML shell).
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (path === '/robots.txt') {
+        return withSecurityHeaders(
+          new Response(request.method === 'HEAD' ? null : ROBOTS_TXT, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': 'public, max-age=300',
+            },
+          }),
+        );
+      }
+      if (path === '/sitemap.xml') {
+        return withSecurityHeaders(
+          new Response(request.method === 'HEAD' ? null : SITEMAP_XML, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/xml; charset=utf-8',
+              'Cache-Control': 'public, max-age=300',
+            },
+          }),
+        );
+      }
+    }
+
+    if (request.method === 'GET' && path === '/healthz') {
       return json({
-        contractVersion: 'aud13-health-v1',
+        contractVersion: 'aud14-seo-v1',
         topology: 'cloudflare-frontend',
         probe: 'liveness',
         service: 'audiocode-frontend',
         status: 'ok',
         readinessStatus: 'HEALTHY',
         backendReadinessClaimed: false,
+        seoPath: 'B',
         notes: 'Frontend liveness only; backend readiness requires cloudflare-backend /healthz.',
       });
     }
-    const isOrtWasmPath = url.pathname.startsWith('/ort/') ||
+
+    const isOrtWasmPath =
+      url.pathname.startsWith('/ort/') ||
       (url.pathname.startsWith('/assets/') && /\/ort-wasm[^/]*\.wasm$/i.test(url.pathname));
     if (isOrtWasmPath && url.pathname.endsWith('.wasm')) {
       return serveCompressedWasm(request, env);
     }
+
     if (isBackendApiPath(url.pathname)) {
       try {
-        // Preserve both public API prefixes. Direct /api/* calls are used by
-        // the browser for platform compatibility endpoints; unknown local-only
-        // runtime APIs must reach the backend's JSON 404, never SPA HTML.
         return withSecurityHeaders(await env.BACKEND.fetch(request));
       } catch {
-        return json({ error: isPlatformApiPath(url.pathname) ? 'PLATFORM_BACKEND_UNAVAILABLE' : 'BACKEND_API_UNAVAILABLE' }, 502);
+        return json(
+          {
+            error: isPlatformApiPath(url.pathname)
+              ? 'PLATFORM_BACKEND_UNAVAILABLE'
+              : 'BACKEND_API_UNAVAILABLE',
+          },
+          502,
+        );
       }
     }
-    try {
-      return withSecurityHeaders(await env.ASSETS.fetch(request));
-    } catch {
-      return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
+
+    // Static assets pass through (release-manifest.json included).
+    if (isStaticAssetPath(path) || path === '/release-manifest.json') {
+      try {
+        return withSecurityHeaders(await env.ASSETS.fetch(request));
+      } catch {
+        return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
+      }
     }
+
+    // AC-14-008 / AC-14-004 — known app routes: SPA + noindex; unknown: genuine 404.
+    if (isKnownAppHtmlPath(path)) {
+      try {
+        return await serveSpaShell(request, env);
+      } catch {
+        return json({ error: 'FRONTEND_ASSETS_UNAVAILABLE' }, 503);
+      }
+    }
+
+    return notFoundHtml(path);
   },
 };
