@@ -509,6 +509,116 @@ async function startServer() {
     }),
   );
 
+  // Local-dev parity with Cloudflare Staging model catalog (signed browser ONNX delivery).
+  // Without these routes, Vite SPA fallback returns index.html and ModelCatalogClient fails
+  // with "Manifest JSON parse failed" — a local wiring gap, not a catalog content defect.
+  const localModelCatalogDir = path.resolve(
+    __dirname,
+    'cloudflare',
+    'backend',
+    'model-catalog',
+    'v1',
+  );
+  const sendLocalModelCatalogFile = (
+    res: express.Response,
+    fileName: 'manifest.json' | 'manifest.sig',
+    contentType: string,
+  ): void => {
+    const filePath = path.join(localModelCatalogDir, fileName);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({
+        error: 'MODEL_CATALOG_MISSING',
+        message: `Local model catalog file missing: ${fileName}`,
+      });
+      return;
+    }
+    res.type(contentType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(filePath);
+  };
+  app.get('/api/v1/model-catalog/manifest.json', (_req, res) => {
+    sendLocalModelCatalogFile(res, 'manifest.json', 'application/json; charset=utf-8');
+  });
+  app.get('/api/v1/model-catalog/manifest.sig', (_req, res) => {
+    sendLocalModelCatalogFile(res, 'manifest.sig', 'text/plain; charset=utf-8');
+  });
+
+  // Local-dev artifact proxy (mirrors Cloudflare Staging modelCatalog artifact handler).
+  // Prevent SPA HTML fallback from being treated as tokens.txt (TOKENS_SIZE_MISMATCH).
+  type LocalUpstreamArtifact = {
+    readonly upstreamUrl: string;
+    readonly byteLength: number;
+    readonly sha256: string;
+  };
+  let localUpstreamArtifacts: Record<string, LocalUpstreamArtifact> | null = null;
+  const loadLocalUpstreamArtifacts = (): Record<string, LocalUpstreamArtifact> => {
+    if (localUpstreamArtifacts) return localUpstreamArtifacts;
+    const allowlistPath = path.join(localModelCatalogDir, 'upstream-allowlist.json');
+    const raw = JSON.parse(fs.readFileSync(allowlistPath, 'utf8')) as {
+      artifacts?: Record<string, LocalUpstreamArtifact>;
+    };
+    localUpstreamArtifacts = raw.artifacts ?? {};
+    return localUpstreamArtifacts;
+  };
+  const LOCAL_ARTIFACT_PATH_RE =
+    /^\/api\/v1\/model-artifacts\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/;
+  const LOCAL_MAX_ARTIFACT_FULL_BYTES = 2 * 1024 * 1024;
+  app.get(LOCAL_ARTIFACT_PATH_RE, async (req, res) => {
+    try {
+      const key = `${req.params[0]}/${req.params[1]}/${req.params[2]}`;
+      const fileName = req.params[2];
+      const entry = loadLocalUpstreamArtifacts()[key];
+      if (!entry) {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Unknown model artifact' });
+        return;
+      }
+      const rangeHeader = req.header('Range');
+      const needsRange = entry.byteLength > LOCAL_MAX_ARTIFACT_FULL_BYTES;
+      if (needsRange && !rangeHeader) {
+        res.status(416);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Range', `bytes */${entry.byteLength}`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.end();
+        return;
+      }
+      const upstreamHeaders: Record<string, string> = {};
+      if (rangeHeader) upstreamHeaders.Range = rangeHeader;
+      const upstreamRes = await fetch(entry.upstreamUrl, {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'follow',
+      });
+      if (!upstreamRes.ok && upstreamRes.status !== 206) {
+        res.status(502).json({
+          error: 'UPSTREAM_FETCH_FAILED',
+          message: `HTTP ${upstreamRes.status}`,
+        });
+        return;
+      }
+      const contentType =
+        fileName === 'tokens.txt' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+      res.status(upstreamRes.status);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('ETag', `"${entry.sha256}"`);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const contentRange = upstreamRes.headers.get('Content-Range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      const contentLength = upstreamRes.headers.get('Content-Length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      else res.setHeader('Content-Length', String(entry.byteLength));
+      const buf = Buffer.from(await upstreamRes.arrayBuffer());
+      res.end(buf);
+    } catch (err) {
+      res.status(502).json({
+        error: 'UPSTREAM_FETCH_FAILED',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
   // Serve ONNX Runtime Web WASM/MJS workers (/ort/*) directly before Vite middlewares and SPA fallback
   // so dynamic module imports like /ort/ort-wasm-simd-threaded.jsep.mjs?import always return 200 JS/WASM.
   const ORT_RUNTIME_ASSET_RE = /^ort[\w.-]*\.(?:m?js|wasm|map)$/i;

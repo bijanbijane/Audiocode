@@ -599,6 +599,28 @@
     color: var(--avp-warning-text);
   }
 
+  /* UX audit §30: Lab enable must never compete with Create/Export primary CTAs */
+  .avp-btn-lab {
+    background-color: var(--avp-warning-soft);
+    color: var(--avp-warning-text);
+    font-weight: 600;
+    border: 1px dashed color-mix(in srgb, var(--avp-warning) 45%, transparent);
+  }
+  .avp-btn-lab:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--avp-warning) 22%, transparent);
+  }
+
+  /* Runtime identity / engine status actions — distinct from product primary */
+  .avp-btn-runtime {
+    background-color: var(--avp-surface-secondary);
+    color: var(--avp-accent-text);
+    font-weight: 600;
+    border: 1px solid color-mix(in srgb, var(--avp-accent) 35%, transparent);
+  }
+  .avp-btn-runtime:hover:not(:disabled) {
+    background-color: var(--avp-accent-soft);
+  }
+
   /* Square Icon Buttons (Ghost by default) */
   .avp-btn-icon {
     display: inline-flex;

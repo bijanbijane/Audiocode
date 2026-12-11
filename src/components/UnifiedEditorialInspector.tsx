@@ -226,15 +226,19 @@ export const UnifiedEditorialInspector: React.FC<UnifiedEditorialInspectorProps>
             aria-selected={focusMode === 'unified'}
             tabIndex={focusMode === 'unified' ? 0 : -1}
             onClick={() => setFocusMode('unified')}
-            title={isFa ? 'نمایش هم‌زمان برش‌های خودکار و لیست تدوین' : 'Split view: Auto Cuts + EDL Audit'}
-            className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-2 rounded-[5px] text-[11px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
+            title={
+              isFa
+                ? 'نمای ترکیبی اختیاری — پیشنهاد اصلی همان برش خودکار است'
+                : 'Optional combined view — Auto Cuts remains the primary Review list'
+            }
+            className={`inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[26px] sm:h-[26px] px-1.5 rounded-[5px] text-[10px] font-medium cursor-pointer transition-colors whitespace-nowrap opacity-80 ${
               focusMode === 'unified'
-                ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold shadow-2xs'
+                ? 'bg-[var(--avp-surface)] text-[var(--avp-accent-text)] font-semibold shadow-2xs opacity-100'
                 : 'text-[var(--avp-text-muted)] hover:text-[var(--avp-text)]'
             }`}
           >
             <SplitSquareVertical className="w-3 h-3 shrink-0" aria-hidden="true" />
-            <span>{isFa ? 'هر دو' : 'Split'}</span>
+            <span className="hidden sm:inline">{isFa ? 'ترکیبی' : 'Both'}</span>
           </button>
         </div>
       </div>

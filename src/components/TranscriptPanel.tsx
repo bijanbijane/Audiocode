@@ -1869,8 +1869,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                       {hamtaCtcEvidenceLabel
                         ? hamtaCtcEvidenceLabel
                         : isFa
-                          ? 'فقط VAD (بدون مدل CTC)'
-                          : 'VAD only (no CTC model)'}
+                          ? 'بدون CTC (VAD قطعه‌ای / یا پس از ASR تک‌پنجره‌ای)'
+                          : 'No CTC yet (segment VAD / or after single-window ASR)'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">

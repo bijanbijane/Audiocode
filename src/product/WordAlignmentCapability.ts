@@ -1,5 +1,12 @@
 /**
  * AC-03-004 — Word-level alignment is not a production claim without verified CTC/transducer weights.
+ *
+ * Session-level WORD_LEVEL can still appear when Browser FastConformer (single window)
+ * hands off real CTC frames to HAMTA, or when the user loads verified CTC evidence.
+ * That does not flip this product advertisement flag.
+ *
+ * For engine-specific *session* eligibility (without advertising product support), see
+ * `resolveSessionWordTimingCapability` in `SessionWordTimingCapability.ts`.
  */
 
 export const WORD_ALIGNMENT_CAPABILITY = {
@@ -8,9 +15,9 @@ export const WORD_ALIGNMENT_CAPABILITY = {
   supportsWordTimestamps: false,
   productionGranularity: 'SEGMENT_LEVEL' as const,
   reason:
-    'No redistributable Persian CTC/transducer alignment weights are bundled. Product timing stays segment-level until a checksummed licensed artifact is installed.',
+    'No redistributable dedicated Persian CTC/transducer aligner weights are bundled as a product guarantee. Default Studio timing stays segment-level. Session word bounds require Browser FastConformer single-window CTC handoff or a checksummed user-loaded CTC artifact.',
   onboardingMessageFa:
-    'هم‌ترازی سطح واژه تولیدی در دسترس نیست؛ زمان‌بندی فعلی قطعه‌ای است و دقت واژه‌ای ادعا نمی‌شود.',
+    'هم‌ترازی سطح واژه به‌صورت تضمین محصول در دسترس نیست؛ زمان‌بندی پیش‌فرض قطعه‌ای است و دقت واژه‌ای ادعا نمی‌شود.',
 } as const;
 
 export function productionSupportsWordTimestamps(weightsPresent: boolean): boolean {

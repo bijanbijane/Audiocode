@@ -42,6 +42,11 @@ import {
   studioWorkflowStepLabel,
 } from './studio/useStudioWorkflowStage';
 import { evaluateProjectOpenPreconditions } from './studio/projectOpenPreconditions';
+import {
+  describeEnginePhaseChip,
+  enginePhasesForWorkflowStage,
+} from './studio/enginePhaseUnderStage';
+import { RuntimeIdentityChrome } from './studio/components/RuntimeIdentityChrome';
 import { ProjectsHubView } from './components/ProjectsHubView';
 import {
   applyAccessibilityAttributesToDocument,
@@ -106,6 +111,8 @@ import {
   type StudioAcousticPauseMarker,
 } from './studio/hamtaAcousticPauses';
 import { buildHamtaSessionStatusNotice } from './studio/hamtaSessionHonesty';
+import { resolveSessionWordTimingCapability } from './product/SessionWordTimingCapability';
+import { canAutoHandoffAsrEvidenceToHamta } from './hamta/AsrToHamtaEvidenceHandoff';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
 import { deterministicHexHash } from './ai-engine/edit-decision/EditProvenance';
 import { buildCanonicalRenderContract } from './audio-renderer/CanonicalRenderContract';
@@ -591,6 +598,15 @@ export default function App() {
   const hamtaCtcSessionRef = useRef<HamtaOnnxCtcEvidenceProvider | null>(null);
   const hamtaCtcAbortRef = useRef<AbortController | null>(null);
   const externalCtcJsonRef = useRef<CtcLogProbEvidence | null>(null);
+  /** Last CTC frame evidence retained from Browser FastConformer ASR (single-window handoff). */
+  const lastAsrCtcEvidenceRef = useRef<CtcLogProbEvidence | null>(null);
+  /** Engine metadata for session word-timing capability (never flips product advertisement). */
+  const lastAsrHandoffMetaRef = useRef<{
+    architecture?: string | null;
+    runtimeTarget?: string | null;
+    modelId?: string | null;
+    windowCount?: number | null;
+  } | null>(null);
   const [hamtaCtcEvidenceLabel, setHamtaCtcEvidenceLabel] = useState<string | null>(null);
   const [hamtaAcousticPauses, setHamtaAcousticPauses] = useState<
     readonly StudioAcousticPauseMarker[]
@@ -3083,18 +3099,39 @@ export default function App() {
     const workflow = workflowRef.current;
     if (!workflow) return params.shahabTokens;
 
+    // Priority: user-loaded JSON → user-loaded CTC ONNX → ASR single-window FastConformer frames.
     let resolvedCtcEvidence: CtcLogProbEvidence | undefined = externalCtcJsonRef.current ?? undefined;
+    let ctcSource: 'USER_JSON' | 'USER_ONNX' | 'ASR_HANDOFF' | 'NONE' = resolvedCtcEvidence
+      ? 'USER_JSON'
+      : 'NONE';
     if (!resolvedCtcEvidence && hamtaCtcSessionRef.current) {
       try {
         resolvedCtcEvidence = await hamtaCtcSessionRef.current.extractCtcEvidence({
           audioSamples: params.pcm,
           sampleRateHz: params.sampleRateHz,
         });
+        if (resolvedCtcEvidence) ctcSource = 'USER_ONNX';
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setStatusNotice(
-          `استخراج CTC برای مسیر اصلی همتا ناموفق بود (${msg})؛ ادامه با لنگر قطعه VAD.`,
+          `استخراج CTC برای مسیر اصلی همتا ناموفق بود (${msg})؛ ادامه با شواهد ASR یا لنگر قطعه VAD.`,
         );
+      }
+    }
+    if (!resolvedCtcEvidence && lastAsrCtcEvidenceRef.current) {
+      const candidate = lastAsrCtcEvidenceRef.current;
+      const meta = lastAsrHandoffMetaRef.current;
+      const session = resolveSessionWordTimingCapability({
+        architecture: meta?.architecture ?? 'FASTCONFORMER_CTC',
+        runtimeTarget: meta?.runtimeTarget ?? 'BROWSER_WASM_CPU',
+        modelId: meta?.modelId,
+        ctcEvidence: candidate,
+        windowCount: meta?.windowCount ?? 1,
+      });
+      // Defense-in-depth: only auto-handoff when session capability + verified ASR provenance agree.
+      if (session.mayProduceWordLevelThisSession && canAutoHandoffAsrEvidenceToHamta(candidate)) {
+        resolvedCtcEvidence = candidate;
+        ctcSource = 'ASR_HANDOFF';
       }
     }
 
@@ -3129,6 +3166,7 @@ export default function App() {
         effectiveGranularity: outcome.result?.effectiveGranularity,
         tokens: outcome.tokens,
         hadCtcEvidence: Boolean(resolvedCtcEvidence),
+        ctcSource,
       });
       setHamtaSessionHonestyNotice(notice);
       setStatusNotice(notice);
@@ -3180,8 +3218,19 @@ export default function App() {
     await hamtaCtcSessionRef.current?.dispose();
     hamtaCtcSessionRef.current = null;
     externalCtcJsonRef.current = null;
-    setHamtaCtcEvidenceLabel(null);
-    setStatusNotice('شواهد CTC خارجی پاک شد؛ همتا از لنگرگذاری VAD قطعه استفاده می‌کند.');
+    const asrCtc = lastAsrCtcEvidenceRef.current;
+    if (asrCtc) {
+      const frames = asrCtc.logProbsPerFrame?.length ?? 0;
+      setHamtaCtcEvidenceLabel(`ASR CTC · retained · ${frames} frames`);
+      setStatusNotice(
+        'شواهد CTC خارجی پاک شد؛ شواهد CTC باقی‌مانده از رونویسی محلی مرورگر برای همتا حفظ شد.',
+      );
+    } else {
+      setHamtaCtcEvidenceLabel(null);
+      setStatusNotice(
+        'شواهد CTC خارجی پاک شد؛ بدون CTC، همتا از لنگرگذاری VAD قطعه‌ای استفاده می‌کند.',
+      );
+    }
   };
 
   const handleCancelHamtaAlignment = () => {
@@ -3248,7 +3297,21 @@ export default function App() {
           return;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        setStatusNotice(`استخراج فریم‌های CTC با خطا مواجه شد (${msg})؛ بازگشت به لنگرگذاری قطعه VAD.`);
+        setStatusNotice(`استخراج فریم‌های CTC با خطا مواجه شد (${msg})؛ تلاش با شواهد ASR یا لنگر VAD.`);
+      }
+    }
+    if (!resolvedCtcEvidence && lastAsrCtcEvidenceRef.current) {
+      const candidate = lastAsrCtcEvidenceRef.current;
+      const meta = lastAsrHandoffMetaRef.current;
+      const session = resolveSessionWordTimingCapability({
+        architecture: meta?.architecture ?? 'FASTCONFORMER_CTC',
+        runtimeTarget: meta?.runtimeTarget ?? 'BROWSER_WASM_CPU',
+        modelId: meta?.modelId,
+        ctcEvidence: candidate,
+        windowCount: meta?.windowCount ?? 1,
+      });
+      if (session.mayProduceWordLevelThisSession && canAutoHandoffAsrEvidenceToHamta(candidate)) {
+        resolvedCtcEvidence = candidate;
       }
     }
 
@@ -3354,6 +3417,13 @@ export default function App() {
       effectiveGranularity: hamtaResult.effectiveGranularity,
       tokens: hamtaTokens,
       hadCtcEvidence: Boolean(resolvedCtcEvidence),
+      ctcSource: resolvedCtcEvidence
+        ? externalCtcJsonRef.current
+          ? 'USER_JSON'
+          : hamtaCtcSessionRef.current
+            ? 'USER_ONNX'
+            : 'ASR_HANDOFF'
+        : 'NONE',
     });
     setHamtaSessionHonestyNotice(honesty);
     const hamtaSummaryNotice =
@@ -3941,6 +4011,34 @@ export default function App() {
         return;
       }
 
+      // Retain ASR CTC frames for the next primary Hamta step (single-window FastConformer).
+      const asrCtc = outcome.ctcEvidence ?? null;
+      lastAsrCtcEvidenceRef.current = asrCtc;
+      // Evidence is only present when Browser adapter already applied SINGLE_WINDOW_ONLY policy.
+      lastAsrHandoffMetaRef.current = {
+        architecture: result.architecture,
+        runtimeTarget: result.runtimeTarget,
+        modelId: result.modelId,
+        windowCount: asrCtc ? 1 : null,
+      };
+      if (asrCtc && !externalCtcJsonRef.current && !hamtaCtcSessionRef.current) {
+        const frames = asrCtc.logProbsPerFrame?.length ?? 0;
+        const session = resolveSessionWordTimingCapability({
+          architecture: result.architecture,
+          runtimeTarget: result.runtimeTarget,
+          modelId: result.modelId,
+          ctcEvidence: asrCtc,
+          windowCount: 1,
+        });
+        setHamtaCtcEvidenceLabel(
+          session.mayProduceWordLevelThisSession
+            ? `ASR CTC · ${result.modelId} · ${frames} frame${frames === 1 ? '' : 's'} · session WORD_LEVEL eligible`
+            : `ASR CTC retained but session segment-only · ${result.modelId}`,
+        );
+      } else if (!asrCtc && !externalCtcJsonRef.current && !hamtaCtcSessionRef.current) {
+        setHamtaCtcEvidenceLabel(null);
+      }
+
       // Primary CTA progression: ASR only — next click runs Hamta.
       const beforeTokensSnapshot = cloneTokens(tokens);
       historyRef.current.commitTransaction({
@@ -3967,7 +4065,9 @@ export default function App() {
       });
       setAsrInlineFeedback(null);
       setStatusNotice(
-        `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه). برای تراز متن با صوت، «مرحله بعدی · همتا» را بزنید.`,
+        asrCtc
+          ? `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه) با شواهد CTC قابل تحویل به همتا. «مرحله بعدی · همتا» را بزنید.`
+          : `رونویسی ۱۰۰٪ محلی کامل شد (${nextTokens.length} واژه؛ بدون CTC قابلی — همتا قطعه‌ای خواهد بود مگر مدل/شواهد CTC بارگذاری شود). «مرحله بعدی · همتا» را بزنید.`,
       );
     } finally {
       await browserAdapter.dispose().catch(() => {});
@@ -6073,7 +6173,7 @@ export default function App() {
       setStatusNotice(
         timedCount > 0
           ? `همتا: ${timedCount}/${aligned.length} واژه با مرز آکوستیک. انتخاب واژه بازه را پخش می‌کند. مرحله بعد: تدوین هوشمند.`
-          : `همتا: زمان‌بندی قطعه‌ای (${aligned.length} واژه). برای مرز واژه‌ای شواهد CTC بارگذاری کنید. مرحله بعد: تدوین هوشمند.`,
+          : `همتا: زمان‌بندی قطعه‌ای (${aligned.length} واژه). برای مرز واژه‌ای، رونویسی مرورگر FastConformer تک‌پنجره‌ای یا شواهد CTC تأییدشده لازم است. مرحله بعد: تدوین هوشمند.`,
       );
     } finally {
       setIsAligningHamtaPrimary(false);
@@ -6381,7 +6481,7 @@ export default function App() {
       setTranscriptFocusNonce((n) => n + 1);
     } else if (step === 'review') {
       setMobileStudioPane('suggestions');
-      setInspectorRequestedFocus('unified');
+      setInspectorRequestedFocus('suggestions');
     } else if (step === 'export') {
       setRenderModalOpen(true);
     }
@@ -6392,6 +6492,7 @@ export default function App() {
       | 'graph'
       | 'storage'
       | 'shahab'
+      | 'hamta-benchmark'
       | 'asr-lab'
       | 'security'
       | 'dev-portal'
@@ -6407,7 +6508,12 @@ export default function App() {
       setLifecycleModalOpen(true);
     } else if (!isLabMode) {
       return;
-    } else if (target === 'graph' || target === 'storage' || target === 'shahab') {
+    } else if (
+      target === 'graph' ||
+      target === 'storage' ||
+      target === 'shahab' ||
+      target === 'hamta-benchmark'
+    ) {
       setAppView('studio');
       setActiveTab(target);
       navigateRoute({ appView: 'studio', projectId: activePersistedProjectId, activeTab: target });
@@ -6583,22 +6689,64 @@ export default function App() {
             />
           )}
 
-          {/* R2 stage coaching — one job per stage, local-processing honest copy */}
+          {/* R2 + UX-001: stage coach primary; engine phases nested under Transcribe/Review */}
           {showStudioChrome && !activeFailure && (
             <div
               role="status"
               data-testid="studio-workflow-stage-coach"
               data-workflow-step={activeWorkflowStep}
-              className="border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 px-4 py-2 text-xs text-[var(--avp-text-secondary)]"
+              className="border-b border-[var(--avp-border)] bg-[var(--avp-surface-secondary)]/80 px-4 py-2 text-xs text-[var(--avp-text-secondary)] space-y-1.5"
             >
-              <span className="font-semibold text-[var(--avp-text)]">
-                {studioWorkflowStepLabel(activeWorkflowStep, isFa)}
-              </span>
-              <span className="mx-2 text-[var(--avp-text-subtle)]" aria-hidden="true">
-                ·
-              </span>
-              <span>{activeWorkflowStepDescription}</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-semibold text-[var(--avp-text)]">
+                  {studioWorkflowStepLabel(activeWorkflowStep, isFa)}
+                </span>
+                <span className="text-[var(--avp-text-subtle)]" aria-hidden="true">
+                  ·
+                </span>
+                <span className="min-w-0">{activeWorkflowStepDescription}</span>
+              </div>
+              {enginePhasesForWorkflowStage(activeWorkflowStep).length > 0 && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  data-testid="studio-engine-phase-substeps"
+                  aria-label={isFa ? 'زیرمراحل موتور در این مرحله' : 'Engine sub-steps for this stage'}
+                >
+                  {enginePhasesForWorkflowStage(activeWorkflowStep).map((phase) => {
+                    const active = phase === studioNextStepPhase;
+                    return (
+                      <span
+                        key={phase}
+                        data-engine-phase={phase}
+                        data-active={active ? 'true' : 'false'}
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] ${
+                          active
+                            ? 'border-[var(--avp-brand)] bg-[var(--avp-brand-soft)] text-[var(--avp-accent-text)] font-semibold'
+                            : 'border-[var(--avp-border)] text-[var(--avp-text-muted)]'
+                        }`}
+                      >
+                        {describeEnginePhaseChip(phase, isFa)}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+          )}
+
+          {/* UX-002/003 + UX-012: mount runtime identity; collapsed by default to limit chrome */}
+          {showStudioChrome && activeTab === 'studio' && (
+            <RuntimeIdentityChrome
+              isFa={isFa}
+              locale={currentLocale}
+              shahabRuntimeStatus={shahabRuntimeStatus}
+              shahabBrowserPrep={shahabBrowserPrep}
+              isTranscribingAsr={isTranscribingAsr}
+              shahabStatusCheckedOnce={shahabStatusCheckedOnce}
+              isRefreshingShahabStatus={isRefreshingShahabStatus}
+              shahabStatusLastCheckedMs={shahabStatusLastCheckedMs}
+              onRefreshShahab={() => void refreshShahabRuntimeStatus(true)}
+            />
           )}
 
           {/* 3. Main Edge-to-Edge Split-Pane Studio Workspace or Dedicated Lab View */}

@@ -58,5 +58,10 @@ test('FINAL_CONFIRM hides next-step CTA; labels mention Hamta and third engine',
   assert.equal(isStudioNextStepCtaVisible('FINAL_CONFIRM'), false);
   assert.equal(isStudioNextStepCtaVisible('HAMTA_ALIGN'), true);
   assert.match(labelsForStudioNextStepPhase('HAMTA_ALIGN').ariaFa, /همتا/);
+  assert.match(labelsForStudioNextStepPhase('HAMTA_ALIGN').helperEn, /CTC|segment/i);
+  assert.doesNotMatch(
+    labelsForStudioNextStepPhase('HAMTA_ALIGN').helperEn,
+    /word-level alignment with HAMTA\.?$/i,
+  );
   assert.match(labelsForStudioNextStepPhase('SMART_EDIT').ariaFa, /موتور سوم|تدوین/);
 });
