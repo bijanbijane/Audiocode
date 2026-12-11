@@ -1,6 +1,9 @@
 import React from 'react';
 import { Activity, Cpu, Gauge, RefreshCw } from 'lucide-react';
-import type { ShahabLocalRuntimeStatusResponse } from '../asr-core/ShahabLocalHttpClient';
+import type {
+  ShahabLocalRuntimeStatusResponse,
+  ShahabRuntimeProbeErrorCode,
+} from '../asr-core/ShahabLocalHttpClient';
 import { deriveShahabWidgetViewModel } from '../utils/shahabStatusWidgetModel';
 
 interface ShahabLiveStatusWidgetProps {
@@ -10,6 +13,7 @@ interface ShahabLiveStatusWidgetProps {
   readonly isRefreshing: boolean;
   readonly lastCheckedAtMs: number | null;
   readonly locale: 'fa' | 'en';
+  readonly probeErrorCode?: ShahabRuntimeProbeErrorCode | null;
   readonly onRefresh: () => void;
 }
 
@@ -36,6 +40,7 @@ export const ShahabLiveStatusWidget: React.FC<ShahabLiveStatusWidgetProps> = ({
   isRefreshing,
   lastCheckedAtMs,
   locale,
+  probeErrorCode = null,
   onRefresh,
 }) => {
   const isFa = locale === 'fa';
@@ -45,6 +50,7 @@ export const ShahabLiveStatusWidget: React.FC<ShahabLiveStatusWidgetProps> = ({
     hasCheckedOnce,
     lastCheckedAtMs,
     locale,
+    probeErrorCode,
   });
 
   return (

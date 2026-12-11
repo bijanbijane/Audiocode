@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import type { ShahabLocalRuntimeStatusResponse } from '../../asr-core/ShahabLocalHttpClient';
+import type {
+  ShahabLocalRuntimeStatusResponse,
+  ShahabRuntimeProbeErrorCode,
+} from '../../asr-core/ShahabLocalHttpClient';
 import type { ShahabBrowserPrepSnapshot } from '../../lifecycle/ShahabBrowserModelBootstrap';
 import { ShahabLiveStatusWidget } from '../../components/ShahabLiveStatusWidget';
 
@@ -13,6 +16,7 @@ export interface RuntimeIdentityChromeProps {
   readonly shahabStatusCheckedOnce: boolean;
   readonly isRefreshingShahabStatus: boolean;
   readonly shahabStatusLastCheckedMs: number | null;
+  readonly shahabProbeErrorCode?: ShahabRuntimeProbeErrorCode | null;
   readonly onRefreshShahab: () => void;
 }
 
@@ -29,6 +33,7 @@ export const RuntimeIdentityChrome: React.FC<RuntimeIdentityChromeProps> = ({
   shahabStatusCheckedOnce,
   isRefreshingShahabStatus,
   shahabStatusLastCheckedMs,
+  shahabProbeErrorCode = null,
   onRefreshShahab,
 }) => {
   const [expanded, setExpanded] = useState(false);
@@ -95,6 +100,7 @@ export const RuntimeIdentityChrome: React.FC<RuntimeIdentityChromeProps> = ({
             isRefreshing={isRefreshingShahabStatus}
             lastCheckedAtMs={shahabStatusLastCheckedMs}
             locale={locale}
+            probeErrorCode={shahabProbeErrorCode}
             onRefresh={onRefreshShahab}
           />
         </div>

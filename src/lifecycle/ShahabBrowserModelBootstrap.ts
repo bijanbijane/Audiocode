@@ -118,23 +118,23 @@ function messageForState(
     case 'READY':
       return {
         messageFa: extras?.modelId
-          ? `موتور شهاب آماده است (${extras.modelId}).`
-          : 'موتور شهاب آماده است.',
+          ? `مدل مرورگر شهاب (ONNX/WASM) آماده است (${extras.modelId}). سرویس HTTP محلی جداگانه است.`
+          : 'مدل مرورگر شهاب (ONNX/WASM) آماده است. سرویس HTTP محلی جداگانه است.',
         messageEn: extras?.modelId
-          ? `SHAHAB engine ready (${extras.modelId}).`
-          : 'SHAHAB engine ready.',
+          ? `SHAHAB browser model (ONNX/WASM) ready (${extras.modelId}). Local HTTP runtime is separate.`
+          : 'SHAHAB browser model (ONNX/WASM) ready. Local HTTP runtime is separate.',
       };
     case 'DEGRADED':
       // WASM-F004: persist denial is not OPFS failure — model remains usable this session.
       return {
         messageFa:
           extras?.persistGranted === false
-            ? 'موتور شهاب آماده است؛ مجوز ذخیره‌سازی پایدار مرورگر داده نشد (OPFS در این نشست قابل استفاده است).'
-            : 'موتور شهاب آماده است (حالت تنزل‌یافته).',
+            ? 'مدل مرورگر شهاب (ONNX/WASM) آماده است؛ مجوز ذخیره‌سازی پایدار مرورگر داده نشد (OPFS در این نشست قابل استفاده است).'
+            : 'مدل مرورگر شهاب (ONNX/WASM) آماده است (حالت تنزل‌یافته).',
         messageEn:
           extras?.persistGranted === false
-            ? 'SHAHAB ready; persistent-storage permission not granted (OPFS remains usable this session).'
-            : 'SHAHAB ready (degraded).',
+            ? 'SHAHAB browser model (ONNX/WASM) ready; persistent-storage permission not granted (OPFS remains usable this session).'
+            : 'SHAHAB browser model (ONNX/WASM) ready (degraded).',
       };
     case 'FAILED':
       return {

@@ -41,6 +41,22 @@ test('2. Returns OFFLINE when probe completes without server response', () => {
   });
   assert.equal(vm.healthState, 'OFFLINE');
   assert.equal(vm.tone, 'rose');
+  assert.match(vm.healthDetail, /ONNX\/WASM/);
+});
+
+test('2b. Returns HOST_UNSUPPORTED when public-cloud probe is skipped', () => {
+  const vm = deriveShahabWidgetViewModel({
+    status: null,
+    isTranscribing: false,
+    hasCheckedOnce: true,
+    lastCheckedAtMs: Date.now(),
+    locale: 'fa',
+    probeErrorCode: 'HOST_UNSUPPORTED',
+  });
+  assert.equal(vm.healthState, 'HOST_UNSUPPORTED');
+  assert.equal(vm.tone, 'amber');
+  assert.match(vm.healthDetail, /پایش \/api\/shahab/);
+  assert.doesNotMatch(vm.healthDetail, /دریافت نشد/);
 });
 
 test('3. Returns HEALTHY_STANDBY when weights exist on disk but ONNX sessions not loaded yet', () => {

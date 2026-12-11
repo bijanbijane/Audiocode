@@ -251,6 +251,7 @@ import {
   shouldProbeShahabLocalHttp,
   transcribePcmWithShahabLocal,
   type ShahabLocalRuntimeStatusResponse,
+  type ShahabRuntimeProbeErrorCode,
 } from './asr-core/ShahabLocalHttpClient';
 
 const DEFAULT_DSP_PARAMS: EphemeralDspParams = {
@@ -292,6 +293,8 @@ export default function App() {
     useState<ShahabLocalRuntimeStatusResponse | null>(null);
   const [shahabStatusCheckedOnce, setShahabStatusCheckedOnce] = useState<boolean>(false);
   const [shahabStatusLastCheckedMs, setShahabStatusLastCheckedMs] = useState<number | null>(null);
+  const [shahabProbeErrorCode, setShahabProbeErrorCode] =
+    useState<ShahabRuntimeProbeErrorCode>(null);
   const [isRefreshingShahabStatus, setIsRefreshingShahabStatus] = useState<boolean>(false);
   const shahabRuntimeStatusRef = useRef<ShahabLocalRuntimeStatusResponse | null>(null);
   const shahabProbeSeqRef = useRef<number>(0);
@@ -922,6 +925,7 @@ export default function App() {
         if (cancelled) return;
         setShahabStatusCheckedOnce(true);
         setShahabStatusLastCheckedMs(Date.now());
+        setShahabProbeErrorCode(probe.errorCode ?? null);
         const status = probe.status;
         if (status) {
           shahabRuntimeStatusRef.current = status;
@@ -936,13 +940,14 @@ export default function App() {
           }
         }
         // Initial runtime discovery is background health state, not an action
-        // result. The SHAHAB status widget already renders OFFLINE when the
-        // local companion is absent; do not overwrite unrelated Studio notices.
+        // result. The SHAHAB status widget already renders OFFLINE / HOST_UNSUPPORTED
+        // when local HTTP is absent; do not overwrite unrelated Studio notices.
       })
       .catch(() => {
         if (!cancelled) {
           setShahabStatusCheckedOnce(true);
           setShahabStatusLastCheckedMs(Date.now());
+          setShahabProbeErrorCode('NETWORK');
         }
       });
 
@@ -984,6 +989,7 @@ export default function App() {
       }
       setShahabStatusCheckedOnce(true);
       setShahabStatusLastCheckedMs(Date.now());
+      setShahabProbeErrorCode(probe.errorCode ?? null);
       const status = probe.status;
       shahabRuntimeStatusRef.current = status;
       setShahabRuntimeStatus(status);
@@ -6745,6 +6751,7 @@ export default function App() {
               shahabStatusCheckedOnce={shahabStatusCheckedOnce}
               isRefreshingShahabStatus={isRefreshingShahabStatus}
               shahabStatusLastCheckedMs={shahabStatusLastCheckedMs}
+              shahabProbeErrorCode={shahabProbeErrorCode}
               onRefreshShahab={() => void refreshShahabRuntimeStatus(true)}
             />
           )}

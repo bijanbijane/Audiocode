@@ -3,7 +3,10 @@
  * displayed at the top of the Studio tab.
  */
 
-import type { ShahabLocalRuntimeStatusResponse } from '../asr-core/ShahabLocalHttpClient';
+import type {
+  ShahabLocalRuntimeStatusResponse,
+  ShahabRuntimeProbeErrorCode,
+} from '../asr-core/ShahabLocalHttpClient';
 
 export type ShahabWidgetHealthState =
   | 'CHECKING'
@@ -12,6 +15,7 @@ export type ShahabWidgetHealthState =
   | 'HEALTHY_STANDBY'
   | 'DEGRADED_MISSING_ASSETS'
   | 'DEGRADED_INTEGRITY_ERROR'
+  | 'HOST_UNSUPPORTED'
   | 'OFFLINE';
 
 export interface ShahabStatusWidgetViewModel {
@@ -49,8 +53,10 @@ export function deriveShahabWidgetViewModel(params: {
   readonly hasCheckedOnce: boolean;
   readonly lastCheckedAtMs: number | null;
   readonly locale: 'fa' | 'en';
+  /** When status is null after a probe, explains why (e.g. public-cloud skip). */
+  readonly probeErrorCode?: ShahabRuntimeProbeErrorCode | null;
 }): ShahabStatusWidgetViewModel {
-  const { status, isTranscribing, hasCheckedOnce, lastCheckedAtMs, locale } = params;
+  const { status, isTranscribing, hasCheckedOnce, lastCheckedAtMs, locale, probeErrorCode } = params;
   const isFa = locale === 'fa';
   const lastCheckedTime = formatClockTime(lastCheckedAtMs, locale);
 
@@ -74,12 +80,32 @@ export function deriveShahabWidgetViewModel(params: {
   }
 
   if (!status) {
+    if (probeErrorCode === 'HOST_UNSUPPORTED') {
+      return {
+        healthState: 'HOST_UNSUPPORTED',
+        healthLabel: isFa ? 'HTTP محلی روی این میزبان نیست' : 'Local HTTP not on this host',
+        healthDetail: isFa
+          ? 'پایش /api/shahab روی میزبان وب ابری انجام نمی‌شود؛ مسیر اصلی رونویسی مرورگر (ONNX/WASM) است.'
+          : 'No /api/shahab probe on public cloud web; browser ONNX/WASM is the primary ASR path.',
+        tone: 'amber',
+        modelId: '—',
+        modelVersion: '—',
+        runtimeLabel: isFa ? 'مسیر مرورگر' : 'Browser path',
+        rtfValue: '—',
+        speedMultiplierLabel: isFa ? 'خارج از دسترس (HTTP)' : 'HTTP unavailable',
+        lastRunMeta: isFa ? 'پروب HTTP رد شد (میزبان)' : 'HTTP probe skipped (host)',
+        lastCheckedTime,
+        activeJobCount: 0,
+        queuedJobCount: 0,
+        missingFilesCount: 0,
+      };
+    }
     return {
       healthState: 'OFFLINE',
       healthLabel: isFa ? 'عدم اتصال به شهاب' : 'SHAHAB Offline',
       healthDetail: isFa
-        ? 'پاسخی از سرویس محلی /api/shahab دریافت نشد'
-        : 'Local /api/shahab runtime unreachable',
+        ? 'سرویس محلی شهاب در دسترس نیست (مسیر جایگزین: مدل مرورگر ONNX/WASM).'
+        : 'Local SHAHAB HTTP runtime unavailable (fallback: browser ONNX/WASM).',
       tone: 'rose',
       modelId: 'persian-zipformer-transducer',
       modelVersion: '—',
