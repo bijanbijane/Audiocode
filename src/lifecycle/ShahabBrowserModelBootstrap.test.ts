@@ -134,7 +134,33 @@ test('persist denial with installed model yields DEGRADED not FAILED', async () 
   await boot.startBackgroundPrep();
   assert.equal(boot.getSnapshot().state, 'DEGRADED');
   assert.equal(boot.getSnapshot().persistGranted, false);
+  assert.equal(boot.getSnapshot().opfsAvailable, true);
+  assert.equal(boot.getSnapshot().errorCode, 'STORAGE_PERSISTENCE_NOT_GRANTED');
+  assert.match(boot.getSnapshot().messageEn, /persistent-storage permission not granted/i);
+  assert.doesNotMatch(boot.getSnapshot().messageEn, /OPFS (is )?(unavailable|failed)/i);
   assert.equal(isShahabBrowserPrepRunnable(boot.getSnapshot().state), true);
+});
+
+test('quota install failure maps to STORAGE_QUOTA_EXCEEDED without claiming OPFS unavailable', async () => {
+  const manager = mockManager(emptySnapshot());
+  const boot = new ShahabBrowserModelBootstrap({
+    modelManager: manager,
+    detectStorage: () => 'OPFS',
+    requestPersist: async () => true,
+    installFn: async () => ({
+      ok: false,
+      snapshot: manager.getSnapshot(),
+      errorCode: 'MODEL_STORAGE_QUOTA_EXCEEDED',
+      errorMessageFa: 'سهمیه حافظه پر است',
+      errorMessageEn: 'storage quota exceeded',
+    }),
+  });
+
+  await boot.startBackgroundPrep();
+  assert.equal(boot.getSnapshot().state, 'FAILED');
+  assert.equal(boot.getSnapshot().opfsAvailable, true);
+  assert.equal(boot.getSnapshot().errorCode, 'STORAGE_QUOTA_EXCEEDED');
+  assert.equal(boot.getSnapshot().persistGranted, true);
 });
 
 test('missing model starts background install and never claims READY on partial failure', async () => {

@@ -4,6 +4,12 @@ import {
   createRequestCorrelationId,
   shouldLogFrontendEvent,
 } from './observability';
+import {
+  lookupOrtIntegrity,
+  materializeRawWasmFromGzip,
+  type ReleaseManifestOrtSection,
+  type WasmDeliveryErrorCode,
+} from './wasmAssetDelivery';
 
 interface FetchBinding {
   fetch(request: Request): Promise<Response>;
@@ -11,6 +17,74 @@ interface FetchBinding {
 export interface Env {
   readonly ASSETS: FetchBinding;
   readonly BACKEND: FetchBinding;
+}
+
+let cachedOrtManifest: ReleaseManifestOrtSection | null | undefined;
+
+async function loadOrtReleaseManifest(
+  env: Env,
+  requestUrl: string,
+): Promise<ReleaseManifestOrtSection | null> {
+  if (cachedOrtManifest !== undefined) return cachedOrtManifest;
+  const origins = [requestUrl, 'https://assets.local/'];
+  for (const base of origins) {
+    try {
+      const manifestUrl = new URL('/release-manifest.json', base);
+      const res = await env.ASSETS.fetch(
+        new Request(manifestUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'Accept-Encoding': 'identity' },
+        }),
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as ReleaseManifestOrtSection;
+      if (json && typeof json === 'object') {
+        if (!json.ortRuntimeAssets || json.ortRuntimeAssets.length === 0) {
+          // Fallback sidecar written by the Cloudflare ORT packaging plugin.
+          try {
+            const sideUrl = new URL('/ort/ort-wasm-integrity.json', base);
+            const side = await env.ASSETS.fetch(
+              new Request(sideUrl, {
+                method: 'GET',
+                headers: { Accept: 'application/json', 'Accept-Encoding': 'identity' },
+              }),
+            );
+            if (side.ok) {
+              const sideJson = (await side.json()) as {
+                packageVersion?: string;
+                assets?: ReleaseManifestOrtSection['ortRuntimeAssets'];
+              };
+              if (sideJson?.assets?.length) {
+                cachedOrtManifest = {
+                  ...json,
+                  ortPackageVersion: sideJson.packageVersion ?? json.ortPackageVersion,
+                  ortRuntimeAssets: sideJson.assets,
+                };
+                return cachedOrtManifest;
+              }
+            }
+          } catch {
+            /* optional */
+          }
+        }
+        cachedOrtManifest = json;
+        return cachedOrtManifest;
+      }
+    } catch {
+      /* try next base */
+    }
+  }
+  cachedOrtManifest = null;
+  return null;
+}
+
+/** Test hook — clear cached release-manifest integrity section. */
+export function resetOrtManifestCacheForTests(): void {
+  cachedOrtManifest = undefined;
+}
+
+function wasmError(code: WasmDeliveryErrorCode, status: number): Response {
+  return json({ error: code }, status);
 }
 
 const ROBOTS_TXT = `User-agent: *
@@ -26,15 +100,7 @@ const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
 </urlset>
 `;
 
-type SecurityHeaderInit = {
-  readonly encodeBody?: 'manual' | 'automatic';
-};
-
-function withSecurityHeaders(
-  response: Response,
-  extra?: HeadersInit,
-  init?: SecurityHeaderInit,
-): Response {
+function withSecurityHeaders(response: Response, extra?: HeadersInit): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -68,15 +134,11 @@ function withSecurityHeaders(
     const more = new Headers(extra);
     more.forEach((value, key) => headers.set(key, value));
   }
-  const responseInit: ResponseInit & { encodeBody?: 'manual' | 'automatic' } = {
+  return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,
-  };
-  if (init?.encodeBody) {
-    responseInit.encodeBody = init.encodeBody;
-  }
-  return new Response(response.body, responseInit);
+  });
 }
 
 function json(payload: unknown, status = 200): Response {
@@ -202,43 +264,96 @@ function notFoundHtml(pathname: string): Response {
   );
 }
 
-async function serveCompressedWasm(request: Request, env: Env): Promise<Response> {
+/**
+ * WASM-F001/F002: fetch stored *.wasm.gz with Accept-Encoding: identity,
+ * gunzip once in-worker, validate magic (+ trusted digest when available),
+ * return raw application/wasm without Content-Encoding.
+ */
+export async function serveCompressedWasm(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return json({ error: 'WASM_ASSET_METHOD_NOT_ALLOWED' }, 405);
+    return wasmError('WASM_ASSET_METHOD_NOT_ALLOWED', 405);
   }
   const url = new URL(request.url);
+  const logicalPath = url.pathname;
   const compressedUrl = new URL(url.pathname + '.gz' + url.search, url.origin);
+
+  let compressedResponse: Response;
   try {
-    const compressed = await env.ASSETS.fetch(
+    const assetHeaders = new Headers();
+    assetHeaders.set('Accept-Encoding', 'identity');
+    assetHeaders.set('Accept', 'application/octet-stream,*/*');
+    compressedResponse = await env.ASSETS.fetch(
       new Request(compressedUrl, {
-        method: request.method,
-        headers: request.headers,
+        method: 'GET',
+        headers: assetHeaders,
       }),
-    );
-    const contentType = compressed.headers.get('Content-Type') ?? '';
-    if (!compressed.ok || contentType.toLowerCase().includes('text/html')) {
-      return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
-    }
-    const headers = new Headers(compressed.headers);
-    headers.set('Content-Type', 'application/wasm');
-    headers.set('Content-Encoding', 'gzip');
-    headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-    // Pre-gzipped ONNX Runtime WASM: Workers default encodeBody=automatic would
-    // gzip again when Content-Encoding is set (double compression → browser gets
-    // gzip-after-one-decode). encodeBody=manual + no-transform keep a single layer.
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable, no-transform');
-    return withSecurityHeaders(
-      new Response(request.method === 'HEAD' ? null : compressed.body, {
-        status: compressed.status,
-        statusText: compressed.statusText,
-        headers,
-      }),
-      undefined,
-      { encodeBody: 'manual' },
     );
   } catch {
-    return json({ error: 'WASM_RUNTIME_ASSET_UNAVAILABLE' }, 502);
+    return wasmError('WASM_FETCH_FAILED', 502);
   }
+
+  const contentType = (compressedResponse.headers.get('Content-Type') ?? '').toLowerCase();
+  if (!compressedResponse.ok) {
+    return wasmError('WASM_HTTP_ERROR', 502);
+  }
+  if (contentType.includes('text/html') || contentType.includes('application/json')) {
+    return wasmError('WASM_UNEXPECTED_CONTENT_TYPE', 502);
+  }
+
+  let compressedBytes: Uint8Array;
+  try {
+    compressedBytes = new Uint8Array(await compressedResponse.arrayBuffer());
+  } catch {
+    return wasmError('WASM_FETCH_FAILED', 502);
+  }
+
+  const manifest = await loadOrtReleaseManifest(env, request.url);
+  const expected = lookupOrtIntegrity(manifest, logicalPath);
+
+  let validated;
+  try {
+    validated = await materializeRawWasmFromGzip({
+      logicalPath,
+      compressedBytes,
+      expected,
+    });
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+        ? ((err as { code: WasmDeliveryErrorCode }).code)
+        : 'WASM_DECOMPRESSION_FAILED';
+    const status =
+      code === 'WASM_RESOURCE_LIMIT_EXCEEDED'
+        ? 413
+        : code === 'WASM_INTEGRITY_FAILED' || code === 'WASM_INVALID_MAGIC_BYTES'
+          ? 502
+          : 502;
+    return wasmError(code, status);
+  }
+
+  const headers = new Headers();
+  headers.set('Content-Type', 'application/wasm');
+  headers.delete('Content-Encoding');
+  headers.set('Content-Length', String(validated.bytes.byteLength));
+  headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('X-Avapardaz-Wasm-Representation', 'raw');
+  headers.set('X-Avapardaz-Wasm-Sha256', validated.rawSha256);
+  if (validated.integrityVerified) {
+    headers.set('X-Avapardaz-Wasm-Integrity', 'verified');
+  }
+  if (manifest?.buildId) {
+    headers.set('X-Avapardaz-Build-Id', manifest.buildId);
+  }
+
+  const body =
+    request.method === 'HEAD' ? null : new Blob([Uint8Array.from(validated.bytes)]);
+  return withSecurityHeaders(
+    new Response(body, {
+      status: 200,
+      headers,
+    }),
+  );
 }
 
 async function serveSpaShell(request: Request, env: Env): Promise<Response> {
@@ -270,16 +385,11 @@ export default {
     }
     const headers = new Headers(response.headers);
     headers.set('X-Request-Id', correlationId);
-    const responseInit: ResponseInit & { encodeBody?: 'manual' | 'automatic' } = {
+    return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
       headers,
-    };
-    // Preserve manual encoding for pre-compressed WASM (and any other pre-gzipped body).
-    if ((headers.get('Content-Encoding') ?? '').toLowerCase() === 'gzip') {
-      responseInit.encodeBody = 'manual';
-    }
-    return new Response(response.body, responseInit);
+    });
   },
 };
 
