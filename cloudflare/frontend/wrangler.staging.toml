@@ -3,13 +3,15 @@ main = "src/index.ts"
 compatibility_date = "2026-11-29"
 upload_source_maps = true
 
-# Static Vite shell + ONNX Runtime assets. No R2/KV/DO.
+# AC-11-007 — minimal observability (Workers logs). No audio/token capture in application code.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
 [assets]
 directory = "../../dist-cloudflare"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-# Worker-first for shell/API so /api/* never becomes SPA HTML and /platform-api/*
-# always hits the Backend Service Binding (same-origin; no CORS needed).
 run_worker_first = ["/", "/index.html", "/api/*", "/platform-api", "/platform-api/*", "/healthz", "/ort/*", "/assets/ort-wasm*"]
 
 [[services]]

@@ -39,10 +39,25 @@ jobs:
         run: npx tsx --test cloudflare/frontend/src/index.test.ts
       - name: Build Cloudflare static assets
         run: npm run build:cloudflare
+      - name: Assert release provenance (AC-11-001)
+        id: provenance
+        run: |
+          set -euo pipefail
+          test -f dist-cloudflare/release-manifest.json
+          node -e '
+            const m=require("./dist-cloudflare/release-manifest.json");
+            for (const k of ["gitSha","gitBranch","gitDirty","lockfileDigest","buildId","builtAtIso","appVersion","toolchain"]) {
+              if (m[k]===undefined || m[k]===null) { console.error("missing", k); process.exit(1); }
+            }
+            console.log("provenance_ok", m.gitSha, m.buildId);
+          '
+          ANNOTATION="$(node scripts/wrangler-deploy-annotation.mjs dist-cloudflare/release-manifest.json)"
+          echo "deploy_annotation=${ANNOTATION}" >> "$GITHUB_OUTPUT"
+          echo "Deploy annotation: ${ANNOTATION}"
       - name: Validate isolated staging backend configuration
-        run: npx --yes wrangler@4.169.0 deploy --dry-run --outdir /tmp/audiocode-backend-staging-bundle --config cloudflare/backend/wrangler.staging.toml
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --outdir /tmp/audiocode-backend-staging-bundle --config cloudflare/backend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
       - name: Validate isolated staging frontend assets and service binding
-        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.staging.toml
+        run: npx --yes wrangler@4.169.0 deploy --dry-run --config cloudflare/frontend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
       - name: Package isolated Staging deployment bundle
         run: |
           set -euo pipefail
@@ -86,7 +101,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy staging backend only
-        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.staging.toml
+        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/backend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}
@@ -101,7 +116,7 @@ jobs:
           test "$me_status" = "401"
           echo "PASS: deployed Staging backend health and unauthenticated auth guard are healthy."
       - name: Deploy staging frontend only
-        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml
+        run: npx --yes wrangler@4.169.0 deploy --config cloudflare/frontend/wrangler.staging.toml --message "${{ steps.provenance.outputs.deploy_annotation }}"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ env.CLOUDFLARE_ACCOUNT_ID }}

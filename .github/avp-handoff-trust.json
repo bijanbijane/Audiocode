@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "description": "AC-11-011 committed trust pin for AVP Engine 02/03 handoff archives. Update via reviewed PR only.",
+  "allowed_https_hosts": [
+    "ais-dev-nhhkzg4i2m4rr6nxxtuczt-806369253221.us-east1.run.app"
+  ],
+  "expected_sha256": "ad5ead42d76f48a143e652fe17ddaedd3e69da3c3f03e6c6c8362297963eb88a",
+  "artifact_name": "AVP-ENGINE02-03-FINAL-HANDOFF.zip"
+}

@@ -54,6 +54,10 @@ import {
   CONSENT_POLICY_VERSION,
 } from './src/security/Aud10ConsentPolicy.ts';
 import {
+  ASR_ARCHITECTURE_MATRIX,
+  evaluateAsrInferenceReadiness,
+} from './src/runtime/AsrArchitectureReadiness.ts';
+import {
   GLOBAL_PLATFORM_CONTROL_PLANE,
   PHASE10_PUBLIC_MODEL_CATALOG,
 } from './src/platform/PlatformControlPlaneEngine.ts';
@@ -623,21 +627,26 @@ async function startServer() {
     const activeCheckpoint = GLOBAL_PHASE4_CHECKPOINT_MANAGER.getActiveCheckpoint();
     const neuralRuntime = localCompanionService.neuralEngine.getStatus();
     const verifiedModelCount = neuralRuntime.installedModels.filter((model) => model.integrityVerified).length;
-    const provisioningBlockers = [
-      ...(neuralRuntime.binaryPath ? [] : ['SHERPA_RUNTIME_BINARY_NOT_INSTALLED']),
-      ...(verifiedModelCount > 0 ? [] : ['VERIFIED_LOCAL_MODEL_NOT_INSTALLED']),
-    ];
+    // AC-11-009 — architecture honesty / fail-closed (no Cloud ASR fallback).
+    const readiness = evaluateAsrInferenceReadiness({
+      binaryAvailable: Boolean(neuralRuntime.binaryPath),
+      verifiedModelCount,
+    });
+    const provisioningBlockers = [...readiness.blockers];
 
     res.status(200).json({
       // Keep HTTP liveness at 200, but never report the ASR subsystem as healthy
-      // until an executable runtime and at least one integrity-verified local model exist.
-      status: neuralRuntime.available ? 'OK' : 'DEGRADED',
+      // until an executable runtime and at least one integrity-verified local model exist
+      // on a supported architecture.
+      status: readiness.status === 'OK' ? 'OK' : readiness.status,
       apiStatus: 'LIVE',
-      localInferenceProvisioningStatus: neuralRuntime.available ? 'PROVISIONED' : 'NOT_PROVISIONED',
-      localInferenceProvisioned: neuralRuntime.available,
+      localInferenceProvisioningStatus: readiness.inferenceReady ? 'PROVISIONED' : 'NOT_PROVISIONED',
+      localInferenceProvisioned: readiness.inferenceReady,
       localOnlyEnforced: true,
       cloudGeminiAsrConfigured: false,
       cloudAsrEnabled: false,
+      architectureSupport: readiness.architecture,
+      architectureMatrix: ASR_ARCHITECTURE_MATRIX,
       neuralRuntime: {
         runtimeName: neuralRuntime.runtimeName,
         binaryAvailable: Boolean(neuralRuntime.binaryPath),
