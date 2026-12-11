@@ -16,6 +16,8 @@ import { planPrecisionMultiWordCut } from '../engine/word-deletion/PrecisionWord
 import { deriveStudioAcousticPauses } from './hamtaAcousticPauses';
 import { buildHamtaSessionStatusNotice } from './hamtaSessionHonesty';
 import { WORD_ALIGNMENT_CAPABILITY } from '../product/WordAlignmentCapability';
+import { resolveSessionWordTimingCapability } from '../product/SessionWordTimingCapability';
+import { buildCtcEvidenceFromVerifiedAsrFrames } from '../hamta/AsrToHamtaEvidenceHandoff';
 
 function timedToken(
   id: string,
@@ -47,6 +49,31 @@ test('product capability flag remains false (no unsupported word-timestamp claim
   assert.equal(WORD_ALIGNMENT_CAPABILITY.productionGranularity, 'SEGMENT_LEVEL');
 });
 
+test('session capability can be WORD_LEVEL eligible without flipping product advertisement', () => {
+  const evidence = buildCtcEvidenceFromVerifiedAsrFrames({
+    logProbsPerFrame: [
+      Float32Array.from([-0.1, -2, -3]),
+      Float32Array.from([-2, -0.1, -3]),
+    ],
+    frameStrideSec: 0.04,
+    blankId: 2,
+    vocabulary: ['ا', 'ب', '<blk>'],
+    vocabKind: 'char',
+    modelId: 'session-cap',
+    modelRevision: '1',
+    runtime: 'BROWSER_ONNX',
+  });
+  const session = resolveSessionWordTimingCapability({
+    architecture: 'FASTCONFORMER_CTC',
+    runtimeTarget: 'BROWSER_WASM_CPU',
+    ctcEvidence: evidence,
+    windowCount: 1,
+  });
+  assert.equal(session.productSupportsWordTimestamps, false);
+  assert.equal(session.mayProduceWordLevelThisSession, true);
+  assert.equal(session.mode, 'SESSION_CTC_WORD_LEVEL_ELIGIBLE');
+});
+
 test('Studio acoustic pauses derive from VAD, not punctuation', () => {
   const sr = 16_000;
   const pcm = new Float32Array(sr * 3);
@@ -68,8 +95,10 @@ test('session honesty distinguishes WORD_LEVEL vs SEGMENT_LEVEL', () => {
     effectiveGranularity: 'WORD_LEVEL',
     tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
     hadCtcEvidence: true,
+    ctcSource: 'ASR_HANDOFF',
   });
   assert.match(wordNotice, /واژه‌ای/);
+  assert.match(wordNotice, /رونویسی مرورگر|CTC/);
 
   const segmentNotice = buildHamtaSessionStatusNotice({
     isFa: true,
@@ -77,7 +106,29 @@ test('session honesty distinguishes WORD_LEVEL vs SEGMENT_LEVEL', () => {
     tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
     hadCtcEvidence: false,
   });
-  assert.match(segmentNotice, /قطعه‌ای|واژه‌ای تولیدی/);
+  assert.match(segmentNotice, /قطعه‌ای|واژه‌ای/);
+  assert.match(segmentNotice, /FastConformer|CTC/);
+  assert.equal(/آپلود|Upload/i.test(segmentNotice), false);
+});
+
+test('session honesty attributes WORD_LEVEL source to ASR handoff vs user CTC', () => {
+  const asr = buildHamtaSessionStatusNotice({
+    isFa: false,
+    effectiveGranularity: 'WORD_LEVEL',
+    tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
+    hadCtcEvidence: true,
+    ctcSource: 'ASR_HANDOFF',
+  });
+  assert.match(asr, /ASR CTC handoff/i);
+
+  const user = buildHamtaSessionStatusNotice({
+    isFa: false,
+    effectiveGranularity: 'WORD_LEVEL',
+    tokens: [timedToken('w1', 'سلام', 0.2, 0.5)],
+    hadCtcEvidence: true,
+    ctcSource: 'USER_ONNX',
+  });
+  assert.match(user, /loaded CTC evidence/i);
 });
 
 test('adapter maps elongated warnings to acousticDurationClass for Studio chrome', () => {
