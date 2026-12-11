@@ -94,6 +94,7 @@ import {
 import { preserveImportSourceIdentityOnAsset } from './engine/word-deletion/SoftDeleteSourceIntegrity';
 import {
   cloneWordDeletionDecisions,
+  rebaseSoftDeleteDecisionsToTokenSources,
   remigrateSoftDeleteDecisionsAfterCut,
 } from './engine/word-deletion/SoftDeleteDecisionRemigration';
 import type { DurableEditJournalEntry } from './project-core/DurableEditDecisionJournal';
@@ -4580,6 +4581,33 @@ export default function App() {
       }),
     };
 
+    const beforeSoftDeleteDecisions = cloneWordDeletionDecisions(wordDeletionDecisions);
+    const rebased = rebaseSoftDeleteDecisionsToTokenSources({
+      decisions: beforeSoftDeleteDecisions,
+      tokens: stretched.updatedTokens,
+    });
+    const afterSoftDeleteDecisions = rebased.changed
+      ? rebased.decisions
+      : beforeSoftDeleteDecisions;
+    let afterSoftDeleteSnapshotDigest = wordDeletionSnapshotDigest ?? undefined;
+    if (rebased.changed) {
+      wordDeletionServiceRef.current?.replaceDecisions(afterSoftDeleteDecisions);
+      try {
+        const snapshot = wordDeletionServiceRef.current?.createSnapshot(
+          stretched.updatedTokens,
+        );
+        if (snapshot) {
+          setWordDeletionSnapshot(snapshot);
+          setWordDeletionSnapshotId(snapshot.snapshotId);
+          setWordDeletionSnapshotDigest(snapshot.integrityDigest);
+          afterSoftDeleteSnapshotDigest = snapshot.integrityDigest;
+        }
+      } catch {
+        // Decisions rebased even if snapshot rebuild fails.
+      }
+      setWordDeletionDecisions([...afterSoftDeleteDecisions]);
+    }
+
     historyRef.current.commitTransaction({
       coalescingKey: '',
       type: 'dsp-parameter-change',
@@ -4594,6 +4622,10 @@ export default function App() {
       afterPcmSources: updatedPcmSources,
       beforeAssets: beforeAssetsSnapshot,
       afterAssets: updatedAssets,
+      beforeWordDeletionDecisions: beforeSoftDeleteDecisions,
+      afterWordDeletionDecisions: [...afterSoftDeleteDecisions],
+      beforeWordDeletionSnapshotDigest: wordDeletionSnapshotDigest ?? undefined,
+      afterWordDeletionSnapshotDigest: afterSoftDeleteSnapshotDigest,
     });
 
     setProject((prev) => ({

@@ -17,6 +17,11 @@ import {
 } from './persianText';
 import { resampleTo16kMono } from './resampler';
 import { flicksToSeconds, secondsToFlicks } from './timebase';
+import {
+  getTokenSourceRange,
+  getTokenTimelineRange,
+  rewriteTokenTimebases,
+} from './word-deletion/tokenTimebases';
 import { TimedPersianToken } from '../ai-engine/PersianTextNormalizer';
 import { PersianProsodicPunctuationRestorer } from '../ai-engine/PersianProsodicPunctuationRestorer';
 import { PersianColloquialAndDialectNormalizer } from '../ai-engine/PersianColloquialAndDialectNormalizer';
@@ -861,10 +866,16 @@ function mapTokenPrecision(
       : 'model_timestamps';
 }
 
-function toTimedPersianTokens(tokens: readonly PersianWordToken[]): TimedPersianToken[] {
+function toTimedPersianTokens(
+  tokens: readonly PersianWordToken[],
+  opts?: { readonly pcmTimebase?: 'timeline' | 'source' },
+): TimedPersianToken[] {
+  const pcmTimebase = opts?.pcmTimebase ?? 'timeline';
   return tokens.map((tok) => {
-    const startFlicks = tok.range?.startFlicks ?? 0;
-    const endFlicks = tok.range?.endFlicks ?? startFlicks;
+    const range =
+      pcmTimebase === 'source' ? getTokenSourceRange(tok) : getTokenTimelineRange(tok);
+    const startFlicks = range.startFlicks ?? 0;
+    const endFlicks = range.endFlicks ?? startFlicks;
     return {
       tokenId: tok.id,
       trackId: tok.trackId,
@@ -1705,22 +1716,28 @@ export function applyWsolaTimeStretchToSelectedTokens(params: {
     };
   }
 
-  const spanStartFlicks = Math.min(...selectedTrackTokens.map((t) => t.range.startFlicks));
-  const spanEndFlicks = Math.max(...selectedTrackTokens.map((t) => t.range.endFlicks));
-  const oldSpanFlicks = Math.max(1, spanEndFlicks - spanStartFlicks);
+  // Dual timebases: PCM stretch uses stable sourceRange; timeline shifts use range.
+  const timelineSpanStartFlicks = Math.min(
+    ...selectedTrackTokens.map((t) => getTokenTimelineRange(t).startFlicks),
+  );
+  const timelineSpanEndFlicks = Math.max(
+    ...selectedTrackTokens.map((t) => getTokenTimelineRange(t).endFlicks),
+  );
+  const sourceSpanStartFlicks = Math.min(
+    ...selectedTrackTokens.map((t) => getTokenSourceRange(t).startFlicks),
+  );
+  const sourceSpanEndFlicks = Math.max(
+    ...selectedTrackTokens.map((t) => getTokenSourceRange(t).endFlicks),
+  );
+  const oldTimelineSpanFlicks = Math.max(1, timelineSpanEndFlicks - timelineSpanStartFlicks);
+  const oldSourceSpanFlicks = Math.max(1, sourceSpanEndFlicks - sourceSpanStartFlicks);
 
-  // Map timeline span into source PCM coordinates via the enclosing clip so WSOLA works accurately after ripple cuts
   const targetTrack = tracks.find((t) => t.id === targetTrackId);
   const enclosingClip = targetTrack?.clips.find(
     (c) =>
-      c.timelineRange.startFlicks <= spanStartFlicks &&
-      c.timelineRange.endFlicks >= spanStartFlicks,
+      c.timelineRange.startFlicks <= timelineSpanStartFlicks &&
+      c.timelineRange.endFlicks >= timelineSpanStartFlicks,
   );
-  const sourceOffsetFlicks = enclosingClip
-    ? enclosingClip.sourceStartFlicks - enclosingClip.timelineRange.startFlicks
-    : 0;
-  const sourceSpanStartFlicks = Math.max(0, spanStartFlicks + sourceOffsetFlicks);
-  const sourceSpanEndFlicks = Math.max(sourceSpanStartFlicks, spanEndFlicks + sourceOffsetFlicks);
 
   const startSample = Math.max(
     0,
@@ -1754,41 +1771,68 @@ export function applyWsolaTimeStretchToSelectedTokens(params: {
   stretchedPcm.set(stretchedSlice, startSample);
   stretchedPcm.set(pcm.subarray(endSample), startSample + stretchedSlice.length);
 
-  const newSpanFlicks = Math.max(
+  const newSourceSpanFlicks = Math.max(
     1,
     secondsToFlicks(stretchedSlice.length / sampleRate),
   );
-  const deltaFlicks = newSpanFlicks - oldSpanFlicks;
-  const scaleFactor = newSpanFlicks / oldSpanFlicks;
+  const deltaFlicks = newSourceSpanFlicks - oldSourceSpanFlicks;
+  const sourceScaleFactor = newSourceSpanFlicks / oldSourceSpanFlicks;
+  // Keep timeline span scaled by the same PCM duration delta so playhead stays aligned.
+  const newTimelineSpanFlicks = Math.max(1, oldTimelineSpanFlicks + deltaFlicks);
+  const timelineScaleFactor = newTimelineSpanFlicks / oldTimelineSpanFlicks;
 
   const updatedTokens = tokens.map((tok) => {
     if (tok.trackId !== targetTrackId) return tok;
-    if (
-      tok.range.startFlicks >= spanStartFlicks &&
-      tok.range.endFlicks <= spanEndFlicks
-    ) {
-      const relStart = tok.range.startFlicks - spanStartFlicks;
-      const relEnd = tok.range.endFlicks - spanStartFlicks;
-      const nextStart = Math.max(0, Math.round(spanStartFlicks + relStart * scaleFactor));
-      const nextEnd = Math.max(nextStart + 1, Math.round(spanStartFlicks + relEnd * scaleFactor));
-      return {
-        ...tok,
-        range: {
-          startFlicks: nextStart,
-          endFlicks: nextEnd,
-        },
-      };
+    const timeline = getTokenTimelineRange(tok);
+    const source = getTokenSourceRange(tok);
+
+    const fullyInsideTimeline =
+      timeline.startFlicks >= timelineSpanStartFlicks &&
+      timeline.endFlicks <= timelineSpanEndFlicks;
+    const fullyInsideSource =
+      source.startFlicks >= sourceSpanStartFlicks && source.endFlicks <= sourceSpanEndFlicks;
+
+    if (fullyInsideTimeline || fullyInsideSource) {
+      const relTimelineStart = timeline.startFlicks - timelineSpanStartFlicks;
+      const relTimelineEnd = timeline.endFlicks - timelineSpanStartFlicks;
+      const nextTimelineStart = Math.max(
+        0,
+        Math.round(timelineSpanStartFlicks + relTimelineStart * timelineScaleFactor),
+      );
+      const nextTimelineEnd = Math.max(
+        nextTimelineStart + 1,
+        Math.round(timelineSpanStartFlicks + relTimelineEnd * timelineScaleFactor),
+      );
+      const relSourceStart = source.startFlicks - sourceSpanStartFlicks;
+      const relSourceEnd = source.endFlicks - sourceSpanStartFlicks;
+      const nextSourceStart = Math.max(
+        0,
+        Math.round(sourceSpanStartFlicks + relSourceStart * sourceScaleFactor),
+      );
+      const nextSourceEnd = Math.max(
+        nextSourceStart + 1,
+        Math.round(sourceSpanStartFlicks + relSourceEnd * sourceScaleFactor),
+      );
+      return rewriteTokenTimebases(
+        tok,
+        { startFlicks: nextTimelineStart, endFlicks: nextTimelineEnd },
+        { startFlicks: nextSourceStart, endFlicks: nextSourceEnd },
+      );
     }
-    if (tok.range.startFlicks >= spanEndFlicks) {
-      const nextStart = Math.max(0, tok.range.startFlicks + deltaFlicks);
-      const nextEnd = Math.max(nextStart + 1, tok.range.endFlicks + deltaFlicks);
-      return {
-        ...tok,
-        range: {
-          startFlicks: nextStart,
-          endFlicks: nextEnd,
-        },
-      };
+
+    if (
+      timeline.startFlicks >= timelineSpanEndFlicks ||
+      source.startFlicks >= sourceSpanEndFlicks
+    ) {
+      const nextTimelineStart = Math.max(0, timeline.startFlicks + deltaFlicks);
+      const nextTimelineEnd = Math.max(nextTimelineStart + 1, timeline.endFlicks + deltaFlicks);
+      const nextSourceStart = Math.max(0, source.startFlicks + deltaFlicks);
+      const nextSourceEnd = Math.max(nextSourceStart + 1, source.endFlicks + deltaFlicks);
+      return rewriteTokenTimebases(
+        tok,
+        { startFlicks: nextTimelineStart, endFlicks: nextTimelineEnd },
+        { startFlicks: nextSourceStart, endFlicks: nextSourceEnd },
+      );
     }
     return tok;
   });
@@ -1804,12 +1848,12 @@ export function applyWsolaTimeStretchToSelectedTokens(params: {
           sharesAsset && c.sourceStartFlicks >= sourceSpanEndFlicks
             ? Math.max(0, c.sourceStartFlicks + deltaFlicks)
             : c.sourceStartFlicks;
-        if (c.timelineRange.endFlicks <= spanStartFlicks) {
+        if (c.timelineRange.endFlicks <= timelineSpanStartFlicks) {
           return shiftedSourceStart === c.sourceStartFlicks
             ? c
             : { ...c, sourceStartFlicks: shiftedSourceStart };
         }
-        if (c.timelineRange.startFlicks >= spanEndFlicks) {
+        if (c.timelineRange.startFlicks >= timelineSpanEndFlicks) {
           return {
             ...c,
             sourceStartFlicks: shiftedSourceStart,
@@ -2043,7 +2087,10 @@ export function attenuateBreathsAndCoughsInAudio(params: {
   const { pcm, roomToneSample, sampleRate, tokens, trackId } = params;
   const trackTokens = tokens
     .filter((t) => t.trackId === trackId && !t.isCrosstalkSuppressed)
-    .sort((a, b) => a.range.startFlicks - b.range.startFlicks);
+    .sort(
+      (a, b) =>
+        getTokenSourceRange(a).startFlicks - getTokenSourceRange(b).startFlicks,
+    );
 
   const processedPcm = new Float32Array(pcm);
   if (trackTokens.length === 0 || pcm.length === 0) {
@@ -2057,7 +2104,8 @@ export function attenuateBreathsAndCoughsInAudio(params: {
   const validRate = ([16000, 22050, 24000, 32000, 44100, 48000, 96000].includes(sampleRate)
     ? sampleRate
     : 48000) as SampleRate;
-  const timed = toTimedPersianTokens(trackTokens);
+  // Gap events are located on the PCM buffer → use stable source coordinates.
+  const timed = toTimedPersianTokens(trackTokens, { pcmTimebase: 'source' });
   const detectedEvents = NonVerbalVocalEventDetector.detectNonVerbalEventsInGaps(
     pcm,
     timed,
@@ -2119,8 +2167,10 @@ export function attenuateBreathsAndCoughsInAudio(params: {
   // Also scan inter-word gaps >= 110ms for pre-onset breath windows if not already caught above
   if (attenuatedBreathCount === 0) {
     for (let i = 1; i < trackTokens.length; i++) {
-      const gapStartSec = flicksToSeconds(trackTokens[i - 1].range.endFlicks);
-      const gapEndSec = flicksToSeconds(trackTokens[i].range.startFlicks);
+      const prevSource = getTokenSourceRange(trackTokens[i - 1]);
+      const nextSource = getTokenSourceRange(trackTokens[i]);
+      const gapStartSec = flicksToSeconds(prevSource.endFlicks);
+      const gapEndSec = flicksToSeconds(nextSource.startFlicks);
       const gapDurSec = gapEndSec - gapStartSec;
       if (gapDurSec >= 0.11) {
         const breathWinStartSec = Math.max(gapStartSec, gapEndSec - 0.18);

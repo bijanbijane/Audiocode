@@ -44,3 +44,21 @@ export function cloneTokenPreservingTimebases(token: PersianWordToken): PersianW
     sourceRange: token.sourceRange ? cloneFlickRange(token.sourceRange) : undefined,
   };
 }
+
+/**
+ * Rewrites both timeline and source ranges (e.g. WSOLA time-stretch on PCM).
+ * Always materializes `sourceRange` so soft-delete decisions stay bindable.
+ */
+export function rewriteTokenTimebases(
+  token: PersianWordToken,
+  nextTimelineRange: FlickRange,
+  nextSourceRange: FlickRange,
+  extras?: Partial<PersianWordToken>,
+): PersianWordToken {
+  return {
+    ...token,
+    ...extras,
+    range: cloneFlickRange(nextTimelineRange),
+    sourceRange: cloneFlickRange(nextSourceRange),
+  };
+}

@@ -1,5 +1,6 @@
 import type { PersianWordToken } from '../../contracts/v1_2';
 import type { WordDeletionDecision } from './WordDeletionTypes';
+import { getTokenSourceRange } from './tokenTimebases';
 
 export interface SoftDeleteDecisionRemigrationResult {
   readonly decisions: readonly WordDeletionDecision[];
@@ -78,4 +79,56 @@ export function cloneWordDeletionDecisions(
       }),
     }),
   );
+}
+
+/**
+ * After PCM ops that rewrite token sourceRange (e.g. WSOLA), rebase ACTIVE
+ * soft-delete decisions onto the live token sourceRange so projection stays valid.
+ */
+export function rebaseSoftDeleteDecisionsToTokenSources(params: {
+  readonly decisions: readonly WordDeletionDecision[];
+  readonly tokens: readonly PersianWordToken[];
+}): SoftDeleteDecisionRemigrationResult {
+  if (params.decisions.length === 0) {
+    return {
+      decisions: params.decisions,
+      droppedActiveTokenIds: [],
+      changed: false,
+    };
+  }
+  const tokenById = new Map(params.tokens.map((token) => [token.id, token]));
+  let changed = false;
+  const next: WordDeletionDecision[] = [];
+  for (const decision of params.decisions) {
+    if (decision.state !== 'ACTIVE') {
+      next.push(decision);
+      continue;
+    }
+    const token = tokenById.get(decision.originalTokenId);
+    if (!token) {
+      next.push(decision);
+      continue;
+    }
+    const source = getTokenSourceRange(token);
+    if (
+      source.startFlicks === decision.sourceRange.startFlicks &&
+      source.endFlicks === decision.sourceRange.endFlicks
+    ) {
+      next.push(decision);
+      continue;
+    }
+    changed = true;
+    next.push(
+      Object.freeze({
+        ...decision,
+        sourceRange: Object.freeze({ ...source }),
+        decisionRevision: decision.decisionRevision + 1,
+      }),
+    );
+  }
+  return {
+    decisions: changed ? Object.freeze(next) : params.decisions,
+    droppedActiveTokenIds: Object.freeze([]),
+    changed,
+  };
 }
