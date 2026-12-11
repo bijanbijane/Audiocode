@@ -698,6 +698,154 @@ function mapIntervalToSourceRange(
   return buildSampleInterval(srcStart, srcEnd, lineage.originalSampleRateHz);
 }
 
+/**
+ * Ensures CTC frame posterior duration is consistent with the PCM buffer being indexed.
+ * Returns null when consistent; otherwise an explicit warning string (never silently ignored).
+ */
+export function validateCtcEvidenceDurationConsistency(params: {
+  readonly frameCount: number;
+  readonly frameStrideSec: number;
+  readonly sampleCount: number;
+  readonly sampleRateHz: number;
+  readonly maxRelativeError?: number;
+}): string | null {
+  const {
+    frameCount,
+    frameStrideSec,
+    sampleCount,
+    sampleRateHz,
+    maxRelativeError = 0.08,
+  } = params;
+  if (
+    !Number.isFinite(frameCount) ||
+    frameCount <= 0 ||
+    !Number.isFinite(frameStrideSec) ||
+    frameStrideSec <= 0 ||
+    !Number.isFinite(sampleCount) ||
+    sampleCount <= 0 ||
+    !Number.isFinite(sampleRateHz) ||
+    sampleRateHz <= 0
+  ) {
+    return 'CTC_DURATION_CHECK_SKIPPED_INVALID_INPUTS';
+  }
+  const ctcDurationSec = frameCount * frameStrideSec;
+  const pcmDurationSec = sampleCount / sampleRateHz;
+  const denom = Math.max(pcmDurationSec, 1e-6);
+  const relativeError = Math.abs(ctcDurationSec - pcmDurationSec) / denom;
+  if (relativeError > maxRelativeError) {
+    return `CTC_PCM_DURATION_MISMATCH relativeError=${relativeError.toFixed(4)} ctcSec=${ctcDurationSec.toFixed(3)} pcmSec=${pcmDurationSec.toFixed(3)}`;
+  }
+  return null;
+}
+
+export type WordDurationClass =
+  | 'NOMINAL'
+  | 'ELONGATED'
+  | 'SHORTENED'
+  | 'RAPID'
+  | 'INSUFFICIENT_EVIDENCE';
+
+/**
+ * Acoustic duration classification from observed word length vs Persian character budget.
+ * Uses audio evidence only — never invents confidence calibration.
+ */
+export function classifyAlignedWordDuration(params: {
+  readonly normalizedForm: string;
+  readonly durationMs: number;
+}): { readonly durationClass: WordDurationClass; readonly warning: string | null } {
+  const chars = params.normalizedForm.replace(/[\u200c\s]/g, '');
+  if (chars.length === 0 || !Number.isFinite(params.durationMs) || params.durationMs <= 0) {
+    return { durationClass: 'INSUFFICIENT_EVIDENCE', warning: null };
+  }
+  const expectedMs = Math.max(80, chars.length * 75);
+  const ratio = params.durationMs / expectedMs;
+  if (ratio >= 1.85) {
+    return { durationClass: 'ELONGATED', warning: 'DURATION_ELONGATED' };
+  }
+  if (ratio <= 0.45 && params.durationMs < 120) {
+    return { durationClass: 'RAPID', warning: 'DURATION_RAPID' };
+  }
+  if (ratio <= 0.55) {
+    return { durationClass: 'SHORTENED', warning: 'DURATION_SHORTENED' };
+  }
+  return { durationClass: 'NOMINAL', warning: null };
+}
+
+export interface IndependentPauseRegion {
+  readonly pauseIndex: number;
+  readonly startSample: number;
+  readonly endSample: number;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly durationMs: number;
+  readonly kind:
+    | 'SHORT_PAUSE'
+    | 'LONG_PAUSE'
+    | 'EDGE_SILENCE'
+    | 'INTER_WORD_TRANSITION'
+    | 'SENTENCE_BOUNDARY_CANDIDATE';
+}
+
+/**
+ * Independent pause analysis from VAD speech regions (not word-aligner gaps alone).
+ */
+export function analyzeIndependentPauses(params: {
+  readonly speechRegions: readonly AcousticSpeechRegion[];
+  readonly sampleCount: number;
+  readonly sampleRateHz: number;
+}): IndependentPauseRegion[] {
+  const { speechRegions, sampleCount, sampleRateHz } = params;
+  if (!Number.isFinite(sampleRateHz) || sampleRateHz <= 0 || sampleCount <= 0) return [];
+  const pauses: IndependentPauseRegion[] = [];
+  const pushPause = (
+    startSample: number,
+    endSample: number,
+    kind: IndependentPauseRegion['kind'],
+  ) => {
+    if (endSample <= startSample) return;
+    const durationMs = ((endSample - startSample) / sampleRateHz) * 1000;
+    if (durationMs < 25) return;
+    pauses.push({
+      pauseIndex: pauses.length,
+      startSample,
+      endSample,
+      startSec: Number((startSample / sampleRateHz).toFixed(6)),
+      endSec: Number((endSample / sampleRateHz).toFixed(6)),
+      durationMs: Number(durationMs.toFixed(3)),
+      kind,
+    });
+  };
+
+  if (speechRegions.length === 0) {
+    pushPause(0, sampleCount, 'EDGE_SILENCE');
+    return pauses;
+  }
+
+  const ordered = [...speechRegions].sort((a, b) => a.startSample - b.startSample);
+  if (ordered[0].startSample > 0) {
+    pushPause(0, ordered[0].startSample, 'EDGE_SILENCE');
+  }
+  for (let i = 0; i < ordered.length - 1; i++) {
+    const gapStart = ordered[i].endSample;
+    const gapEnd = ordered[i + 1].startSample;
+    const gapMs = ((gapEnd - gapStart) / sampleRateHz) * 1000;
+    const kind =
+      gapMs >= 700
+        ? 'SENTENCE_BOUNDARY_CANDIDATE'
+        : gapMs >= 250
+          ? 'LONG_PAUSE'
+          : gapMs >= 80
+            ? 'SHORT_PAUSE'
+            : 'INTER_WORD_TRANSITION';
+    pushPause(gapStart, gapEnd, kind);
+  }
+  const last = ordered[ordered.length - 1];
+  if (last.endSample < sampleCount) {
+    pushPause(last.endSample, sampleCount, 'EDGE_SILENCE');
+  }
+  return pauses;
+}
+
 export function buildDefaultHamtaCapabilityReport(
   overrides: CapabilityDiskStatusOverrides = {},
 ): AlignmentCapabilityReport {
@@ -2229,6 +2377,13 @@ export class HamtaAlignmentEngine {
     const frameStrideSec =
       Number.isFinite(ctc.frameStrideSec) && ctc.frameStrideSec > 0 ? ctc.frameStrideSec : 0.02;
 
+    const ctcDurationWarning = validateCtcEvidenceDurationConsistency({
+      frameCount: ctc.logProbsPerFrame.length,
+      frameStrideSec,
+      sampleCount,
+      sampleRateHz,
+    });
+
     // Validate frames against NaN/Infinity poisoning
     let nonFiniteFrameCount = 0;
     const safeFrames: Float32Array[] = ctc.logProbsPerFrame.map((frame) => {
@@ -2417,6 +2572,14 @@ export class HamtaAlignmentEngine {
           : null;
         if (rawScore !== null) rawScores.push(rawScore);
         alignedWordCount += 1;
+        const durationClass = classifyAlignedWordDuration({
+          normalizedForm: tok.normalizedForm,
+          durationMs: acousticRange.durationMs,
+        });
+        const wordWarnings: string[] = [];
+        if (matched.oovCharacters.length > 0) wordWarnings.push('PARTIAL_OOV_CHARACTERS');
+        if (durationClass.warning) wordWarnings.push(durationClass.warning);
+        if (ctcDurationWarning) wordWarnings.push(ctcDurationWarning);
         words.push({
           wordId,
           wordIndex: i,
@@ -2432,7 +2595,7 @@ export class HamtaAlignmentEngine {
           rawScoreCalibrationState: 'UNCALIBRATED_RAW_MODEL_SCORE',
           timingReliabilityReason: 'Log-domain CTC Viterbi frame posterior alignment.',
           oovCharacters: matched.oovCharacters,
-          warnings: matched.oovCharacters.length > 0 ? ['PARTIAL_OOV_CHARACTERS'] : [],
+          warnings: wordWarnings,
         });
       } else {
         unalignedWordCount += 1;

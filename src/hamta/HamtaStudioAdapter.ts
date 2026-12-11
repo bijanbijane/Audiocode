@@ -52,8 +52,13 @@ export function buildStudioTokensFromHamtaResult(
 
   return hamtaResult.words.map((w: AlignedWord, idx: number): PersianWordToken => {
     const id = `hamta_${hamtaResult.requestId}_${idx}_${w.wordId}`;
+    // Prefer source-timeline coordinates when resampling lineage remapped frames
+    // off the processing buffer (matches HamtaAdapters / cutting buffer Fs).
+    const preferSourceRange = (rangeAcoustic: NonNullable<AlignedWord['acousticRange']>, rangeSource: AlignedWord['sourceRange']) =>
+      rangeSource ?? rangeAcoustic;
 
     if (isWordOrTokenBackend && w.status === 'ALIGNED' && w.acousticRange) {
+      const timingRange = preferSourceRange(w.acousticRange, w.sourceRange);
       const hasScore = w.rawModelScore !== null && Number.isFinite(w.rawModelScore);
       return {
         id,
@@ -63,8 +68,8 @@ export function buildStudioTokensFromHamtaResult(
         normalizedText: w.normalizedForm,
         displayText: w.originalSurface,
         range: {
-          startFlicks: w.acousticRange.startFlicks,
-          endFlicks: w.acousticRange.endFlicks,
+          startFlicks: timingRange.startFlicks,
+          endFlicks: timingRange.endFlicks,
         },
         confidence: hasScore ? w.rawModelScore! : 0,
         confidenceAvailable: hasScore,
@@ -76,6 +81,7 @@ export function buildStudioTokensFromHamtaResult(
         alignmentStatus: 'ALIGNED',
         alignmentProvenance: `HAMTA_${hamtaResult.backendMode}`,
         rawPreserved: true,
+        isStretchedVowel: w.warnings.some((note) => note.includes('ELONGATED')),
       };
     }
 
@@ -85,6 +91,7 @@ export function buildStudioTokensFromHamtaResult(
       allowSegmentMarkers &&
       enclosingSeg?.acousticRange
     ) {
+      const timingRange = preferSourceRange(enclosingSeg.acousticRange, enclosingSeg.sourceRange);
       return {
         id,
         trackId,
@@ -93,8 +100,8 @@ export function buildStudioTokensFromHamtaResult(
         normalizedText: w.normalizedForm,
         displayText: w.originalSurface,
         range: {
-          startFlicks: enclosingSeg.acousticRange.startFlicks,
-          endFlicks: enclosingSeg.acousticRange.endFlicks,
+          startFlicks: timingRange.startFlicks,
+          endFlicks: timingRange.endFlicks,
         },
         confidence: 0,
         confidenceAvailable: false,
@@ -162,11 +169,12 @@ export function mergeShahabAsrTokensWithHamta(params: {
         ? findEnclosingSegment(matchedHamta.wordId, segs)
         : segs[Math.min(segs.length - 1, Math.floor((idx * segs.length) / Math.max(1, shahabTokens.length)))];
       if (hamtaResult.effectiveGranularity === 'SEGMENT_LEVEL' && seg?.acousticRange) {
+        const timingRange = seg.sourceRange ?? seg.acousticRange;
         return {
           ...tok,
           range: {
-            startFlicks: seg.acousticRange.startFlicks,
-            endFlicks: seg.acousticRange.endFlicks,
+            startFlicks: timingRange.startFlicks,
+            endFlicks: timingRange.endFlicks,
           },
           timingValid: false,
           confidenceAvailable: false,
@@ -209,12 +217,13 @@ export function mergeShahabAsrTokensWithHamta(params: {
     }
 
     if (matched && matched.status === 'ALIGNED' && matched.acousticRange) {
+      const timingRange = matched.sourceRange ?? matched.acousticRange;
       const hasScore = matched.rawModelScore !== null && Number.isFinite(matched.rawModelScore);
       return {
         ...tok,
         range: {
-          startFlicks: matched.acousticRange.startFlicks,
-          endFlicks: matched.acousticRange.endFlicks,
+          startFlicks: timingRange.startFlicks,
+          endFlicks: timingRange.endFlicks,
         },
         confidence: hasScore ? matched.rawModelScore! : tok.confidence,
         confidenceAvailable: hasScore,
@@ -228,6 +237,7 @@ export function mergeShahabAsrTokensWithHamta(params: {
             : 'forced_aligned',
         alignmentStatus: 'ALIGNED',
         alignmentProvenance: `HAMTA_${hamtaResult.backendMode}`,
+        isStretchedVowel: matched.warnings.some((note) => note.includes('ELONGATED')),
       };
     }
 

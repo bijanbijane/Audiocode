@@ -22,7 +22,7 @@ import {
   preparePersianTextForAlignment,
 } from './HamtaAlignmentEngine';
 
-export const BENCHMARK_TOLERANCES_MS = [20, 25, 50, 100, 150] as const;
+export const BENCHMARK_TOLERANCES_MS = [10, 20, 25, 50, 100, 150] as const;
 
 const SILENCE_LABEL_RE = /^(?:|<sil>|sil|sp|spn|nsn|<eps>|<pau>|\[sil\])$/i;
 const DRAFT_SENTINEL_RE = /^(?:__draft__|todo|tbd|placeholder|unverified|xxx)$/i;
