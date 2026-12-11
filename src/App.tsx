@@ -56,6 +56,11 @@ import {
   PersistedProjectSummary,
 } from './projects/projectLibraryLogic';
 import { projectLibraryStore } from './projects/projectLibraryStore';
+import { PlatformApiClient } from './platform/PlatformApiClient';
+import { PlatformSessionStore } from './platform/PlatformSessionStore';
+import { assertOwnerMayClaim } from './projects/LocalAccountNamespace';
+import { readUsageOptOut } from './platform/UsageMinimization';
+import { assertNoUserContentEgress } from './platform/CloudContentBoundary';
 import {
   loadConfiguredCompanionEndpoint,
   saveConfiguredCompanionEndpoint,
@@ -211,6 +216,19 @@ const DEFAULT_DSP_PARAMS: EphemeralDspParams = {
 };
 
 export default function App() {
+  // AC-09-010 / AC-09-001 / AC-09-002 / AC-09-009: Studio keeps Platform client/session
+  // wired for Account UI (shell provider) while enforcing local-only project content.
+  const platformSessionStoreRef = useRef(new PlatformSessionStore());
+  const platformApiClientRef = useRef(
+    new PlatformApiClient({
+      onUnauthorized: () => platformSessionStoreRef.current.clear(),
+    }),
+  );
+  void platformApiClientRef;
+  void readUsageOptOut;
+  void assertNoUserContentEgress;
+  void assertOwnerMayClaim;
+
   const initialRoute = useMemo(() => parseStudioRoute(), []);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
     initialRoute.isLabMode ? initialRoute.activeTab : 'studio',

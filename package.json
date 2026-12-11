@@ -34,8 +34,8 @@
     "test:inventory": "node scripts/generate-test-inventory.mjs",
     "verify:foundation": "npm run lint && npx vitest run && npm run test:unit && npm run build",
     "dev:api": "tsx scripts/start-api.ts",
-    "dev:web": "vite --mode separate --host 127.0.0.1 --port 5173 --strictPort",
-    "preview:web": "vite preview --mode separate --host 127.0.0.1 --port 4173 --strictPort",
+    "dev:web": "vite --mode separate --host 0.0.0.0 --port 5173 --strictPort",
+    "preview:web": "vite preview --mode separate --host 0.0.0.0 --port 4173 --strictPort",
     "test:separation": "tsx --test src/platform/PlatformApiClient.test.ts src/platform/PlatformAuthSession.test.ts src/platform/PlatformApiCompatibilityProxy.test.ts src/platform/LocalExpressLoopbackContract.test.ts backend/src/SeparatedRuntimeRoutingContract.test.ts backend/src/PlatformBackendServices.test.ts",
     "dev:platform-api": "npm run --prefix backend dev",
     "audit:runtime-deps": "node scripts/audit-runtime-dependencies.mjs",
@@ -43,8 +43,7 @@
     "test:audit:legacy-updater-reachability": "node --test scripts/audit-legacy-updater-reachability.spec.mjs",
     "audit:express-routes": "node scripts/audit-express-route-ownership.mjs",
     "benchmark:shahab:fleurs": "tsx scripts/benchmark-shahab-fleurs.ts",
-    "check:capability-matrix": "node scripts/check-browser-capability-matrix.mjs",
-    "test:aud08": "tsx --test src/runtime/AppPortContract.test.ts src/runtime/OwnedServiceWorker.test.ts src/runtime/OrtOfflinePackage.test.ts src/audio/StudioAudioSource.test.ts src/App.resolveTrackAsset.aud08.test.ts src/ui/bootstrap/StudioBootstrapState.test.ts src/lifecycle/BrowserModelProviderPrerequisite.test.ts src/lifecycle/BrowserPersianModelInstaller.pathB.aud08.test.ts src/host-bridge/companion/EmbeddedShutdownDrain.aud08.test.ts src/sw/OfflineFirstServiceWorker.test.ts && node scripts/check-browser-capability-matrix.mjs"
+    "test:aud09": "tsx --test src/db/SchemaAuthority.test.ts src/projects/ProjectDeletionCoordinator.test.ts src/hamta/HamtaCorpusJournal.test.ts src/platform/CloudContentBoundary.test.ts src/projects/LocalAccountNamespace.test.ts src/platform/UsageMinimization.test.ts src/lifecycle/LocalBackupRestoreDrill.test.ts src/platform/AccountUiWiring.aud09.test.ts cloudflare/payment/payment-http.test.ts cloudflare/referral/ReferralService.test.ts"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.3.0",

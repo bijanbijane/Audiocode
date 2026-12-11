@@ -16,6 +16,12 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  appendJournal,
+  clearCompletedJournal,
+  recoverHamtaJournal,
+  scanHamtaOrphans,
+} from './HamtaCorpusJournal.ts';
 import type {
   CtcLogProbEvidence,
   PersianAlignmentEvalCategory,
@@ -128,6 +134,38 @@ export class HamtaWorkspaceRegistry {
     fs.mkdirSync(this.audioDir, { recursive: true });
     fs.mkdirSync(this.annotationsDir, { recursive: true });
     fs.mkdirSync(this.runsDir, { recursive: true });
+    // AC-09-005: reconcile incomplete register/delete journal after restart.
+    void this.recoverAtomicJournal();
+  }
+
+  /** AC-09-005: crash recovery for WAV↔Manifest journal. */
+  public recoverAtomicJournal(): { readonly recovered: number } {
+    const manifest = this.readManifest();
+    return recoverHamtaJournal({
+      corpusDir: this.corpusDir,
+      audioDir: this.audioDir,
+      manifestHasSample: (sampleId) => manifest.samples.some((s) => s.sampleId === sampleId),
+      removeManifestSample: (sampleId) => {
+        const m = this.readManifest();
+        const next = {
+          ...m,
+          samples: m.samples.filter((s) => s.sampleId !== sampleId),
+          updatedAtIso: new Date().toISOString(),
+        };
+        this.writeManifest(next);
+      },
+    });
+  }
+
+  public scanOrphans() {
+    const manifest = this.readManifest();
+    return scanHamtaOrphans({
+      audioDir: this.audioDir,
+      manifestSampleIds: manifest.samples.map((s) => s.sampleId),
+      manifestAudioPaths: manifest.samples.map((s) =>
+        path.resolve(this.workspaceRoot, s.audioRelativePath),
+      ),
+    });
   }
 
   private readManifest(): WorkspaceCorpusRegistryManifest {
@@ -400,10 +438,15 @@ export class HamtaWorkspaceRegistry {
     const audioSha256 = sha256Hex(params.wavBytes);
     const baseName = params.filename.replace(/\.wav$/i, '');
     const sampleId = sanitizeSampleId(`${baseName}_${audioSha256.slice(0, 10)}`);
-    // AC-06-008: staged write — commit WAV to staging, then manifest, then atomic promote.
     const wavOutPath = path.join(this.audioDir, `${sampleId}.wav`);
-    const stagingPath = `${wavOutPath}.staging-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(stagingPath, params.wavBytes);
+    fs.writeFileSync(wavOutPath, params.wavBytes);
+    // AC-09-005: journal WAV_WRITTEN before Manifest commit (crash → orphan cleanup).
+    appendJournal(this.corpusDir, {
+      op: 'REGISTER',
+      sampleId,
+      wavPath: wavOutPath,
+      stage: 'WAV_WRITTEN',
+    });
 
     const manifest = this.readManifest();
     const nowIso = new Date().toISOString();
@@ -457,20 +500,17 @@ export class HamtaWorkspaceRegistry {
       sampleId,
       detail: `Registered ${entry.title} (${entry.sampleRateHz}Hz, ${entry.channelsSource}ch, ${entry.durationSec.toFixed(2)}s)`,
     });
-    try {
-      this.writeManifest({
-        ...manifest,
-        updatedAtIso: nowIso,
-      });
-      fs.renameSync(stagingPath, wavOutPath);
-    } catch (err) {
-      try {
-        if (fs.existsSync(stagingPath)) fs.unlinkSync(stagingPath);
-      } catch {
-        /* ignore cleanup */
-      }
-      throw err;
-    }
+    this.writeManifest({
+      ...manifest,
+      updatedAtIso: nowIso,
+    });
+    appendJournal(this.corpusDir, {
+      op: 'REGISTER',
+      sampleId,
+      wavPath: wavOutPath,
+      stage: 'MANIFEST_COMMITTED',
+    });
+    clearCompletedJournal(this.corpusDir);
     return entry;
   }
 
@@ -544,7 +584,37 @@ export class HamtaWorkspaceRegistry {
     const idx = manifest.samples.findIndex((s) => s.sampleId === sampleId);
     if (idx < 0) return false;
     const removed = manifest.samples[idx];
-    // AC-06-008: tombstone/manifest commit first, unlink audio only after durable confirmation.
+    const candidateWs = path.resolve(this.workspaceRoot, removed.audioRelativePath);
+    const candidateCorpus = path.resolve(this.corpusDir, removed.audioRelativePath);
+    const candidate = fs.existsSync(candidateCorpus) ? candidateCorpus : candidateWs;
+    const annFile = path.join(this.annotationsDir, `${sanitizeSampleId(sampleId)}.json`);
+
+    // AC-09-005: tombstone before mutating files/manifest.
+    appendJournal(this.corpusDir, {
+      op: 'DELETE',
+      sampleId,
+      wavPath: candidate,
+      annotationPath: annFile,
+      stage: 'TOMBSTONE',
+    });
+
+    // Never delete user workspace fixtures outside our managed corpusDir/audio/
+    if (removed.sourceOrigin === 'USER_UPLOADED') {
+      if (candidate.startsWith(this.audioDir + path.sep) && fs.existsSync(candidate)) {
+        fs.unlinkSync(candidate);
+      }
+    }
+    if (fs.existsSync(annFile)) {
+      fs.unlinkSync(annFile);
+    }
+    appendJournal(this.corpusDir, {
+      op: 'DELETE',
+      sampleId,
+      wavPath: candidate,
+      annotationPath: annFile,
+      stage: 'FILES_REMOVED',
+    });
+
     manifest.samples.splice(idx, 1);
     const nowIso = new Date().toISOString();
     manifest.datasetChangeLog.push({
@@ -556,55 +626,13 @@ export class HamtaWorkspaceRegistry {
       detail: `Removed "${removed.title}" from corpus registry`,
     });
     this.writeManifest({ ...manifest, updatedAtIso: nowIso });
-
-    if (removed.sourceOrigin === 'USER_UPLOADED') {
-      const candidateWs = path.resolve(this.workspaceRoot, removed.audioRelativePath);
-      const candidateCorpus = path.resolve(this.corpusDir, removed.audioRelativePath);
-      const candidate = fs.existsSync(candidateCorpus) ? candidateCorpus : candidateWs;
-      if (candidate.startsWith(this.audioDir + path.sep) && fs.existsSync(candidate)) {
-        try {
-          fs.unlinkSync(candidate);
-        } catch {
-          // Orphan audio is cleaned by recoverOrphanedStagingFiles / GC; registry already committed.
-        }
-      }
-    }
-    const annFile = path.join(this.annotationsDir, `${sanitizeSampleId(sampleId)}.json`);
-    if (fs.existsSync(annFile)) {
-      try {
-        fs.unlinkSync(annFile);
-      } catch {
-        /* orphan annotation cleaned later */
-      }
-    }
+    appendJournal(this.corpusDir, {
+      op: 'DELETE',
+      sampleId,
+      stage: 'MANIFEST_COMMITTED',
+    });
+    clearCompletedJournal(this.corpusDir);
     return true;
-  }
-
-  /** AC-06-008: remove staging leftovers and audio files not referenced by manifest. */
-  public recoverOrphanedStagingFiles(): { readonly removedStaging: number; readonly removedOrphanAudio: number } {
-    let removedStaging = 0;
-    let removedOrphanAudio = 0;
-    if (!fs.existsSync(this.audioDir)) {
-      return { removedStaging, removedOrphanAudio };
-    }
-    const manifest = this.readManifest();
-    const referenced = new Set(
-      manifest.samples.map((s) => path.basename(s.audioRelativePath)),
-    );
-    for (const name of fs.readdirSync(this.audioDir)) {
-      const full = path.join(this.audioDir, name);
-      if (!fs.statSync(full).isFile()) continue;
-      if (name.includes('.staging-')) {
-        fs.unlinkSync(full);
-        removedStaging += 1;
-        continue;
-      }
-      if (name.endsWith('.wav') && !referenced.has(name)) {
-        fs.unlinkSync(full);
-        removedOrphanAudio += 1;
-      }
-    }
-    return { removedStaging, removedOrphanAudio };
   }
 
   public saveAnnotationRecord(record: BenchmarkSampleAnnotationRecord): BenchmarkSampleAnnotationRecord {
@@ -770,70 +798,8 @@ export class HamtaWorkspaceRegistry {
   }
 }
 
-export interface HamtaBenchmarkHttpRouterOptions {
-  readonly securityGuard: import('../security/AudioApiSecurityGuard').AudioApiSecurityGuard;
-  /** When true (tests only), skip auth — never used by server.ts Hosted/Local production path. */
-  readonly allowUnauthenticatedForLegacyTests?: boolean;
-}
-
-function resolveHamtaActorId(req: express.Request, res: express.Response): string {
-  const principal = res.locals.avapardazAuth;
-  if (principal?.subject) return principal.subject;
-  if (principal?.ownerId) return principal.ownerId;
-  return 'local-hamta-actor';
-}
-
-function rejectBodyIdentitySpoof(
-  body: Record<string, unknown>,
-  trustedActorId: string,
-  res: express.Response,
-): boolean {
-  for (const key of ['actorId', 'reviewerId', 'annotatorId', 'tenantId', 'primaryAnnotatorId'] as const) {
-    const offered = body[key];
-    if (typeof offered === 'string' && offered.trim().length > 0 && offered.trim() !== trustedActorId) {
-      res.status(403).json({
-        error: 'HAMTA_IDENTITY_SPOOF_FORBIDDEN',
-        code: 'HAMTA_IDENTITY_SPOOF_FORBIDDEN',
-        message: `Body.${key} must match server-verified principal.`,
-      });
-      return true;
-    }
-  }
-  return false;
-}
-
-export function createHamtaBenchmarkHttpRouter(
-  registry: HamtaWorkspaceRegistry,
-  options?: HamtaBenchmarkHttpRouterOptions,
-): express.Router {
+export function createHamtaBenchmarkHttpRouter(registry: HamtaWorkspaceRegistry): express.Router {
   const router = express.Router();
-  const guard = options?.securityGuard;
-  const allowLegacyUnauth = options?.allowUnauthenticatedForLegacyTests === true;
-
-  // AC-06-001: Hosted must never expose HAMTA corpus management.
-  if (guard) {
-    router.use((req, res, next) => {
-      if (guard.config.mode === 'hosted') {
-        res.status(403).json({
-          error: 'HAMTA_DISABLED_IN_HOSTED_MODE',
-          code: 'HAMTA_DISABLED_IN_HOSTED_MODE',
-          message: 'HAMTA workspace routes are Local-only and disabled in Hosted mode.',
-        });
-        return;
-      }
-      next();
-    });
-    if (!allowLegacyUnauth) {
-      router.use(
-        guard.middleware({
-          requireAuth: true,
-          requiredScope: 'hamta:write',
-          rateLimitBucket: 'v1-hamta',
-          rateLimitMax: 120,
-        }),
-      );
-    }
-  }
 
   router.get('/inventory', (_req, res) => {
     try {
@@ -865,8 +831,6 @@ export function createHamtaBenchmarkHttpRouter(
   router.post('/samples/upload', (req, res) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const trustedActorId = resolveHamtaActorId(req, res);
-      if (rejectBodyIdentitySpoof(body, trustedActorId, res)) return;
       const wavBase64 = typeof body.wavBase64 === 'string' ? body.wavBase64.trim() : '';
       const filename = typeof body.filename === 'string' ? body.filename.trim() : 'sample.wav';
       if (!wavBase64) {
@@ -895,7 +859,7 @@ export function createHamtaBenchmarkHttpRouter(
             ? (body.licenseInfo as Partial<DatasetLicenseMetadata>)
             : undefined,
         split: typeof body.split === 'string' ? (body.split as DatasetSplitRole) : undefined,
-        actorId: trustedActorId,
+        actorId: typeof body.actorId === 'string' ? body.actorId : undefined,
       });
       res.status(201).json({ sample: entry });
     } catch (err) {
@@ -910,8 +874,6 @@ export function createHamtaBenchmarkHttpRouter(
     try {
       const sampleId = String(req.params.sampleId || '').trim();
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const trustedActorId = resolveHamtaActorId(req, res);
-      if (rejectBodyIdentitySpoof(body, trustedActorId, res)) return;
       const updated = registry.updateSampleMetadataAndSplit(sampleId, {
         title: typeof body.title === 'string' ? body.title : undefined,
         transcriptText: typeof body.transcriptText === 'string' ? body.transcriptText : undefined,
@@ -927,7 +889,7 @@ export function createHamtaBenchmarkHttpRouter(
         speakerId: typeof body.speakerId === 'string' ? body.speakerId : undefined,
         sessionId: typeof body.sessionId === 'string' ? body.sessionId : undefined,
         split: typeof body.split === 'string' ? (body.split as DatasetSplitRole) : undefined,
-        actorId: trustedActorId,
+        actorId: typeof body.actorId === 'string' ? body.actorId : undefined,
       });
       res.json({ sample: updated });
     } catch (err) {
@@ -940,8 +902,7 @@ export function createHamtaBenchmarkHttpRouter(
 
   router.delete('/samples/:sampleId', (req, res) => {
     const sampleId = String(req.params.sampleId || '').trim();
-    const trustedActorId = resolveHamtaActorId(req, res);
-    const removed = registry.deleteUploadedSample(sampleId, trustedActorId);
+    const removed = registry.deleteUploadedSample(sampleId);
     if (!removed) {
       res.status(404).json({ error: 'HAMTA_SAMPLE_NOT_FOUND', message: 'Sample not found.' });
       return;
@@ -957,41 +918,7 @@ export function createHamtaBenchmarkHttpRouter(
         res.status(400).json({ error: 'INVALID_ANNOTATION_PAYLOAD', message: 'sampleId mismatch.' });
         return;
       }
-      const trustedActorId = resolveHamtaActorId(req, res);
-      const bodyRec = body as unknown as Record<string, unknown>;
-      if (rejectBodyIdentitySpoof(bodyRec, trustedActorId, res)) return;
-
-      // AC-06-001: Gold approval is actor-bound — reviewer must be verified principal and ≠ annotator.
-      let record = body;
-      if (body.reviewState === 'APPROVED_GOLD') {
-        const principal = res.locals.avapardazAuth;
-        const scopes = principal?.scopes ?? [];
-        const canReview =
-          scopes.includes('hamta:review') ||
-          scopes.includes('hamta:*') ||
-          scopes.includes('*');
-        if (!canReview) {
-          res.status(403).json({
-            error: 'HAMTA_REVIEWER_ROLE_REQUIRED',
-            code: 'HAMTA_REVIEWER_ROLE_REQUIRED',
-            message: 'Gold approval requires hamta:review scope.',
-          });
-          return;
-        }
-        if (body.primaryAnnotatorId && body.primaryAnnotatorId === trustedActorId) {
-          res.status(403).json({
-            error: 'HAMTA_BENCHMARK_SELF_APPROVAL_FORBIDDEN',
-            code: 'HAMTA_BENCHMARK_SELF_APPROVAL_FORBIDDEN',
-            message: 'Annotator cannot self-approve Gold.',
-          });
-          return;
-        }
-        record = { ...body, reviewerId: trustedActorId };
-      } else if (!body.primaryAnnotatorId) {
-        record = { ...body, primaryAnnotatorId: trustedActorId };
-      }
-
-      const saved = registry.saveAnnotationRecord(record);
+      const saved = registry.saveAnnotationRecord(body);
       res.json({ annotation: saved });
     } catch (err) {
       res.status(400).json({

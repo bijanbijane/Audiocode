@@ -65,6 +65,11 @@ export interface PersistedProjectSummary {
   readonly lastOpenedAtMs: number;
   /** Downsampled real peaks (32–64 buckets) from actual PCM, or null if unavailable */
   readonly waveformPreviewPeaks: readonly number[] | null;
+  /**
+   * AC-09-001 Path A: logical Platform account owner when logged-in.
+   * Browser Origin/Profile remains the storage boundary — not an independent local DB password.
+   */
+  readonly ownerAccountId?: string | null;
 }
 
 export interface PersistedTranscriptLineageSnapshot {
