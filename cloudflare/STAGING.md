@@ -6,19 +6,19 @@ binds the Production D1 database and `cloudflare/frontend/wrangler.toml`
 binds the Production backend Worker. This summary is the current live state;
 dated snapshots below are historical unless explicitly superseded.
 
-## Latest verified live Staging state — 2026-12-11T19:15Z (HAMTA Studio + browser stubs)
+## Latest verified live Staging state — 2026-12-11T19:17Z (HAMTA Studio + browser stubs + Staging docs)
 
-**Generated:** 2026-12-11T19:16Z  
-**Git SHA (deployed):** `30771148d06a2a23ecd2c9b3112e08d56de8ae4a` (`main` tip; Studio precision UX + Vite Node ASR browser stubs)  
-**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48855848786  
-**Release manifest `gitSha`:** `30771148d06a2a23ecd2c9b3112e08d56de8ae4a`  
-**Build ID:** `avp-20261211T191404Z-web`  
+**Generated:** 2026-12-11T19:20Z  
+**Git SHA (deployed):** `90ba43aeb3f2960b8138a11d906938ef59de4cb7` (`main` tip; docs sync after stub fix `3077114`)  
+**Workflow:** https://github.com/bijanbijane/Audiocode/actions/runs/48856397673  
+**Release manifest `gitSha`:** `90ba43aeb3f2960b8138a11d906938ef59de4cb7`  
+**Build ID:** `avp-20261211T191706Z-web`  
 **Freshness:** `EXACT_MAIN_MATCH` (`node scripts/check-staging-freshness.mjs`)
 
 | Worker | Version ID | URL |
 |---|---|---|
-| `audiocode-frontend-staging` | `ef55802d-9159-4c61-8bd9-3ebf03c059e4` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
-| `audiocode-backend-staging` | `129c8141-3f7c-438e-8b58-2b006485cb79` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
+| `audiocode-frontend-staging` | `eed6c917-8400-47ea-8227-6100137a60f8` | https://audiocode-frontend-staging.bijanbijane-1.workers.dev |
+| `audiocode-backend-staging` | `4bc982aa-6d09-4377-9ea2-eecbcf1c4d3f` | https://audiocode-backend-staging.bijanbijane-1.workers.dev |
 
 ### Smoke matrix (live)
 
@@ -27,16 +27,16 @@ dated snapshots below are historical unless explicitly superseded.
 | `GET /` | 200; projects hub mounts (no `node:child_process` whitescreen) |
 | Frontend `/healthz` | HEALTHY |
 | Backend `/healthz` | HEALTHY + `database: connected` |
-| `release-manifest.json` `gitSha` | matches `main` tip `3077114` |
+| `release-manifest.json` `gitSha` | matches `main` tip `90ba43a` |
 | Workflow smoke FE→BE binding | PASS |
-| Playwright `hamta-studio-precision-chrome.pw.ts` | PASSED locally against tip before deploy |
+| Playwright white-screen + HAMTA chrome | PASSED on CI chromium for `3077114`; audition ready-helper fix pending tip |
 
 **Production:** not deployed. See `PRODUCTION-READINESS/AUDIT/FINAL-PRODUCTION-READINESS-REPORT.md`.
 
-### Prior tip note — 2026-12-11T18:50Z (post-closure)
+### Prior tip note — 2026-12-11T19:15Z (code tip `3077114`)
 
-- Previous verified tip was `6670c3ee95a42426eb6c9c8e1cd512ac25d6a25a` (workflow `48851249611`). Superseded by HAMTA Studio + browser-stub tip above.
-- Intermediate Staging successes also landed for `8767e85` and `1f45533` before the stub fix.
+- Code tip `30771148d06a2a23ecd2c9b3112e08d56de8ae4a` (workflow `48855848786`, build `avp-20261211T191404Z-web`) first shipped the Vite Node ASR browser stubs.
+- Earlier tips `8767e85` / `1f45533` / `6670c3e` superseded.
 
 ## Remediation branch note — 2026-12-11 (audit roadmap)
 
