@@ -13,10 +13,32 @@ dated snapshots below are historical unless explicitly superseded.
 - **Do not claim** that Staging proves current-main SEO unless `gitSha` matches exact
   current-main or an approved release-candidate SHA.
 - Layers must be reported separately: source audited ≠ artifact deployed ≠ Production deployed.
-- Historical snapshot below (2026-12-04 / `6022e37…`) is **stale relative to current-main**
-  until a fresh Staging deploy with provenance is recorded.
 
-## Latest verified live Staging state — 2026-12-04
+## Latest verified live Staging state — 2026-12-11
+
+### Deploy provenance
+
+- Exact `origin/main` SHA: `a28622a9b144c87f355723e932e32756360e2846`
+- Build ID: `avp-20261211T103001Z-web` (`dirtyState=false`, `gitRef=main`)
+- GitHub Actions run (push to `main`): `48764097871` — success
+- Backend Worker `audiocode-backend-staging`: version `f2c80642-ae65-4f6a-8d0b-cf4dbfa06114`,
+  deployment `ff87fdb4-8d34-4f2e-a4ec-334ae04db296`
+- Frontend Worker `audiocode-frontend-staging`: version `c8115cbe-dc04-443d-a6bd-d96f70d9faf1`,
+  deployment `95d7dcd1-fadf-4db6-95f5-f3b518e08cdf`
+- Annotation: `audiocode@a28622a9b144 build=avp-20261211T103001Z-web`
+- D1 `audiocode-staging-db` migrations in `schema_migrations`: `0001`…`0004`
+  (Wrangler `d1_migrations` synced via `scripts/sync-staging-d1-migration-ledger.mjs`)
+- Production Workers / Production D1 / DNS / R2: not modified
+
+### Runtime verification (2026-12-11)
+
+- FE root + `/healthz` + `/release-manifest.json` + main JS + `/ort/*.wasm` HTTP 200
+- BE `/healthz` `database=connected`; unauthenticated `/api/v1/auth/me` → 401
+- FE `/platform-api/*` Service Binding path → BE (auth 401, public-key 200)
+- Register/login/session/profile probe PASS; license fail-closed 403; no audio upload route
+- Automation: `.github/workflows/audiocode-staging-deploy.yml` triggers on `push` to `main`
+
+## Historical snapshot — 2026-12-04 (superseded)
 
 ### Frontend deployment
 
