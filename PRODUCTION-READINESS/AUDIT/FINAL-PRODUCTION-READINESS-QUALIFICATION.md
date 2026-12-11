@@ -20,11 +20,11 @@ Autonomous remediation executed the forensic audit roadmap through R0–R4 in so
 
 ## Not completed / blocked
 
-- Live Staging redeploy of this tip.
+- Live Staging redeploy of tip (pending PR #19 merge → staging workflow).
 - Production deploy.
 - Full R5 browser/Adobe/usability/release-gate matrix.
-- AUDIT-011 App.tsx domain extraction.
-- AUDIT-012 Cloudflare D1 metadata inconsistency.
+- AUDIT-011 first orchestration slice extracted (full monolith deferred).
+- AUDIT-012 schema evidence helper landed; Cloudflare list metadata remains external.
 
 ## Required reading
 
